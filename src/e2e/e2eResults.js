@@ -2,12 +2,12 @@
 // Segment C/N, carrier MODCOD, satellite power and station parameters stay in the detailed budget.
 export const E2E_RESULT_DEFS = [
   { key: 'e2eMarginResult', label: '端到端余量', unit: 'dB', tip: '各段独立解调，端到端余量取所有段余量的最小值' },
-  { key: 'systemAvailabilityResult', label: '系统可用度', unit: '%', tip: '各星地跳站址可用度与各星间跳可用度之积；按各跳独立假设计算' },
-  { key: 'e2eBerResult', label: '端到端 BER', unit: '', scientific: true, tip: '各段设计误码率之和' },
+  { key: 'systemAvailabilityResult', label: '系统可用度', unit: '%', tip: '在各跳独立假设下，系统可用度为各跳可用度之积' },
+  { key: 'e2eBerResult', label: '端到端 BER', unit: '', scientific: true, tip: '低误比特率下以各段设计误比特率之和近似' },
   { key: 'e2eDelayResult', label: '端到端时延', unit: 'ms' },
   { key: 'propDelayResult', label: '传播时延', unit: 'ms' },
-  { key: 'interruptionMinutes', label: '年中断时长', unit: 'min' },
-  { key: 'interruptionHours', label: '年中断时长（小时）', unit: 'h' },
+  { key: 'interruptionMinutes', label: '年不可用时间', unit: 'min' },
+  { key: 'interruptionHours', label: '年不可用时间（小时）', unit: 'h' },
   { key: 'totalDistanceResult', label: '全链路总距离', unit: 'km' },
   { key: 'hopCount', label: '总跳数', unit: '' }
 ]

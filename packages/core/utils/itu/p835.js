@@ -6,11 +6,6 @@
 //    P.676-13 Annex 1 §2.2.1 分层射线在无本地探空时用它（ValEx「P.676-13 A_Gas_A1」即此大气）。
 //    原文核对：R-REC-P.835-7-202408-I!!PDF-E.pdf 第 2~5 页（2026-10-17 下载）。
 //
-// ② 平台链路预算一直用的地面气象估算（原写在两引擎里，2026-10-17 归到这里，数值逐位不变）：
-//    气压 Ps(h) = 1013.25·(1 − 6.5h/288.15)^5.2561（P.835 对流层式，h 为站址海拔 km）；
-//    温度 Ts = 纬度带参考值（|φ|<22°：300.4 K，<45°：283.1 K，其余 272.4 K）− 6.5 K/km·h，下限 200 K。
-//    ★ 这是粗估：伦敦按此 272.2 K，P.2145 年均是 284.1 K。P.1510 / P.2145 年均地表温度图未打包前沿用。
-
 const RE_GEOPOT = 6356.766;   // km，式 (1a)(1b)
 
 /** 几何高度 Z (km) → 位势高度 h' (km)，式 (1a) */
@@ -65,16 +60,10 @@ function refWaterVapourDensity(Z, rho0, H, Z0, P, T) {
   return Math.max(r0 * Math.exp(-(Z - z0) / hs), 2e-6 * PP * 216.7 / TT);
 }
 
-/** 平台地面气压估算 Ps(h)，hPa（P.835 对流层式，h 为站址海拔 km） */
-function surfacePressure(hKm) {
-  return 1013.25 * Math.pow(Math.max(0.01, 1 - 6.5 * hKm / 288.15), 5.2561);
-}
-
-/** 平台地面温度估算 Ts(φ, h)，K（纬度带参考值 − 6.5 K/km，下限 200 K） */
-function surfaceTemperature(latDeg, hKm) {
-  const a = Math.abs(latDeg);
-  return Math.max(200, (a < 22 ? 300.4 : a < 45 ? 283.1 : 272.4) - 6.5 * hKm);
-}
+// Legacy reference-atmosphere API for callers lacking a station longitude.
+// For station climatology use annualClimate() from P.2145-0 instead.
+const surfacePressure = refPressure;
+function surfaceTemperature(_latDeg, hKm) { return refTemperature(hKm); }
 
 module.exports = {
   geopotentialHeight, refTemperature, refPressure, refWaterVapourDensity, surfacePressure, surfaceTemperature

@@ -381,7 +381,7 @@ const rateMismatchText = computed(() => {
   const d = curResult.value
   const mm = d && Array.isArray(d.rateMismatch) ? d.rateMismatch : []
   if (!mm.length) return ''
-  return mm.map((m) => `第 ${m.seg} 段信息速率 ${m.rateKbps.toFixed(3)} kbps ≠ 链首 ${m.headKbps.toFixed(3)} kbps`).join('；')
+  return mm.map((m) => `第 ${m.seg} 段信息比特率 ${m.rateKbps.toFixed(3)} kbit/s ≠ 链首 ${m.headKbps.toFixed(3)} kbit/s`).join('；')
 })
 
 // 链路自动命名：没起过名就随节点走（「发信站→收信站 · 1星2跳」），用户改过一次即钉死。
@@ -515,7 +515,7 @@ const selHopFields = computed(() => {
   return base
     .filter((f) => f.key !== 'slantRange' && f.key !== 'rangeKm')
     .map((f) => (f.key === 'elevation'
-      ? { ...f, label: '最低仰角', tip: '本跳的最低工作仰角门限：自动几何据此解最差工况（斜距最大的那一刻）' }
+      ? { ...f, label: '最小工作仰角', tip: '本跳的最低工作仰角门限：自动几何据此解最差工况（斜距最大的那一刻）' }
       : f))
 })
 // 卫星节点：库条目做底、行内 ov 覆盖（空值 = 跟随库；占位符显示库里的数）
@@ -727,7 +727,7 @@ const segCarrierName = (si) => segCarrierNameOf(cur.value, si)
 // 受功能区「单位」档节制（出厂锁定＝一律 kbps）；走 ref 而不是直接问 lbUnitMode，
 // 否则切档时模板里这些读数不会重渲染。
 const unitAdaptive = ref(isUnitAdaptive())
-const fmtQtyRate = (kbps) => (unitAdaptive.value && Math.abs(kbps) >= 1000 ? (kbps / 1000).toFixed(3).replace(/\.?0+$/, '') + ' Mbps' : String(Number(kbps.toFixed(3))) + ' kbps')
+const fmtQtyRate = (kbps) => (unitAdaptive.value && Math.abs(kbps) >= 1000 ? (kbps / 1000).toFixed(3).replace(/\.?0+$/, '') + ' Mbit/s' : String(Number(kbps.toFixed(3))) + ' kbit/s')
 
 // ============ 几何：手动 / 自动 ============
 // 与 NGSO / 再生式两窗同一套口径，差别只在这里逐跳各解各的（一条链上每一跳的星、站、频率都不同）：
@@ -2069,7 +2069,7 @@ onMounted(async () => {
                   <tr>
                     <th class="c-idx"><input type="checkbox" :checked="allRowsSelected" :indeterminate="selectedRowIds.length > 0 && !allRowsSelected" title="全选" @change="toggleAllRows" /></th>
                     <th class="c-nm">名称</th>
-                    <th class="c-n" title="该链的业务信息速率（kbps）：在链首节点的载波参数中填写，穿过各再生节点全程守恒；各段的符号率与占用带宽由它与该段 MODCOD 推出">业务速率 (kbps)</th>
+                    <th class="c-n" title="由链首载波指定的端到端信息比特率">信息比特率 (kbit/s)</th>
                     <th class="c-n" title="链上节点数（发信站 + 中继 + 收信站）">节点数</th>
                     <th class="c-n" title="被再生类节点（再生卫星 / 地面转接站）切出的段数">段数</th>
                     <th v-for="d in resultDefsOn" :key="d.key" class="c-n c-res" :title="d.tip || d.label">{{ d.label }}<i v-if="resultUnit(d)"> ({{ resultUnit(d) }})</i></th>
@@ -2140,7 +2140,7 @@ onMounted(async () => {
                     </div>
                     <E2eFields :fields="NODE_DEMOD_FIELDS" :form="selNode" />
                     <div v-if="selThresholdEff !== null" class="e2-ref">
-                      <span class="e2-ref-l" title="本节点解调器实际要求的载噪比门限 = 入段体制的门限 C/N + 本节点解调实现损失。噪声带宽取符号率，故门限 C/N 与门限 Es/N₀ 同值（= Eb/N₀ + 10·lg(FEC×帧效率×调制因子÷扩频增益)）">实际门限 C/N</span>
+                      <span class="e2-ref-l" title="入段门限 C/N 与本节点解调实现损耗之和">实际门限 C/N</span>
                       <span class="e2-ro">{{ selThresholdEff }} dB</span>
                     </div>
                   </template>
@@ -2148,7 +2148,7 @@ onMounted(async () => {
                   <template v-if="selSegIndex >= 0 && selNode.carrier">
                     <div class="e2-sub"><LbResourceIcon kind="carrier" />调制（出）</div>
                     <div v-if="sel.index > 0" class="e2-ref">
-                      <span class="e2-ref-l" title="全链同一个业务速率：仅在链首节点填写，本节点仅更换调制方式 / 码率">业务速率</span>
+                      <span class="e2-ref-l" title="由链首载波指定的端到端信息比特率">信息比特率</span>
                       <span class="e2-ro">{{ chainInfoRate(cur) != null ? fmtQtyRate(chainInfoRate(cur)) : '—' }}</span>
                     </div>
                     <BasebandPanel :form="selNode.carrier" :options="basebandOpts" :calc-modes="[]" :rate-locked="sel.index > 0" />

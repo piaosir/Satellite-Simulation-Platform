@@ -95,7 +95,7 @@ const S2 = [
 const mirBase = { modcodRows: S2, dvbStandard: 'DVB-S2', form: { m: '1' }, symbolRateKsps: 1000, cirKbps: 1500, marginDb: 3 }
 const m1 = pickMir(Object.assign({}, mirBase, { esnoClear: 11.5 }))
 ok('MIR 选出「门限 + 余量 ≤ 晴空」的最高效率档', m1.label === '8PSK 3/4', m1.label + ' ' + m1.mir.toFixed(1))
-ok('MIR = 符号率 × log2M·fec·rs / m', near(m1.mir, 1000 * 3 * 0.75, 1e-9), m1.mir.toFixed(3))
+ok('MIR = 符号速率 × log2M·fec·rs / m', near(m1.mir, 1000 * 3 * 0.75, 1e-9), m1.mir.toFixed(3))
 const m2 = pickMir(Object.assign({}, mirBase, { esnoClear: 14 }))
 ok('晴空更好 → 切到更高档', m2.label === '16APSK 3/4' && near(m2.mir, 3000, 1e-9), m2.label)
 const m3 = pickMir(Object.assign({}, mirBase, { esnoClear: 6 }))
@@ -105,7 +105,7 @@ ok('未选 MODCOD 标准（custom）→ MIR = CIR', m4.mir === 1500 && m4.label 
 const m5 = pickMir(Object.assign({}, mirBase, { esnoClear: null }))
 ok('晴空样本缺失 → MIR = CIR', m5.mir === 1500 && m5.label === '')
 // ★ Es/N₀ 行的扩频因子按行取（门限与它成对），载波上的 m 对这类行不起作用：
-//   QPSK 1/5 SF=2 的 Es/N₀ 门限 −9.9 dB 在符号率 1000 ksps 下 MIR = 1000 × 2 × 0.2 / 2 = 200 kbps
+//   QPSK 1/5 SF=2 的 Es/N₀ 门限 −9.9 dB 在符号速率 1000 kBd 下 MIR = 1000 × 2 × 0.2 / 2 = 200 kbit/s
 const SF = [{ label: 'QPSK 1/5 SF2', modulation: 'QPSK', fec: '1/5', rsCode: '1', noiseRatioMode: 'esno', threshold: -9.9, m: 2 }]
 const mSf = pickMir({ modcodRows: SF, dvbStandard: 'DVB-S2X', form: { m: '1' }, symbolRateKsps: 1000, cirKbps: 100, marginDb: 0, esnoClear: -9 })
 ok('Es/N₀ 行的 MIR 用表行自己的扩频因子（载波 m=1 不参与）', mSf.label === 'QPSK 1/5 SF2' && near(mSf.mir, 200, 1e-9), mSf.mir.toFixed(3))
@@ -116,7 +116,7 @@ const dQ = 10 * Math.log10(kQ)
 const EB = [{ label: 'QPSK 3/4', modulation: 'QPSK', fec: '3/4', rsCode: '188/204', noiseRatioMode: 'ebno', threshold: 5.5 }]
 const m6 = pickMir({ modcodRows: EB, dvbStandard: 'DVB-S', form: { m: '1' }, symbolRateKsps: 1000, cirKbps: 100, marginDb: 0, esnoClear: 5.5 + dQ })
 ok('Eb/N₀ 口径表行按引擎同一式换算（恰好卡在门限上 → 选中）', m6.label === 'QPSK 3/4', `10lg k = ${dQ.toFixed(5)} dB`)
-ok('Eb/N₀ 口径换算后 MIR = 符号率 × k', near(m6.mir, 1000 * kQ, 1e-9), m6.mir.toFixed(4))
+ok('Eb/N₀ 口径换算后 MIR = 符号速率 × k', near(m6.mir, 1000 * kQ, 1e-9), m6.mir.toFixed(4))
 const m7 = pickMir({ modcodRows: EB, dvbStandard: 'DVB-S', form: { m: '1' }, symbolRateKsps: 1000, cirKbps: 100, marginDb: 0, esnoClear: 5.5 + dQ - 0.01 })
 ok('晴空差 0.01 dB 就选不上（门限严格）', m7.label === '')
 
@@ -135,8 +135,8 @@ ok('晴空差 0.01 dB 就选不上（门限严格）', m7.label === '')
     modcodRows: ST_ROWS, dvbStandard: '3GPP NB-IoT NTN NPUSCH ST', form: { noiseRatioMode: 'snr' },
     phy: stPhy, esnoClear: 0, marginDb: 0, cirKbps: 0.1
   })
-  // I_MCS 1（门限最高、够得着）→ I_TBS 2 → TBS 32 bit / 8 ms = 4 kbps；直读成 I_TBS 1 会得 3 kbps
-  ok('SLA·单音表：选中的行经 I_MCS → I_TBS 映射（I_MCS 1 → I_TBS 2 → 4 kbps）',
+  // I_MCS 1（门限最高、够得着）→ I_TBS 2 → TBS 32 bit / 8 ms = 4 kbit/s；直读成 I_TBS 1 会得 3 kbit/s
+  ok('SLA·单音表：选中的行经 I_MCS → I_TBS 映射（I_MCS 1 → I_TBS 2 → 4 kbit/s）',
     mSt.label === 'I_MCS 1' && near(mSt.mir, 4, 1e-9), mSt.label + ' ' + mSt.mir)
   // 多音表：行号就是 I_TBS，不经映射
   const MT_ROWS = [
@@ -149,10 +149,10 @@ ok('晴空差 0.01 dB 就选不上（门限严格）', m7.label === '')
     modcodRows: MT_ROWS, dvbStandard: '3GPP NB-IoT NTN NPUSCH MT', form: { noiseRatioMode: 'snr' },
     phy: mtPhy, esnoClear: 0, marginDb: 0, cirKbps: 0.1
   })
-  // I_TBS 2 → TBS 32 bit / 1 ms（12 音 RU 恒 1 ms）= 32 kbps
-  ok('SLA·多音表：行号直接就是 I_TBS，不经单音映射（I_TBS 2 → 32 kbps）',
+  // I_TBS 2 → TBS 32 bit / 1 ms（12 音 RU 恒 1 ms）= 32 kbit/s
+  ok('SLA·多音表：行号直接就是 I_TBS，不经单音映射（I_TBS 2 → 32 kbit/s）',
     mMt.label === 'I_TBS 2' && near(mMt.mir, 32, 1e-9), mMt.label + ' ' + mMt.mir)
-  // ★ 同一份单音表挂到 12 子载波上：st 锁死子载波数，选出来的还是单音那条链（4 kbps）
+  // ★ 同一份单音表挂到 12 子载波上：st 锁死子载波数，选出来的还是单音那条链（4 kbit/s）
   const mStWide = pickMir({
     modcodRows: ST_ROWS, dvbStandard: '3GPP NB-IoT NTN NPUSCH ST', form: { noiseRatioMode: 'snr' },
     phy: Object.assign({}, stPhy, { nTones: 12 }), esnoClear: 0, marginDb: 0, cirKbps: 0.1
@@ -185,19 +185,19 @@ ok('取档没有可见差别时不摆「→」（99.8001 与 99.8 都印成 99.8
 ok('依据列英文版把署名换掉、数字一字不动',
   basisText(dGeo.items.sysAvail.basis, true) === 'Uplink 99.900 % × Downlink 99.900 % = 99.800 %',
   basisText(dGeo.items.sysAvail.basis, true))
-const cbw = parseFloat(geo.data.allocBandwidthResult), pbw = parseFloat(geo.data.PowerBWResult)
-ok('结算带宽 = max(载波带宽, 功率带宽)', near(dGeo.items.settledBw.suggest, Math.max(cbw, pbw), 1e-9),
+const cbw = parseFloat(geo.data.exact.allocBandwidthResult), pbw = parseFloat(geo.data.exact.PowerBWResult)
+ok('结算带宽 = max(分配带宽, 功率等效带宽)', near(dGeo.items.settledBw.suggest, Math.max(cbw, pbw), 1e-9),
   `${cbw} / ${pbw} → ${dGeo.items.settledBw.suggest}`)
 ok('CIR = 信息速率', near(dGeo.items.cir.suggest, parseFloat(geo.data.infoRateResult), 1e-9))
 ok('未选 MODCOD 标准 → MIR = CIR', dGeo.items.mir.suggest === dGeo.items.cir.suggest)
-ok('单程时延 = 引擎链路时延', near(dGeo.items.owd.suggest, parseFloat(geo.data.linkDelayResult), 1e-9))
+ok('单程时延 = 引擎链路时延', near(dGeo.items.owd.suggest, parseFloat(geo.data.exact.linkDelayResult), 1e-9))
 ok('RTT = ⌈(2×单程 + 2×20)/10⌉×10',
-  dGeo.items.rtt.suggest === Math.ceil((2 * parseFloat(geo.data.linkDelayResult) + 40) / 10) * 10, String(dGeo.items.rtt.suggest))
+  dGeo.items.rtt.suggest === Math.ceil((2 * parseFloat(geo.data.exact.linkDelayResult) + 40) / 10) * 10, String(dGeo.items.rtt.suggest))
 ok('丢包上限向上取档', dGeo.items.loss.suggest === 0.5, `原值 ${dGeo.items.loss.raw.toFixed(5)} % → ${dGeo.items.loss.suggest} %`)
 ok('合规四项齐全（频率 / 占用带宽 / EIRP / PSD）',
   !!(dGeo.items.txFreq && dGeo.items.txBw && dGeo.items.txEirp && dGeo.items.txPsd))
-ok('最大 EIRP = 站 EIRP + 容差', near(dGeo.items.txEirp.suggest, parseFloat(geo.data.stationEIRPResult) + 1, 1e-9))
-ok('最大 PSD = 站 PSD + 36.02 + 容差', near(dGeo.items.txPsd.suggest, parseFloat(geo.data.stationPSDResult) + 36.02 + 1, 1e-9))
+ok('最大 EIRP = 站 EIRP + 容差', near(dGeo.items.txEirp.suggest, parseFloat(geo.data.exact.stationEIRPResult) + 1, 1e-9))
+ok('最大 PSD = 站 PSD + 36.02 + 容差', near(dGeo.items.txPsd.suggest, parseFloat(geo.data.exact.stationPSDResult) + 10 * Math.log10(4000) + 1, 1e-9))
 ok('极化原样带出（V/H/L/R 是数据不是判定）', dGeo.items.txPol.suggest === geo.data.uplinkPolarizationResult)
 ok('极化隔离度下限取场景参数', dGeo.items.txXpd.suggest === 30)
 ok('故障响应 / 恢复取缺省，依据列为「—」',
@@ -356,7 +356,7 @@ const dE2e = deriveSla({ orbitType: 'E2E', data: e2eData, ok: true, resolvedMarg
 const bwKeys = dE2e.order.filter((k) => k.indexOf('settledBw') === 0)
 ok('端到端带宽逐透明星（两颗 → 两行）', bwKeys.length === 2, bwKeys.join(','))
 ok('端到端不出链级合成带宽行', !dE2e.items.settledBw)
-ok('端到端带宽 = max(载波带宽, 功率占用 × 转发器带宽)',
+ok('端到端带宽 = max(分配带宽, 功率占用率 × 转发器带宽)',
   near(dE2e.items['settledBw:1'].suggest, 8 / 100 * 54 * 1000, 1e-6), String(dE2e.items['settledBw:1'].suggest))
 ok('端到端可用度依据列 = 各星地跳之积（再写向下取档那一步）',
   basisText(dE2e.items.sysAvail.basis) === '99.800 % × 99.800 % = 99.600 % → 99.500 %', basisText(dE2e.items.sysAvail.basis))
@@ -414,32 +414,32 @@ ok('row.sla 空对象规整成空', JSON.stringify(normRowSla(null)) === '{}' &&
   const rowOf = (rows, k) => rows.find((r) => r.key === k)
   const rl = slaRows(dGeo, {}, DEFAULT_SLA_PARAMS, lock)
   const ra = slaRows(dGeo, {}, DEFAULT_SLA_PARAMS, auto)
-  ok('锁定档：留在引擎基准单位（kbps），倍率 1',
-    rowOf(rl, 'cir').unit === 'kbps' && rowOf(rl, 'cir').factor === 1, rowOf(rl, 'cir').suggestText + ' ' + rowOf(rl, 'cir').unit)
+  ok('锁定档：留在引擎基准单位（kbit/s），倍率 1',
+    rowOf(rl, 'cir').unit === 'kbit/s' && rowOf(rl, 'cir').factor === 1, rowOf(rl, 'cir').suggestText + ' ' + rowOf(rl, 'cir').unit)
   ok('锁定档：数值不带浮点噪声（≤4 位小数、去尾零）',
     !/\d{6,}$/.test(rowOf(rl, 'mir').suggestText), rowOf(rl, 'mir').suggestText)
-  ok('自适应档：2048 kbps → 2.048 Mbps，单位落在单独一列',
-    rowOf(ra, 'cir').suggestText === '2.048' && rowOf(ra, 'cir').unit === 'Mbps' && rowOf(ra, 'cir').factor === 1e-3,
+  ok('自适应档：2048 kbit/s → 2.048 Mbit/s，单位落在单独一列',
+    rowOf(ra, 'cir').suggestText === '2.048' && rowOf(ra, 'cir').unit === 'Mbit/s' && rowOf(ra, 'cir').factor === 1e-3,
     rowOf(ra, 'cir').suggestText + ' ' + rowOf(ra, 'cir').unit)
   ok('自适应档：结算带宽 1777.838 kHz → 1.7778 MHz',
     rowOf(ra, 'settledBw').unit === 'MHz', rowOf(ra, 'settledBw').suggestText + ' ' + rowOf(ra, 'settledBw').unit)
   // 采用值以基准单位存；屏上按当前档显示 —— 换档只改显示，存的那个数一个字不动
-  const adopted = { adopt: { cir: '2500' } }   // 2500 kbps
-  ok('采用值以基准单位存：锁定档显示 2500 kbps',
+  const adopted = { adopt: { cir: '2500' } }   // 2500 kbit/s
+  ok('采用值以基准单位存：锁定档显示 2500 kbit/s',
     rowOf(slaRows(dGeo, adopted, DEFAULT_SLA_PARAMS, lock), 'cir').adoptShown === 2500)
-  ok('采用值以基准单位存：自适应档同一个数显示成 2.5 Mbps',
+  ok('采用值以基准单位存：自适应档同一个数显示成 2.5 Mbit/s',
     Math.abs(rowOf(slaRows(dGeo, adopted, DEFAULT_SLA_PARAMS, auto), 'cir').adoptShown - 2.5) < 1e-12)
   ok('非速率项不受单位档影响（可用度恒 %）',
     rowOf(ra, 'sysAvail').unit === '%' && rowOf(ra, 'sysAvail').factor === 1)
   // 报告块跟着走：单位列报的是屏上那一档，值与它自洽
   const bl = slaReportBlock(dGeo, adopted, DEFAULT_SLA_PARAMS, 'zh', auto).rows.find((r) => r.key === 'cir')
-  ok('报告块的单位列 = 屏上那一档，值与它自洽', bl.unit === 'Mbps' && bl.value === '2.5', bl.value + ' ' + bl.unit)
+  ok('报告块的单位列 = 屏上那一档，值与它自洽', bl.unit === 'Mbit/s' && bl.value === '2.5', bl.value + ' ' + bl.unit)
   // 依据列为空时补「—」：把建议值原样抄一遍不是依据（合同条款那两条本就没有算式）
   ok('依据列为空补「—」', rowOf(rl, 'respond').basisText === '—', rowOf(rl, 'respond').basisText)
   ok('中心频率依据 = fc ± B/2（没引用频率计划时就这一段）',
     /^[\d.]+ ± [\d.]+ MHz$/.test(rowOf(rl, 'txFreq').basisText), rowOf(rl, 'txFreq').basisText)
-  ok('载波带宽依据 = 符号率 × 带宽系数 = 结果',
-    /^[\d.]+ ksps × [\d.]+ = [\d.]+ kHz$/.test(rowOf(rl, 'txBw').basisText), rowOf(rl, 'txBw').basisText)
+  ok('分配带宽依据 = 符号速率 × 带宽系数 = 结果',
+    /^[\d.]+ kBd × [\d.]+ = [\d.]+ kHz$/.test(rowOf(rl, 'txBw').basisText), rowOf(rl, 'txBw').basisText)
   // GSO 引擎不出分段时延，依据列按 (上行斜距 + 下行斜距) / c 写，且必须算得平
   const owdB = rowOf(rl, 'owd').basisText
   const owdM = /^\((\d+\.\d+) \+ (\d+\.\d+)\) km \/ 299792\.458 km\/s = (\d+\.\d+) ms$/.exec(owdB)
@@ -454,12 +454,12 @@ ok('row.sla 空对象规整成空', JSON.stringify(normRowSla(null)) === '{}' &&
   ok('年中断依据写到结果为止',
     /^\(100 − 99\.800\) \/ 100 × 525960 = \d+ min$/.test(rowOf(rl, 'outageMin').basisText), rowOf(rl, 'outageMin').basisText)
   ok('EIRP / PSD 依据写到结果为止',
-    /= -?[\d.]+ dBW$/.test(rowOf(rl, 'txEirp').basisText) && /= -?[\d.]+ dBW\/4kHz$/.test(rowOf(rl, 'txPsd').basisText),
+    /= -?[\d.]+ dBW$/.test(rowOf(rl, 'txEirp').basisText) && /= -?[\d.]+ dBW\/\(4 kHz\)$/.test(rowOf(rl, 'txPsd').basisText),
     rowOf(rl, 'txEirp').basisText + ' | ' + rowOf(rl, 'txPsd').basisText)
   ok('结算带宽依据把功率等效带宽展开成 占用比 × 转发器带宽',
     /^max\([\d.]+, [\d.]+ % × [\d.]+\) = [\d.]+ kHz$/.test(rowOf(rl, 'settledBw').basisText), rowOf(rl, 'settledBw').basisText)
-  ok('CIR 依据 = 符号率 × 组合效率 = 结果',
-    /^[\d.]+ ksps × [\d.]+ = [\d.]+ kbps$/.test(rowOf(rl, 'cir').basisText), rowOf(rl, 'cir').basisText)
+  ok('CIR 依据 = 符号速率 × 组合效率 = 结果',
+    /^[\d.]+ kBd × [\d.]+ = [\d.]+ kbit\/s$/.test(rowOf(rl, 'cir').basisText), rowOf(rl, 'cir').basisText)
 }
 
 // —— 扫描接上之后：档位表 / 最高可行档 / MIR ——
@@ -487,14 +487,14 @@ ok('row.sla 空对象规整成空', JSON.stringify(normRowSla(null)) === '{}' &&
     withScan.items.mir.suggest > withScan.items.cir.suggest && /16APSK 3\/4/.test(basisText(withScan.items.mir.basis)),
     basisText(withScan.items.mir.basis))
   ok('MIR 依据列写「晴空 Es/N₀ − 系统余量 = 门限预算 · 当前档 → 选中档 = 该档速率」',
-    basisText(withScan.items.mir.basis) === '14.02 − 3.00 = 11.02 dB QPSK 3/4 → 16APSK 3/4 = 4444.590 kbps',
+    basisText(withScan.items.mir.basis) === '14.02 − 3.00 = 11.02 dB QPSK 3/4 → 16APSK 3/4 = ' + (2048 / (2 * 3/4 * 188/204) * 4 * 3/4).toFixed(3) + ' kbit/s',
     basisText(withScan.items.mir.basis))
-  // 切不出更高档时门限预算与速率之间是「→」不是「=」（dB 与 kbps 不能划等号）
+  // 切不出更高档时门限预算与速率之间是「→」不是「=」（dB 与 kbit/s 不能划等号）
   const noHigher = deriveSla(Object.assign({}, geoCtx, {
     scan: fakeScan, carrierForm: { dvbStandard: 'DVB-S2', ber: '7', m: '1' }, modcodRows: [], resolvedMargin: 3
   }))
   ok('MIR 切不出档：门限预算 → 速率（不写等号）',
-    / dB → [\d.]+ kbps$/.test(basisText(noHigher.items.mir.basis)), basisText(noHigher.items.mir.basis))
+    / dB → [\d.]+ kbit\/s$/.test(basisText(noHigher.items.mir.basis)), basisText(noHigher.items.mir.basis))
   const rowsScan = slaRows(withScan, { adopt: { sysAvail: '99.95' } }, DEFAULT_SLA_PARAMS)
   ok('可用度采用值超过最高可行档 → 着色', rowsScan.find((r) => r.key === 'sysAvail').bad)
   const rowsOk = slaRows(withScan, { adopt: { sysAvail: '99.9' } }, DEFAULT_SLA_PARAMS)
@@ -518,7 +518,7 @@ ok('row.sla 空对象规整成空', JSON.stringify(normRowSla(null)) === '{}' &&
     `${noRm.items.mir.suggest} vs ${withScan.items.mir.suggest}`)
 }
 
-// —— 3GPP NTN：没有符号率这一列，CIR 依据走 TBS / (TTI × N_rep) ——
+// —— 3GPP NTN：没有符号速率这一列，CIR 依据走 TBS / (TTI × N_rep) ——
 {
   const { nbTbs, nbRuMs, NB_SF_COUNT, nrTbsPerSlot, normalizePhy } = await import('../../../src/shared/ntnPhy.js')
   // NB-IoT 下行：TTI = N_SF 个子帧，一个子帧 1 ms
@@ -532,7 +532,7 @@ ok('row.sla 空对象规整成空', JSON.stringify(normRowSla(null)) === '{}' &&
     data: { infoRateResult: nbRate.toFixed(3), symbolRateResult: '', phyTbsResult: String(nbTb), phyRepResult: '4' }
   })
   ok('NB-IoT 下行 CIR 依据 = TBS / (N_SF ms × N_rep) = 速率',
-    basisText(dNb.items.cir.basis) === `${nbTb} bit / (${nbSf} ms × 4) = ${nbRate.toFixed(3)} kbps`,
+    basisText(dNb.items.cir.basis) === `${nbTb} bit / (${nbSf} ms × 4) = ${nbRate.toFixed(3)} kbit/s`,
     basisText(dNb.items.cir.basis))
   // NB-IoT 上行单音：TTI = N_RU × 一个 RU 的时长（1 音 15 kHz → 8 ms）
   const nbu = { kind: 'nbiot', dir: 'ul', nTones: 1, iTbs: 2, iRu: 2, nRep: 1 }
@@ -545,7 +545,7 @@ ok('row.sla 空对象规整成空', JSON.stringify(normRowSla(null)) === '{}' &&
     data: { infoRateResult: nbuRate.toFixed(3), symbolRateResult: '', phyTbsResult: String(nbuTb), phyRepResult: '1' }
   })
   ok('NB-IoT 上行 CIR 依据 = TBS / (N_RU × T_RU)，N_rep = 1 时不写那一乘',
-    basisText(dNbu.items.cir.basis) === `${nbuTb} bit / ${nbuMs} ms = ${nbuRate.toFixed(3)} kbps`,
+    basisText(dNbu.items.cir.basis) === `${nbuTb} bit / ${nbuMs} ms = ${nbuRate.toFixed(3)} kbit/s`,
     basisText(dNbu.items.cir.basis))
   // NR：TBS 是「每时隙」的，每 ms 有 2^μ 个时隙 → TTI = 1/2^μ ms（30 kHz → 0.5 ms）
   const nr = { kind: 'nr', dir: 'dl', scs: 30, nRb: 24, mcs: 10, nRep: 1 }
@@ -557,7 +557,7 @@ ok('row.sla 空对象规整成空', JSON.stringify(normRowSla(null)) === '{}' &&
     data: { infoRateResult: nrRate.toFixed(3), symbolRateResult: '', phyTbsResult: String(nrTb), phyRepResult: '1' }
   })
   ok('NR CIR 依据 = TBS / (1/2^μ ms)（30 kHz → 0.5 ms）',
-    basisText(dNr.items.cir.basis) === `${nrTb} bit / 0.5 ms = ${nrRate.toFixed(3)} kbps`,
+    basisText(dNr.items.cir.basis) === `${nrTb} bit / 0.5 ms = ${nrRate.toFixed(3)} kbit/s`,
     basisText(dNr.items.cir.basis))
   // 算不平就不摆式子：38.306 近似式那条路速率不由 TBS 定，硬写会得出一个对不上的数
   const dBadRate = deriveSla({
@@ -716,25 +716,27 @@ ok('分享码往返出来的是新对象（深拷贝，不与源共用引用）'
   const upcBig = modeSolver.computeLinkMode({}, Object.assign({}, RX_SH, { uplinkPowerControl: '自定义', upcValue: '9', rainRate: 60 }), { mode: 'margin' })
   const mkUpc = (r) => deriveSla(Object.assign({}, geoCtx, { data: r.data, resolvedMargin: r.resolvedMargin }))
   const dUpcOn = mkUpc(upcOn), dUpcOff = mkUpc(upcOff), dUpcBig = mkUpc(upcBig)
-  const eirp0 = parseFloat(upcOn.data.stationEIRPResult), upcDb = parseFloat(upcOn.data.UPCmarginResult)
-  const rainUp = parseFloat(upcOn.data.uplinkRainAttenuation)
-  ok('UPC 算例：余量 = 上行雨衰', near(upcDb, rainUp, 1e-9), String(upcDb))
-  ok('引擎 stationEIRP 已含上行雨衰（开不开 UPC 同一个数）', near(eirp0, parseFloat(upcOff.data.stationEIRPResult), 1e-9),
-    eirp0 + ' vs ' + upcOff.data.stationEIRPResult)
+  const eirp0 = parseFloat(upcOn.data.exact.stationEIRPResult), upcDb = parseFloat(upcOn.data.exact.UPCmarginResult)
+  const rainUp = upcOn.data.exact.uplinkFadeResult
+  ok('UPC 算例：余量 = 上行雨衰', near(upcOn.data.exact.UPCmarginResult, upcOn.data.exact.uplinkFadeResult, 1e-9), String(upcDb))
+  ok('两种 UPC 工作点均满足发射链方程', [upcOn, upcOff].every(r => {
+    const x = r.data.exact
+    return near(x.stationEIRPResult, x.selectedPowerResult + x.txAntennaGainResult - x.feederLossResult, 1e-9)
+  }))
   ok('开 UPC（余量 = 雨衰）：最大 EIRP = 引擎 EIRP + 容差，不再叠加 UPC 余量',
     near(dUpcOn.items.txEirp.suggest, eirp0 + 1, 1e-6), String(dUpcOn.items.txEirp.suggest))
   ok('开 UPC：最大 PSD 同理',
-    near(dUpcOn.items.txPsd.suggest, parseFloat(upcOn.data.stationPSDResult) + 36.02 + 1, 1e-6),
+    near(dUpcOn.items.txPsd.suggest, parseFloat(upcOn.data.exact.stationPSDResult) + 10 * Math.log10(4000) + 1, 1e-6),
     String(dUpcOn.items.txPsd.suggest))
   ok('开 UPC：依据列不摆 + UPC 那一项',
     basisText(dUpcOn.items.txEirp.basis) === eirp0.toFixed(2) + ' + 1.0 = ' + (eirp0 + 1).toFixed(2) + ' dBW',
     basisText(dUpcOn.items.txEirp.basis))
-  const bigDb = parseFloat(upcBig.data.UPCmarginResult), bigRain = parseFloat(upcBig.data.uplinkRainAttenuation)
+  const bigDb = parseFloat(upcBig.data.exact.UPCmarginResult), bigRain = upcBig.data.exact.uplinkFadeResult
   ok('自定义 UPC 余量超出上行雨衰：只加超出的那部分',
-    bigDb > bigRain && near(dUpcBig.items.txEirp.suggest, parseFloat(upcBig.data.stationEIRPResult) + (bigDb - bigRain) + 1, 1e-6),
+    bigDb > bigRain && near(dUpcBig.items.txEirp.suggest, parseFloat(upcBig.data.exact.stationEIRPResult) + (bigDb - bigRain) + 1, 1e-6),
     `UPC ${bigDb} 雨衰 ${bigRain.toFixed(2)} → ${basisText(dUpcBig.items.txEirp.basis)}`)
   ok('不开 UPC：与旧口径逐位相同（依据列不摆一个 + 0.00）',
-    near(dUpcOff.items.txEirp.suggest, parseFloat(upcOff.data.stationEIRPResult) + 1, 1e-9)
+    near(dUpcOff.items.txEirp.suggest, parseFloat(upcOff.data.exact.stationEIRPResult) + 1, 1e-9)
     && /^[\d.]+ \+ 1\.0 = [\d.]+ dBW$/.test(basisText(dUpcOff.items.txEirp.basis)),
     basisText(dUpcOff.items.txEirp.basis))
 
@@ -816,7 +818,7 @@ ok('分享码往返出来的是新对象（深拷贝，不与源共用引用）'
     && SLA_GROUPS.find((g) => g.key === 'delay').labelEn === 'Delay & Errors')
 
   // 9.5 够不着最低标准档时取到 0.1 %（不留空格）
-  const lowData = Object.assign({}, geo.data, { systemAvailabilityResult: '97.4321' })
+  const lowData = Object.assign({}, geo.data, { exact: undefined, systemAvailabilityResult: '97.4321' })
   const dLow = deriveSla(Object.assign({}, geoCtx, { data: lowData }))
   ok('可用度够不着 98 时向下取到 0.1 %（97.4321 → 97.4）', dLow.items.sysAvail.suggest === 97.4,
     basisText(dLow.items.sysAvail.basis))
@@ -825,7 +827,7 @@ ok('分享码往返出来的是新对象（深拷贝，不与源共用引用）'
 
   // 9.6 处理时延预留改口径不改数
   ok('RTT 数值与「每端 × 2」的老式恒等',
-    dGeo.items.rtt.suggest === Math.ceil((2 * parseFloat(geo.data.linkDelayResult) + 40) / 10) * 10,
+    dGeo.items.rtt.suggest === Math.ceil((2 * parseFloat(geo.data.exact.linkDelayResult) + 40) / 10) * 10,
     String(dGeo.items.rtt.suggest))
   ok('参数表把处理时延预留的单位改成 ms/单程',
     slaParamRows(DEFAULT_SLA_PARAMS, 'zh').find((r) => r.label === '处理时延预留').unit === 'ms/单程'
@@ -857,10 +859,10 @@ ok('分享码往返出来的是新对象（深拷贝，不与源共用引用）'
 
 // —— ⑩ 考核周期：年平均 vs 最坏月（ITU-R P.841）——
 {
-  // 换算表（附录 A 的六个数）：p_w = (p / 0.30)^(1/1.15)
+  // 换算表（附录 A 的六个数）：P.841-7 式(4)，原表为近似式(7)
   const WM = [[99.5, 98.441], [99.7, 99.000], [99.8, 99.297], [99.9, 99.615], [99.95, 99.789], [99.99, 99.948]]
   ok('P.841 年→最坏月折算与雨衰页同式',
-    WM.every(([y, m]) => near(worstMonthAvail(y), m, 1e-3)),
+    WM.every(([y]) => near(worstMonthAvail(y), 100 - 2.85 * (100 - y) ** 0.87, 1e-10)),
     WM.map(([y]) => worstMonthAvail(y).toFixed(3)).join(' / '))
   ok('可用度 100 % 时不折算（p = 0）', worstMonthAvail(100) === 100)
   ok('一个考核月 = 一年的十二分之一', MIN_PER_MONTH === 525960 / 12, String(MIN_PER_MONTH))
@@ -869,11 +871,11 @@ ok('分享码往返出来的是新对象（深拷贝，不与源共用引用）'
 
   const MON = Object.assign({}, PROP_ONLY, { monthly: 1 })
   const dMon = deriveSla(Object.assign({}, geoCtx, { slaParams: MON }))
-  ok('月口径：传播先折到最坏月（99.800 → 99.297）再向下取档 99.0',
-    dMon.items.sysAvail.suggest === 99 && /= 99\.297 % → 99\.000 %$/.test(basisText(dMon.items.sysAvail.basis)),
+  ok('月口径：传播先折到最坏月（99.800 → 99.298）再向下取档 99.0',
+    dMon.items.sysAvail.suggest === 99 && /= 99\.298 % → 99\.000 %$/.test(basisText(dMon.items.sysAvail.basis)),
     basisText(dMon.items.sysAvail.basis))
   ok('月口径依据列把折算那一步写全',
-    /^100 − \(\(100 − 99\.800\) \/ 0\.30\)\^\(1\/1\.15\) = /.test(basisText(dMon.items.sysAvail.basis)),
+    /^100 − Q\(p\) × 0\.199900 = /.test(basisText(dMon.items.sysAvail.basis)),
     basisText(dMon.items.sysAvail.basis))
   ok('月口径依据列无汉字可漏（纯算式）', !/[\u4e00-\u9fff]/.test(basisText(dMon.items.sysAvail.basis, true)))
   const rMon = slaRows(dMon, {}, MON)
@@ -904,13 +906,13 @@ ok('分享码往返出来的是新对象（深拷贝，不与源共用引用）'
     carrierForm: {}, slaParams: Object.assign({}, PROP_ONLY, { monthly: 1 })
   })
   ok('星间互视可用度不做 P.841 折算（那是降雨统计的经验式）',
-    dIslMon.items.sysAvail.suggest === 99.8 && basisText(dIslMon.items.sysAvail.basis).indexOf('0.30') < 0,
+    dIslMon.items.sysAvail.suggest === 99.8 && basisText(dIslMon.items.sysAvail.basis).indexOf('Q(p)') < 0,
     basisText(dIslMon.items.sysAvail.basis))
   // 端到端：各星地跳之积先算年口径，再整体折一次
   const dE2eMon = deriveSla({ orbitType: 'E2E', data: e2eData, ok: true, resolvedMargin: 3, params: null, carrierForm: {}, slaParams: MON })
   ok('端到端月口径：先乘完各跳再整体折算（依据列只出现一次折算式）',
-    basisText(dE2eMon.items.sysAvail.basis).split('0.30').length === 2
-    && /^100 − \(\(100 − 99\.600\)/.test(basisText(dE2eMon.items.sysAvail.basis)),
+    basisText(dE2eMon.items.sysAvail.basis).split('Q(p)').length === 2
+    && /^100 − Q\(p\) × 0\.399600/.test(basisText(dE2eMon.items.sysAvail.basis)),
     basisText(dE2eMon.items.sysAvail.basis))
   // 着色参照：扫描给的是【传播域 · 年口径】的档，得折到同一个域才可比
   {
@@ -995,7 +997,7 @@ ok('分享码往返出来的是新对象（深拷贝，不与源共用引用）'
     dGeo.items.jitter.group === 'delay'
     && slaRows(dGeo, { adopt: { jitter: '10' } }, PROP_ONLY).find((r) => r.key === 'jitter').bad)
   ok('没有单程时延（引擎没出这一列）就不出抖动那一行',
-    !deriveSla(Object.assign({}, geoCtx, { data: Object.assign({}, geo.data, { linkDelayResult: '', e2eDelayResult: '', islDelayResult: '' }) })).items.jitter)
+    !deriveSla(Object.assign({}, geoCtx, { data: Object.assign({}, geo.data, { exact: undefined, linkDelayResult: '', e2eDelayResult: '', islDelayResult: '' }) })).items.jitter)
 
   // 隐含年故障次数上限（参数轨末尾的读数行）：三项 99.99 % → 157.8 min，恢复 4 h → 0.66 次/年
   {

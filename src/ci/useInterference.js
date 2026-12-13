@@ -37,9 +37,9 @@ const api = typeof window !== 'undefined' ? window.api : null
 
 // 前四页算邻网对本网的干扰（C/I）；协调触发反过来算本网对邻网的 ΔT/T，排在最后
 export const MODES = [
-  { key: 'asi', label: 'C/ASI 邻星', tip: 'GEO 邻星对本网的干扰：下行取邻星下行 EIRP 密度，上行取邻网发端站的离轴 EIRP 密度' },
-  { key: 'cci', label: 'C/CCI 同频', tip: '多波束同频干扰：选目标波束与其同频同极化波束，按 GRD 方向图在目标覆盖区内逐点算' },
-  { key: 'xpi', label: 'C/XPI 极化', tip: '交叉极化：卫星侧(GRD P1/P2) ⊕ 地球站侧 ⊕ 雨致去极化 三源合成' },
+  { key: 'asi', label: 'C/ASI 邻星干扰', tip: 'GEO 邻星对本网的干扰：下行取邻星下行 EIRP 谱密度，上行取邻网发端站的离轴 EIRP 谱密度' },
+  { key: 'cci', label: 'C/CCI 同频干扰', tip: '多波束同频干扰：选目标波束与其同频同极化波束，按 GRD 方向图在目标覆盖区内逐点算' },
+  { key: 'xpi', label: 'C/XPI 交叉极化', tip: '交叉极化：卫星侧(GRD P1/P2) ⊕ 地球站侧 ⊕ 雨致去极化 三源合成' },
   { key: 'ngso', label: 'NGSO 时变', tip: 'NGSO 干扰是随机过程：逐时刻扫描出 C/I 的 CDF 与 in-line 事件' },
   { key: 'ap8', label: '协调触发', tip: 'RR 附录 8 式(1)–(3)：本网对邻网的 ΔT/T（同频段、同传输方向）' }
 ]
@@ -60,7 +60,7 @@ const blankSource = (o) => ({
   upPolarization: '',
   xpdDb: '',
   overlapFactor: '',
-  // 上行 C/ASI 只吃这一个量：邻网地球站朝本星方向的离轴 EIRP 密度（下行吃上面的邻星下行 EIRP 密度）
+  // 上行 C/ASI 只吃这一个量：邻网地球站朝本星方向的离轴 EIRP 谱密度（下行吃上面的邻星下行 EIRP 谱密度）
   offAxisEirpDensityDbWPerHz: '',
   ...o
 })
@@ -104,7 +104,7 @@ export function useInterference() {
 
   // ---- 本站与本链路（四种模式共用的公共上下文）----
   const site = reactive({
-    name: '本站', lon: 116.4074, lat: 39.9042, alt: 0,
+    name: '本站', lon: 116.4074, lat: 39.9042, alt: '',
     rxDiameterM: 4.5, rxEfficiency: 65, rxFreqGHz: 12.5,
     txDiameterM: 4.5, txEfficiency: 65, txFreqGHz: 14.25,
     txPowerW: 40, txFeederLossDb: 3.5
@@ -115,13 +115,13 @@ export function useInterference() {
     dnPolarization: 'H', upPolarization: 'V'
   })
 
-  // ---- C/ASI（邻网对本网：上行 = 邻网地球站离轴 EIRP 密度进本星，下行 = 邻星下行 EIRP 密度进本站）----
+  // ---- C/ASI（邻网对本网：上行 = 邻网地球站离轴 EIRP 谱密度进本星，下行 = 邻星下行 EIRP 谱密度进本站）----
   const asi = reactive({
     applyPolarization: true,
     // 收信站参考方向图 ID（引擎 patterns.ES_PATTERNS），下行算本站天线对邻星方向的鉴别度用。缺省 ITU-R S.465-6——
     // 老配置没有这个字段，一律按缺省算（2026-10-17 订正：此前写死的「AP8/S.580」近旁瓣低 3–9 dB）
     esPattern: 'S.465-6',
-    // 出厂上行离轴 EIRP 密度 −42.3 dBW/Hz：4.5 m、40 W、36 MHz 的同类站按 S.465-6 在 2.81° 处的旁瓣密度（原对等站模式的出厂值）
+    // 出厂上行离轴 EIRP 谱密度 −42.3 dBW/Hz：4.5 m、40 W、36 MHz 的同类站按 S.465-6 在 2.81° 处的旁瓣密度（原对等站模式的出厂值）
     sources: [
       blankSource({ name: '邻星 A', lonDeg: 113, eirpDensityDbWPerHz: -45, polarization: 'H', offAxisEirpDensityDbWPerHz: -42.3 }),
       blankSource({ name: '邻星 B', lonDeg: 108, eirpDensityDbWPerHz: -45, polarization: 'H', offAxisEirpDensityDbWPerHz: -42.3 })
@@ -187,8 +187,8 @@ export function useInterference() {
     // （不编一个默认门限出来当结论——S.1323 的数值待官方 PDF 核对，见方案 §6）。
     noise: { mode: 'tsys', tSysK: 150, gOverTdBK: '' },
     criteria: { ciDb: '', iOverNDb: '', deltaTOverTPct: '' },
-    // 可用度合成：干扰 CDF ⊗ 雨衰 CDF。雨衰分布走本平台的 P.618 引擎（NGSO 统计口径 §8）
-    rain: { on: false, thresholdDb: 6, applyToInterference: 'none', cdf: null, cdfInfo: '' },
+    // 可用度合成：干扰 CDF 与 P.618 §8 总大气衰减分布。
+    rain: { on: false, thresholdDb: 6, applyToInterference: 'none', cdf: null, clearAttenDb: null, cdfInfo: '' },
     // 卫星侧发射方向图与波束指向（A1）。默认 none = 各向同性满 EIRP = v1.3.6 行为（上界包络），
     // 旧面板态原样读回；改成 s1528/gaussian/grd 才开始计入卫星天线。
     satPattern: {
@@ -404,7 +404,7 @@ export function useInterference() {
   const numOr = (v, d) => { const n = Number(v); return Number.isFinite(n) && v !== '' && v !== null ? n : d }
 
   function asiPayload() {
-    const station = { lon: +site.lon, lat: +site.lat, alt: +site.alt }
+    const station = { lon: +site.lon, lat: +site.lat, alt: numOr(site.alt, null), heightReference: 'msl' }
     const srcs = asi.sources.filter((s) => s.enabled).map((s) => ({
       id: s._id, name: s.name || s._id,
       lonDeg: numOr(s.lonDeg, 0),
@@ -431,7 +431,7 @@ export function useInterference() {
         wanted: { lonDeg: +carrier.satLonDeg, polarization: carrier.upPolarization, downlinkPolarization: carrier.dnPolarization },
         tx: { diameterM: +site.txDiameterM, efficiency: +site.txEfficiency / 100, freqGHz: +site.txFreqGHz, powerW: +site.txPowerW, feederLossDb: +site.txFeederLossDb, bandwidthHz: +carrier.bandwidthHz },
         interferers: srcs,
-        // 上行干扰 = 邻网地球站朝本星方向的离轴 EIRP 密度，逐源直接给定（引擎 ciAsi.uplinkCAsi 的 explicit）
+        // 上行干扰 = 邻网地球站朝本星方向的离轴 EIRP 谱密度，逐源直接给定（引擎 ciAsi.uplinkCAsi 的 explicit）
         sourceMode: 'explicit',
         applyPolarization: asi.applyPolarization
       }
@@ -567,7 +567,7 @@ export function useInterference() {
     if (xpi.rainSource !== 'p618') return { mode: 'manual', db: numOr(xpi.rainXpdDb, null) }
     const up = xpi.rainDir === 'up'
     return {
-      mode: 'p618', lat: +site.lat, lon: +site.lon, alt: +site.alt, satLonDeg: +carrier.satLonDeg,
+      mode: 'p618', lat: +site.lat, lon: +site.lon, alt: numOr(site.alt, null), satLonDeg: +carrier.satLonDeg,
       freqGHz: up ? +site.txFreqGHz : +site.rxFreqGHz, pol: up ? carrier.upPolarization : carrier.dnPolarization,
       pPct: numOr(xpi.rainPct, null)
     }
@@ -731,7 +731,7 @@ export function useInterference() {
         : { source: 'walker', name: g.name, altKm: +g.altKm, incl: +g.incl, planes: +g.planes, perPlane: +g.perPlane, phase: +g.phase, epoch: ngso.startIso || new Date(startMs).toISOString() }
     }
     return {
-      station: { lon: +site.lon, lat: +site.lat, alt: +site.alt },
+      station: { lon: +site.lon, lat: +site.lat, alt: numOr(site.alt, null), heightReference: 'msl' },
       rx: { diameterM: +site.rxDiameterM, efficiency: +site.rxEfficiency / 100, freqGHz: +site.rxFreqGHz },
       wanted: { ...grp(ngso.wanted), eirpDbW: +carrier.eirpDbW, bandwidthHz: +carrier.bandwidthHz, polarization: carrier.dnPolarization },
       interferers: ngso.interferers.filter((g) => g.enabled).map((g) => ({
@@ -761,7 +761,8 @@ export function useInterference() {
         ? {
           thresholdDb: numOr(ngso.rain.thresholdDb, null),
           applyToInterference: ngso.rain.applyToInterference || 'none',
-          cdf: ngso.rain.cdf.map((d) => ({ pct: +d.pct, attenDb: +d.attenDb, noiseTempK: d.noiseTempK == null ? undefined : +d.noiseTempK }))
+          clearAttenDb: ngso.rain.clearAttenDb,
+          cdf: ngso.rain.cdf.map(({ pct, attenDb, noiseTempK }) => ({ pct, attenDb, noiseTempK }))
         }
         : undefined,
       seriesMaxPoints: 2000,
@@ -817,17 +818,27 @@ export function useInterference() {
   }
 
   /**
-   * 取雨衰 CDF —— 可用度合成的另一半。
+   * 取总大气衰减 CCDF —— 可用度合成的另一半。
    *
    * 分布不自己造：走平台既有的 P.618 引擎，且用它的 **NGSO 统计口径（P.618-14 §8）**——
    * 那里的仰角不是一个手填的数，而是由「轨道高度 + 倾角 + 最低仰角」的长期仰角分布加权
    * 反解出的等效仰角，正是本页这个场景该用的口径。轨道参数取本星座的实参统计。
-   * 逐档同时取回雨致噪温，噪声抬升因此不必再拿介质温度去推。
+   * 逐档同时取回云雨噪声温度增量，噪声抬升因此不必再拿介质温度去推。
    */
-  const RAIN_PCTS = [0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 3, 5]
+  const RAIN_PCTS = [0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 3, 5, 5 + 1e-12, 10, 20, 30, 40, 50]
+  const cdfInputs = () => JSON.stringify([site.lat, site.lon, site.alt, site.rxFreqGHz, site.rxDiameterM, site.rxEfficiency,
+    carrier.dnPolarization, ngso.minElevDeg, ngso.wanted.source, ngso.wanted.group, ngso.wanted.altKm, ngso.wanted.incl])
+  function resetAtmosphere() {
+    ngso.rain.cdf = null
+    ngso.rain.clearAttenDb = null
+    ngso.rain.cdfInfo = ''
+  }
+  watch(cdfInputs, resetAtmosphere)
   async function loadRainCdf() {
     if (!api || !api.rainAttenuation) { msg.value = '需在桌面客户端中运行'; return }
     const gen = _gen
+    const inputs = cdfInputs()
+    resetAtmosphere()
     const w = ngso.wanted
     busy.value = true
     try {
@@ -853,9 +864,9 @@ export function useInterference() {
         altKm = sh ? sh.altKmMed : st.altKmMed
         incl = sh ? sh.inclDeg : st.inclMed
       }
-      if (!(altKm > 0) || !(incl >= 0)) { msg.value = '缺少本星座的轨道高度与倾角。'; return }
+      if (!(altKm > 0) || !Number.isFinite(incl) || incl < 0) { msg.value = '缺少本星座的轨道高度与倾角。'; return }
       const base = {
-        lat: +site.lat, lon: +site.lon, altitude: +site.alt,
+        lat: +site.lat, lon: +site.lon, altitude: numOr(site.alt, null),
         freq: +site.rxFreqGHz, pol: carrier.dnPolarization === 'V' ? 'V' : (carrier.dnPolarization === 'H' ? 'H' : 'C'),
         diameter: +site.rxDiameterM, efficiency: +site.rxEfficiency,
         direction: 'down', systemNoiseTemp: numOr(ngso.noise.tSysK, 150), feederLoss: 0,
@@ -863,23 +874,32 @@ export function useInterference() {
       }
       const cases = RAIN_PCTS.map((p) => ({ ...base, availability: 100 - p }))
       const r = await api.rainAttenuation.computeBatch(cases)
-      if (gen !== _gen) return                        // 算的时候换了配置：按上一份站址 / 星座算的分布不落到这一份
+      if (gen !== _gen || inputs !== cdfInputs()) return
       const rows = (r && (r.results || r)) || []
       const cdf = []
       for (let i = 0; i < RAIN_PCTS.length; i++) {
         const x = rows[i]
-        if (!x || x.error || !Number.isFinite(Number(x.totalAttenItu))) continue
-        cdf.push({ pct: RAIN_PCTS[i], attenDb: +Number(x.totalAttenItu).toFixed(4), noiseTempK: Number.isFinite(Number(x.rainNoiseTemp)) ? +Number(x.rainNoiseTemp).toFixed(3) : undefined })
+        if (!x || x.error || !Number.isFinite(x.totalAttenItu)) {
+          msg.value = x?.message || x?.warning || '总大气衰减缺测'
+          return
+        }
+        const path = x.propagation
+        const deltaK = Number.isFinite(path?.sky?.total) && Number.isFinite(path?.clearSky)
+          ? path.sky.total - path.clearSky : x.rainNoiseTemp
+        cdf.push({ pct: RAIN_PCTS[i], attenDb: x.totalAttenItu, noiseTempK: Number.isFinite(deltaK) ? deltaK : undefined })
       }
-      if (!cdf.length) { ngso.rain.cdf = null; ngso.rain.cdfInfo = ''; msg.value = '雨衰分布获取失败。'; return }
+      // P.618 §2.5 仅到 50%。其余时间作为晴空场景，保留末档代表路径的气体吸收。
+      const clear = rows[RAIN_PCTS.length - 1]?.propagation?.clearGas
+      if (!Number.isFinite(clear)) { msg.value = '晴空气体吸收衰减缺测'; return }
+      ngso.rain.clearAttenDb = clear
       ngso.rain.cdf = cdf
       const eq = rows.find((x) => x && x.elevation != null)
-      ngso.rain.cdfInfo = `P.618-14 §8 统计口径 · 等效仰角 ${eq ? Number(eq.elevation).toFixed(2) : '—'}° · 轨道 ${Math.round(altKm)} km / ${Number(incl).toFixed(1)}° · ${cdf.length} 档（${cdf[0].pct}%–${cdf[cdf.length - 1].pct}%）`
-      msg.value = '雨衰分布已取回：' + ngso.rain.cdfInfo
+      ngso.rain.cdfInfo = `P.618-14 §8 统计口径 · 首档等效仰角 ${eq ? Number(eq.elevation).toFixed(2) : '—'}° · 轨道 ${Math.round(altKm)} km / ${Number(incl).toFixed(1)}° · ${cdf.length} 档（${cdf[0].pct}%–${cdf[cdf.length - 1].pct}%）`
+      msg.value = '总大气衰减分布：' + ngso.rain.cdfInfo
     } catch (e) {
       if (gen !== _gen) return
       ngso.rain.cdf = null
-      msg.value = '取雨衰分布出错：' + ((e && e.message) || e)
+      msg.value = '获取总大气衰减分布失败：' + ((e && e.message) || e)
     } finally { busy.value = false }
   }
 
@@ -995,7 +1015,7 @@ export function useInterference() {
     } finally { satSearch.busy = false }
   }
 
-  // 把搜到的星加成干扰源。EIRP 密度星历里没有，留空由用户填——这是唯一必须人工给的量。
+  // 把搜到的星加成干扰源。EIRP 谱密度星历里没有，留空由用户填——这是唯一必须人工给的量。
   function addNeighbor(s) {
     if (!s) return
     if (asi.sources.some((x) => x.name === s.name)) { satSearch.msg = `「${s.name}」已在表中`; return }
@@ -1006,7 +1026,7 @@ export function useInterference() {
     const slotTxt = fmtGeoSlot(Number(s.lonDeg)) || s.lonDeg + '°E'
     satSearch.msg = s.inclined
       ? `已加入「${s.name}」（${slotTxt}）—— 该星星下点纬度 ${s.latDeg}°，有倾角残余，按赤道面圆轨道近似计算 C/ASI 会有偏差`
-      : `已添加「${s.name}」（${slotTxt}），下行 EIRP 密度未填写。`
+      : `已添加「${s.name}」（${slotTxt}），下行 EIRP 谱密度未填写。`
   }
 
   // NGSO 星座组 + 各组的实参统计（选了真实星座就不必再填根数，这些数由星历直接给出）
@@ -1223,7 +1243,7 @@ export function useInterference() {
       polarization: f.downlinkPolarization || '',
       upPolarization: f.uplinkPolarization || ''
     }))
-    msg.value = `已从卫星库导入「${entry.name}」；EIRP 密度需另行填写（库中存放的是 SFD 与转发器参数，不含邻网谱密度）`
+    msg.value = `已从卫星库导入「${entry.name}」；EIRP 谱密度需另行填写（库中存放的是 SFD 与转发器参数，不含邻网谱密度）`
   }
   function addNgsoGroup(at) {
     return putAt(ngso.interferers, { _id: 'ng' + (_srcSeq++), enabled: true, source: 'group', group: '', limit: '', name: `干扰星座 ${ngso.interferers.length + 1}`, altKm: 1200, incl: 53, planes: 6, perPlane: 6, phase: 1, eirpDensityDbWPerHz: -48, polarization: 'H', xpdDb: '', selfSystem: false, group: '' }, at)
@@ -1322,7 +1342,7 @@ export function useInterference() {
   const blankSnapshot = () => JSON.parse(JSON.stringify(BLANK))
   watch([mode, site, carrier, asi, ap8, xpi, cci, ngso], persist, { deep: true })
 
-  // 干扰几何两张图的数据：下行 = 本站接收天线方向图；上行 = 干扰站离轴 EIRP 密度 + S.524 掩模。
+  // 干扰几何两张图的数据：下行 = 本站接收天线方向图；上行 = 干扰站离轴 EIRP 谱密度 + S.524 掩模。
   // 曲线一概由引擎给，这里只做形状搬运——渲染端复算方向图必与引擎漂移。
   const geoData = computed(() => {
     const d = asi.result && asi.result.downlink
@@ -1399,7 +1419,7 @@ export function useInterference() {
     if (_cciToken) { _cciToken = 0; busy.value = false; stopCciJob() }
     cci.tgtResult = null; cci.progress = 0; cci.progressTotal = 0
     ngso.result = null; ngso.estimate = null; ngso.progress = 0; ngso.progressTotal = 0
-    ngso.rain.cdf = null; ngso.rain.cdfInfo = ''
+    resetAtmosphere()
     for (const k of Object.keys(ranFp)) ranFp[k] = ''
     msg.value = ''
   }

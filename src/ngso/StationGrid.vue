@@ -9,6 +9,7 @@ let _rowSeq = 1
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import Icon from '../components/Icon.vue'
 import LbResourceIcon from '../components/LbResourceIcon.vue'
+import { manualGeoValue } from '../shared/lbDefaultSite.js'
 import { defaultsFor } from './ngsoParams.js'
 import { toHalf, halfStr, numStrict } from '../shared/num.js'   // 数字列输入/粘贴归一全角→半角，避免全角减号令负数经纬度等被吞
 import { cityName, cityNameKeys } from '../shared/cityName.js'   // 城市名是数据、呈现层翻不到：英文界面下导入列表与写进站名的一律取英文名
@@ -553,6 +554,13 @@ function displayValue(s, f) {
 // 值真为空且该字段有非空默认值时返回其显示文本，否则 ''。params.js 的 f.def 即引擎 pickNum 的「空→默认」
 // 回退值（口径严格对齐），故这里显示的就是留空实际会按之计算的值——让用户一眼看到默认，不必去猜。
 // 灰字仅为提示、非真实数据：复制/导出仍取空（cellText 走 displayValue，与 Excel 占位一致）。
+function gridDisplay(s, f) {
+  const v = ghost(s, f) || displayValue(s, f)
+  const automatic = v === s._geoAuto?.[f.key] || !String(s[f.key] ?? '').trim()
+  if (!f.auto || !automatic || !v || !Number.isFinite(Number(v))) return v
+  const n = Number(v)
+  return n !== 0 && Math.abs(n) < 0.001 ? n.toPrecision(3) : String(Number(n.toFixed(3)))
+}
 function ghost(s, f) {
   if (f.ro) return ''   // 计算列无默认占位
   const v = s[f.key]
@@ -574,15 +582,13 @@ function normalizeFieldValue(f, raw) {
   const hit = opts.find((o) => String(optLabel(o)).trim() === s)
   return hit ? optVal(hit) : raw
 }
-// 经纬度最多保留 6 位小数（≈0.11 m，GIS/GPS 实用精度；再多是浮点噪声）。导入/粘贴 Excel 时清理
-// 超长小数；非数字/空值原样，少于 6 位不补零（去尾零）。
-const LATLON_DECIMALS = 6
+// Preserve the source coordinates for automatic map queries and calculation.
 const isLatLonKey = (key) => geoGroups.value.some((g) => g.lon === key || g.lat === key)
 function clampLatLon(val) {
   const s = String(val == null ? '' : val).trim()
   if (s === '') return s
   const n = Number(toHalf(s))                                                        // 全角减号/数字归一，负数经纬度可解
-  return Number.isFinite(n) ? String(Number(n.toFixed(LATLON_DECIMALS))) : val
+  return Number.isFinite(n) ? String(n) : val
 }
 
 // 城市名归一：去全部空白（含全角空格）+ 小写。库内城市名不带行政后缀（是「北京」不是「北京市」），
@@ -913,7 +919,7 @@ function fillDownTo(r0_, r1_, cols, toR) {
       const nonEmpty = String(v == null ? '' : v).trim() !== ''
       if (g && f.key === g.name) { if (nonEmpty) nameKinds.add(g.kind) }
       else if (g) { if (row[f.key] !== v) coordKinds.add(g.kind); if (nonEmpty) keepCoord.add(f.key) }
-      if (f.auto && nonEmpty) filledAuto.add(f.key)
+      if (f.auto && nonEmpty) { filledAuto.add(f.key); manualGeoValue(row, f.key) }
       row[f.key] = v
     }
     applyCityForNames(row, nameKinds, keepCoord, coordKinds)
@@ -956,6 +962,7 @@ function endEdit() {
     const { r, c } = editing.value
     const f = props.fields[c]
     const row = props.stations[r]
+    if (f?.auto && (editing.value.geoTyped || row[f.key] !== _editOrig)) manualGeoValue(row, f.key)
     if (f && f.type === 'select') row[f.key] = normalizeFieldValue(f, row[f.key])
     const g = f && geoOfKey(f.key)
     if (g && f.key === g.name) {
@@ -1027,6 +1034,7 @@ function onCapInput(e, r, c) {
   }
   beginCapEdit(r, c)
   // 数字列即时归一全角→半角（尤其全角减号－ U+FF0D），使存值恒为半角 → 经纬度/增益等负数不被 Number() 吞；文本列原样
+  if (editing.value && f.auto) editing.value.geoTyped = true
   if (editing.value) props.stations[r][f.key] = f.type === 'num' ? halfStr(e.target.value) : e.target.value
 }
 function onCapBlur() {
@@ -1163,7 +1171,18 @@ function onDropdownKey(e) {
 
 function clearSel() {
   pushUndo()
-  for (let r = r0.value; r <= r1.value; r++) for (const c of selCols.value) if (!isRO(c) && !isReadonlyCol(c)) props.stations[r][props.fields[c].key] = ''
+  for (let r = r0.value; r <= r1.value; r++) {
+    const row = props.stations[r]
+    const changed = new Set()
+    for (const c of selCols.value) {
+      if (isRO(c) || isReadonlyCol(c)) continue
+      const f = props.fields[c]
+      if (f.auto) manualGeoValue(row, f.key)
+      if (isLatLonKey(f.key)) changed.add(geoOfKey(f.key).kind)
+      row[f.key] = ''
+    }
+    for (const kind of changed) props.autoGeo?.(row, undefined, kind)
+  }
 }
 // 列头文本（带表头复制用）：与界面表头同款「标签 (单位)」，同名列带侧别（「收信站·经度 (°E)」），
 // 与导出 Excel 的首行同一写法，导回来 gridXlsx.findHeader 认得
@@ -1187,7 +1206,7 @@ function parseTsv(text) {
   const rows = String(text).replace(/\r/g, '').split('\n'); if (rows.length && rows[rows.length - 1] === '') rows.pop()
   return rows.map((r) => r.split('\t'))
 }
-// 把一组 [原始列下标, 原始串] 写进一行（粘贴 / 导入 Excel 共用口径）：只读列跳过；经纬度截 6 位、select 按显示名归一；
+// 把一组 [原始列下标, 原始串] 写进一行（粘贴 / 导入 Excel 共用口径）：只读列跳过；经纬度归一化、select 按显示名归一；
 // 写了「地球站位置」就按城市库带出经纬度（不覆盖本轮显式给的经纬度）；经纬度变了按站址组联动 autoGeo（跳过本轮显式给的降雨 / 海拔）。
 function writeCells(row, pairs) {
   const coordKinds = new Set()       // 该行哪些站址组的经纬度被改动 → 按组联动 autoGeo 重算降雨/海拔
@@ -1203,7 +1222,7 @@ function writeCells(row, pairs) {
     const nonEmpty = String(v == null ? '' : v).trim() !== ''
     if (g && f.key === g.name) { if (nonEmpty) nameKinds.add(g.kind) }
     else if (g) { if (row[f.key] !== v) coordKinds.add(g.kind); if (nonEmpty) keepCoord.add(f.key) }
-    if (f.auto && nonEmpty) givenAuto.add(f.key)
+    if (f.auto && nonEmpty) { givenAuto.add(f.key); manualGeoValue(row, f.key) }
     row[f.key] = v
   }
   applyCityForNames(row, nameKinds, keepCoord, coordKinds)
@@ -1519,6 +1538,7 @@ function doBatch() {
   const isNameKey = !!bg && batch.key === bg.name   // 批量设的是「地球站位置」→ 按名字反查城市库带出经纬度
   for (const s of selectedRows.value) {
     const coordChanged = isLatLonKey(batch.key) && s[batch.key] !== v
+    if (batchField.value?.auto) manualGeoValue(s, batch.key)
     s[batch.key] = v
     const cityHit = isNameKey && applyCityByName(s, bg)
     if ((coordChanged || cityHit) && props.autoGeo && bg) props.autoGeo(s, undefined, bg.kind)   // 批量设经纬度/站名同样联动重算降雨/海拔
@@ -1716,12 +1736,12 @@ function clearColContents() {
                        @input="onCapInput($event, i, c)" @compositionstart="onCapCompStart(i, c)"
                        @keydown="onCapKey" @blur="onCapBlur"
                        @copy="onCapClip" @cut="onCapClip" @paste="onCapClip" />
-                <span v-if="!(isEditing(i, c) && f.type === 'select')" class="sg-v" :class="{ mono: f.type === 'num', 'has-caret': f.type === 'select', ph: ghost(s, f) }">{{ ghost(s, f) || displayValue(s, f) }}<i v-if="cellTag && cellTag(f, s)" class="sg-tag">{{ cellTag(f, s) }}</i></span>
+                <span v-if="!(isEditing(i, c) && f.type === 'select')" class="sg-v" :class="{ mono: f.type === 'num', 'has-caret': f.type === 'select', ph: ghost(s, f) }">{{ gridDisplay(s, f) }}<i v-if="cellTag && cellTag(f, s)" class="sg-tag">{{ cellTag(f, s) }}</i></span>
                 <span v-if="f.type === 'select'" class="sg-caret" aria-hidden="true" :class="{ open: isEditing(i, c) }"
                       @mousedown.left.stop.prevent="onCaretDown(i, c)"><Icon name="chevron-down" :size="12" /></span>
               </template>
               <template v-else>
-                <span class="sg-v" :class="{ mono: f.type === 'num', 'has-caret': f.type === 'select', ph: ghost(s, f) }">{{ ghost(s, f) || displayValue(s, f) }}<i v-if="cellTag && cellTag(f, s)" class="sg-tag">{{ cellTag(f, s) }}</i></span>
+                <span class="sg-v" :class="{ mono: f.type === 'num', 'has-caret': f.type === 'select', ph: ghost(s, f) }">{{ gridDisplay(s, f) }}<i v-if="cellTag && cellTag(f, s)" class="sg-tag">{{ cellTag(f, s) }}</i></span>
                 <span v-if="f.type === 'select'" class="sg-caret" aria-hidden="true"
                       @mousedown.left.stop.prevent="onCaretDown(i, c)"><Icon name="chevron-down" :size="12" /></span>
               </template>

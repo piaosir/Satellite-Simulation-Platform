@@ -43,7 +43,7 @@ approx('默认关闭：上行雨衰=单仰角口径(回归锁定)', dOff.uplinkR
 const dOn = ngso.calculateLinkBudget(satParams, s8On).data;
 ok('开启：上/下行诊断 applied', dOn.uplinkS8 && dOn.uplinkS8.applied === true && dOn.downlinkS8 && dOn.downlinkS8.applied === true);
 const ref = rainTool.calculateRainAttenuation({
-  lat: 23.13, lon: 113.26, freq: 14.25, pol: 'V', availability: 99.9, rainRate: 83,
+  lat: 23.13, lon: 113.26, diameter: 6.2, efficiency: 65, freq: 14.25, pol: 'V', availability: 99.9, rainRate: 83,
   ngsoStat: true, orbitAltKm: 8000, inclDeg: 45, minElevDeg: 10, direction: 'up'
 });
 approx('开启：等效仰角与雨衰计算器 bit 级一致', dOn.uplinkS8.elevEq, ref.s8.elevEq, 1e-9);
@@ -59,12 +59,12 @@ ok('FSL/斜距不变', dOn.uplinkFSLResult === dOff.uplinkFSLResult && dOn.slant
 // ④ 退化/出域路径：静默回退单仰角口径
 const dNoRain = ngso.calculateLinkBudget(satParams, Object.assign({}, s8On, { rainRate: '0', rxRainRate: '0' })).data;
 const dNoRainOff = ngso.calculateLinkBudget(satParams, Object.assign({}, base, { rainRate: '0', rxRainRate: '0' })).data;
-ok('无雨退化：不覆盖统计仰角、输出与关闭一致', dNoRain.uplinkS8.applied === false
-  && dNoRain.uplinkAtmosphericAttenuationResult === dNoRainOff.uplinkAtmosphericAttenuationResult);
+ok('无雨仍积分非降雨大气损耗', dNoRain.uplinkS8.applied === true
+  && dNoRain.uplinkAtmosphericAttenuationResult !== dNoRainOff.uplinkAtmosphericAttenuationResult);
 const rLow = ngso.calculateLinkBudget(satParams, Object.assign({}, s8On, { uplinkAvailability: '90', rxDownlinkAvailability: '90' }));
-ok('可用度<95%（p>5 出 ITU 域）：回退且不崩', rLow.success && rLow.data.uplinkS8.applied === false);
+ok('可用度90%：式(66)仍适用', rLow.success && rLow.data.uplinkS8.applied === true && +rLow.data.uplinkRainAttenuation === 0);
 const rInvis = ngso.calculateLinkBudget(satParams, Object.assign({}, s8On, { latitude: '65', rxLatitude: '65', s8InclDeg: '0', s8OrbitAltKm: '550' }));
-ok('轨道对站不可见：回退且不崩', rInvis.success && rInvis.data.uplinkS8.applied === false);
+ok('轨道对站不可见：返回诊断', !rInvis.success && /不可见/.test(rInvis.message));
 const dMiss = ngso.calculateLinkBudget(satParams, Object.assign({}, base, { s8Mode: '1', s8OrbitAltKm: '8000' })).data;
 ok('缺倾角：完全等同关闭', dMiss.uplinkS8 === null && dMiss.uplinkRainAttenuation === dOff.uplinkRainAttenuation);
 
@@ -74,13 +74,11 @@ const regenUpOn = regen.computeRegenUplinkMode(satParams, Object.assign({}, base
   s8Mode: '1', s8OrbitAltKm: '8000', s8InclDeg: '45', s8MinElevUp: '10'
 }), { mode: 'power', powerW: 100 });
 ok('再生上行：计算成功', regenUpOff.success && regenUpOn.success);
-// 热噪声 C/N 的改善应严格等于功率链衰减（雨+气+云，§8 后仰角同步抬高）的改善；
+// 热噪声 C/N 的改善应严格等于功率链衰减（§8 合成总大气衰减）的改善；
 // 合成余量的改善小于它（固定干扰 C/I 底噪压缩热噪声收益——LEO 特征，非误差）。
-const upThermalGain = parseFloat(regenUpOn.data.uplinkThermalCN) - parseFloat(regenUpOff.data.uplinkThermalCN);
-const upAttenSaved = (parseFloat(regenUpOff.data.uplinkRainAttenuation) - parseFloat(regenUpOn.data.uplinkRainAttenuation))
-  + (parseFloat(regenUpOff.data.uplinkAtmosphericAttenuationResult) - parseFloat(regenUpOn.data.uplinkAtmosphericAttenuationResult))
-  + (parseFloat(regenUpOff.data.uplinkCloudAttenuation) - parseFloat(regenUpOn.data.uplinkCloudAttenuation));
-approx('再生上行：热噪声 C/N 改善 = Σ(雨+气+云)衰减改善', upThermalGain, upAttenSaved, 0.05);
+const upThermalGain = parseFloat(regenUpOn.data.exact.uplinkThermalCN) - parseFloat(regenUpOff.data.exact.uplinkThermalCN);
+const upAttenSaved = regenUpOff.data.exact.uplinkTotalAttenuationResult - regenUpOn.data.exact.uplinkTotalAttenuationResult;
+approx('再生上行：热噪声 C/N 改善 = 总大气衰减改善', upThermalGain, upAttenSaved, 1e-8);
 ok('再生上行：余量改善为正且 ≤ 热噪声改善（干扰底噪压缩）',
   parseFloat(regenUpOn.data.linkmargin) > parseFloat(regenUpOff.data.linkmargin)
   && (parseFloat(regenUpOn.data.linkmargin) - parseFloat(regenUpOff.data.linkmargin)) <= upThermalGain + 0.05,

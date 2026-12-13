@@ -1355,8 +1355,9 @@ function register({ core, storage, report, coverage, coverageGrd, coverageGxt, s
       for (const row of r.rows) {
         if (!row.ok || (!satPos && !Number.isFinite(satLon))) continue
         const alt = C.elevation && C.elevation.queryElevation ? C.elevation.queryElevation(row.lat, row.lon) : null
+        if (!alt?.success || !Number.isFinite(alt.altitude)) { row.message = '海拔数据缺失'; continue }
         const a = C.computeInstantAtten({
-          lat: row.lat, lon: row.lon, altKm: alt && alt.success ? Math.max(0, alt.altitude || 0) / 1000 : 0,
+          lat: row.lat, lon: row.lon, altKm: alt.altitude / 1000,
           satLon: satPos ? undefined : satLon, satPos: satPos || undefined,
           freq: Number(p.freq) || 12.5, pol: p.pol || 'C', met: row,
           pathModel: p.pathModel || 'uniform',

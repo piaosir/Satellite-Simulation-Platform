@@ -1,19 +1,8 @@
+const physics = require('./itu/propagation.js');
 // linkCalculatorNGSO.js
 // NGSO（非地球静止轨道）卫星链路本地计算模块
 // 离轴 EIRP 密度掩模（ITU-R S.524-9）单一出处——本文件与 NGSO 引擎共用，勿再各自内联频段表
 
-// ITU-R 传播物理函数单一真值源（P.838 / P.618 雨衰·XPD·闪烁·天空噪温 / P.840 云 / P.676 气体 / P.2041 机载），
-// 与 GSO 引擎同一份
-const {
-  scaleRainAttenP618_14, calculateSinglePathRainAttenuation, calculateRainXPD_P618_14, rainHeightKm,
-  calculateScintillationFading, calculateCloudAttenuation, gaseousAttenuationSite, surfaceTemperature,
-  cloudLiquidFraction, scintillationApplies, skyNoise
-} = require('./itu/index.js');
-// ITU-R P.618-14 §8 等效仰角求解器（与独立雨衰计算器同源同缓存；其内部衰减函数与本文件同取 ./itu/，
-// 故等效仰角注回后单仰角复算严格自洽）。
-// 容错加载：缺失时 s8Mode 自动降级为原单仰角口径。
-let rainStat = null;
-try { rainStat = require('./rainAttenuation.js'); } catch (e) { /* 保持 null */ }
 // 基于 linkCalculator.js，针对 NGSO 链路做了以下调整：
 // 1. 绕过 GEO 专属的轨位/几何计算，直接使用用户输入的最低仰角
 // 2. 根据用户选择使用 “轨道高度” 或 “星地斜距” 计算链路距离
@@ -249,8 +238,8 @@ function calculateLinkBudget(satParams, linkParams, options) {
       ...(effectiveInputs ? { effectiveInputs } : {})
     };
   } catch (error) {
-    console.error('计算错误:', error);
-    console.error('错误堆栈:', error.stack);
+    if (!(error instanceof RangeError)) console.error('计算错误:', error);
+    if (!(error instanceof RangeError)) console.error('错误堆栈:', error.stack);
     return {
       success: false,
       message: error.message || '计算失败',
@@ -268,6 +257,13 @@ function performCalculations(satParams, inputs, captureInputs) {
   satParams = strictNumMod.strictInputs(satParams, strictNumMod.LINK_SAT_NUM_KEYS);
   inputs = strictNumMod.strictInputs(inputs, strictNumMod.LINK_INPUT_NUM_KEYS);
   const results = {};
+  // Keep full precision through structured clone (IPC), sweeps, SLA and exports.
+  const exact = {};
+  const display = (key, value, digits) => {
+    exact[key] = Number.isFinite(value) ? value : null;
+    return Number.isFinite(value) ? value.toFixed(digits + FX) : '';
+  };
+  Object.defineProperty(results, 'exact', { value: exact, enumerable: true });
   // 取数助手：仅当为空('' / null / undefined)或非法时回退默认；输入了什么合法数(含 0)就如实取值，
   // 不再用 `parseFloat(x) || 默认` 的二次兜底（那会把用户输入的 0 当成默认值，导致输入与计算结果对不上）
   const pickNum = strictNumMod.pickNum;
@@ -326,8 +322,8 @@ function performCalculations(satParams, inputs, captureInputs) {
     : 3.5; // dB (支持输入0；空回退对齐字段默认 3.5)
   const uplinkAvailability = (inputs.uplinkAvailability !== '' && inputs.uplinkAvailability !== null && inputs.uplinkAvailability !== undefined)
     ? parseFloat(inputs.uplinkAvailability) : 100; // %（留空按出厂 100%＝晴天）
-  const rainRate = parseFloat(inputs.rainRate) || 0; // mm/h
-  const altitudeM = parseFloat(inputs.altitude) || 0;
+  const rainRate = physics.rainRateAt(inputs.rainRate, earthLat, earthLon);
+  const altitudeM = physics.altitudeAt(inputs.altitude, earthLat, earthLon);
   const altitude = altitudeM / 1000; // km
   const earthStationLocation = inputs.earthStationLocation || "上行站";
   
@@ -345,8 +341,8 @@ function performCalculations(satParams, inputs, captureInputs) {
   const rxDownlinkAvailabilityPct = (inputs.rxDownlinkAvailability !== '' && inputs.rxDownlinkAvailability !== null && inputs.rxDownlinkAvailability !== undefined)
     ? parseFloat(inputs.rxDownlinkAvailability) : 100;
   const rxDownlinkAvailability = rxDownlinkAvailabilityPct / 100;
-  const rxRainRate = parseFloat(inputs.rxRainRate) || 0; // mm/h
-  const rxAltitudeM = parseFloat(inputs.rxAltitude) || 0;
+  const rxRainRate = physics.rainRateAt(inputs.rxRainRate, rxLatitude, rxLongitude);
+  const rxAltitudeM = physics.altitudeAt(inputs.rxAltitude, rxLatitude, rxLongitude);
   const rxAltitude = rxAltitudeM / 1000; // km
   
   // 噪声温度参数 (支持输入0)
@@ -464,8 +460,8 @@ function performCalculations(satParams, inputs, captureInputs) {
   const downlinkPolarization = toCalcPolarization(downlinkPolarizationDisplay);
   
   // 系统可用度
-  const rxdownlinkAvailability = rxDownlinkAvailability * 100;
-  const systemAvailability = (uplinkAvailability * rxDownlinkAvailability).toFixed(5 + FX);
+  const rxdownlinkAvailability = rxDownlinkAvailabilityPct;
+  const systemAvailability = uplinkAvailability * rxDownlinkAvailability;
   
   // ============ 调制与带宽计算 ============
   const modulationFactor = modFactorOf(modulation) || 2;
@@ -485,7 +481,7 @@ function performCalculations(satParams, inputs, captureInputs) {
   //   OFDM 的真符号率是 B_occ×14/15（每秒 RE 数），故这三个 DVB 读数对 snr 行一律不出参。
   const symbolRate = snrChain ? snrChain.symbolRate : ChipRate / modulationFactor; // 符号速率 (ksps)
   // 分配带宽计算：保留三位小数
-  const allocBandwidth = snrChain ? snrChain.allocBandwidth : Math.round(bandwidthFactor * symbolRate * 1000) / 1000; // 分配带宽 (kHz)
+  const allocBandwidth = snrChain ? snrChain.allocBandwidth : bandwidthFactor * symbolRate; // 分配带宽 (kHz)
   const k = snrChain ? snrChain.k : (fec * rsCode * modulationFactor) / m; // 组合效率
   // 功率谱密度的参考带宽：snr 行按占用带宽（信道带宽含保护带，拿它算会把 PSD 低报 0.18~0.46 dB）
   const psdBandwidth = snrChain ? snrChain.symbolRate : allocBandwidth; // kHz
@@ -549,8 +545,7 @@ function performCalculations(satParams, inputs, captureInputs) {
   );
 
   // 上行自由空间损耗
-  const uplinkFSL = 20 * (Math.log10(uplinkFrequency) + Math.log10(slantRange * 1000)) +
-                    20 * Math.log10((4 * CONSTANTS.PI) / 0.299792458);
+  const uplinkFSL = physics.freeSpaceLoss(uplinkFrequency, slantRange);
 
   // ============ 接收站几何计算（NGSO） ============
   const rxMinElevationInput = (inputs.rxMinElevation !== '' && inputs.rxMinElevation !== null && inputs.rxMinElevation !== undefined)
@@ -577,8 +572,7 @@ function performCalculations(satParams, inputs, captureInputs) {
   );
 
   // 下行自由空间损耗
-  const downlinkFSL = 20 * (Math.log10(downlinkFrequency) + Math.log10(rxSlantRange * 1000)) +
-                      20 * Math.log10((4 * CONSTANTS.PI) / 0.299792458);
+  const downlinkFSL = physics.freeSpaceLoss(downlinkFrequency, rxSlantRange);
 
   // 接收天线增益
   const rxAntennaGain = 20 * Math.log10((CONSTANTS.PI * rxAntennaDiameter) / rxWavelength) + 
@@ -587,191 +581,42 @@ function performCalculations(satParams, inputs, captureInputs) {
   // 接收天线半功率波束宽度
   const theta3 = 70 * rxWavelength / rxAntennaDiameter;
 
-  // ============ §8 统计口径（ITU-R P.618-14 §8，选配开关）============
-  // 非静止轨道的仰角随时间变化，P.618-14 §1 h)/§2 明确要求按 §8 计入仰角变化。把「最低/最差
-  // 仰角」同时用于 FSL 几何和雨/气/云/闪烁统计，等于假设卫星永远停在最低仰角再取该仰角下的
-  // p% 衰减 ——「最坏几何 × 最坏气象」双重最坏（低纬多雨站 + 高可用度下可高估十几 dB）。
-  // 启用条件：inputs.s8Mode + s8OrbitAltKm/s8InclDeg（轨道）+ s8MinElevUp/s8MinElevDn（各站
-  // 最低工作仰角，即门限仰角而非候选瞬时仰角）。启用后：
-  //   · 传播统计量（雨/气/云/闪烁/XPD 及其派生的雨噪温、G/T 劣化、UPC 补偿）改按「§8 等效
-  //     仰角」求值——等效仰角 = 使单仰角 ITU 方法在同一超越概率下给出与 §8 逐仰角增量加权
-  //     求和相同衰减的仰角（求解器 rainAttenuation.s8EquivalentElevation，与雨衰计算器同源）；
-  //   · FSL / 斜距 / 时延等确定几何量仍用注入的最差瞬时几何（保守设计点，二者正交）。
-  // 缺参 / 求解失败 / 退化（无雨、可用度 100%、p>5% 出 ITU 有效域等）时该侧静默回退原单仰角
-  // 口径，诊断随结果返回（uplinkS8 / downlinkS8）。默认关闭：所有既有调用路径行为不变。
-  const s8Mode = inputs.s8Mode === true || inputs.s8Mode === 1 || inputs.s8Mode === '1' || inputs.s8Mode === 'true';
-  const s8OrbitAltKm = parseFloat(inputs.s8OrbitAltKm);
-  const s8InclDeg = parseFloat(inputs.s8InclDeg);
+  const s8Mode = [true, 1, '1', 'true'].includes(inputs.s8Mode);
   const s8MinElevUp = parseFloat(inputs.s8MinElevUp);
   const s8MinElevDn = parseFloat(inputs.s8MinElevDn);
-  let s8Up = null, s8Dn = null;
-  let uplinkPropElev = elevation, downlinkPropElev = rxElevation;
-  if (s8Mode && rainStat && isFinite(s8OrbitAltKm) && s8OrbitAltKm > 0 && isFinite(s8InclDeg)) {
-    const solveSide = (lat, lon, freq, pol, altKm, R001, minElevDeg, availPct) => {
-      if (!isFinite(minElevDeg)) return null;
-      try {
-        return rainStat.s8EquivalentElevation({
-          lat, lon, freq, pol, altKm, R001,
-          orbitAltKm: s8OrbitAltKm, inclDeg: s8InclDeg, minElevDeg,
-          p: 100 - availPct
-        });
-      } catch (e) { return { error: true, message: String((e && e.message) || e) }; }
-    };
-    s8Up = solveSide(earthLat, earthLon, uplinkFrequency, uplinkPolarization, altitude, rainRate, s8MinElevUp, uplinkAvailability);
-    s8Dn = solveSide(rxLatitude, rxLongitude, downlinkFrequency, downlinkPolarization, rxAltitude, rxRainRate, s8MinElevDn, rxdownlinkAvailability);
-    // 仅「非退化的成功解」才覆盖统计仰角——退化（无雨/晴空/衰减为 0）时雨衰本就为 0，保持原口径
-    if (s8Up && !s8Up.error && s8Up.info && !s8Up.info.degenerate) uplinkPropElev = s8Up.elevEq;
-    if (s8Dn && !s8Dn.error && s8Dn.info && !s8Dn.info.degenerate) downlinkPropElev = s8Dn.elevEq;
-  }
-
-  // ============ 大气气体衰减（ITU-R P.676-13 + P.836-6 + P.618-14 §2.5 + P.2041-1）============
-  // 统一入口 itu/gasSite.js（与 GSO 引擎、雨衰页同一函数），口径见该文件头：
-  //   p = 100 − 可用度；p ≥ 5% 用 A_G(p)，p < 5% 取 A_G(5%)（P.618-14 式 68），可用度 100%（晴空）取中值 50%；
-  //   θ ≥ 5° 走 Annex 2 统计法（γ 逐线、h_o Part 1、水汽 K_w·V(p)），θ < 5° 走 Annex 1 分层射线；
-  //   ρ(p) / V(p) 取 P.836-6 年统计图并按 VSCH 换算到站高；站高高于地形（机载）按 P.2041-1 §4.2 折减。
-  //   仰角取 PropElev（§8 开启时即等效仰角）。地面温度 Ts 另供天空噪温的 T_mr（式 70）。
-  const uplinkGas = gaseousAttenuationSite({
-    f: uplinkFrequency, el: uplinkPropElev, lat: earthLat, lon: earthLon, hsKm: altitude, pPct: 100 - uplinkAvailability
+  const orbit = minElevDeg => s8Mode && Number.isFinite(minElevDeg) ? {
+    orbitAltKm: parseFloat(inputs.s8OrbitAltKm), inclDeg: parseFloat(inputs.s8InclDeg), minElevDeg
+  } : null;
+  const up = physics.propagation({
+    f: uplinkFrequency, el: elevation, lat: earthLat, lon: earthLon, hsKm: altitude,
+    D: antennaDiameter, eta: antennaEfficiency, availability: uplinkAvailability,
+    R001: rainRate, pol: uplinkPolarization, tau: inputs.uplinkTilt, orbit: orbit(s8MinElevUp)
   });
-  const downlinkGas = gaseousAttenuationSite({
-    f: downlinkFrequency, el: downlinkPropElev, lat: rxLatitude, lon: rxLongitude, hsKm: rxAltitude, pPct: 100 - rxdownlinkAvailability
+  const dn = physics.propagation({
+    f: downlinkFrequency, el: rxElevation, lat: rxLatitude, lon: rxLongitude, hsKm: rxAltitude,
+    D: rxAntennaDiameter, eta: rxAntennaEfficiency, availability: rxdownlinkAvailability,
+    R001: rxRainRate, pol: downlinkPolarization, tau: inputs.downlinkTilt, orbit: orbit(s8MinElevDn)
   });
-  const uplinkAtmosphericAttenuation   = uplinkGas.A;
-  const downlinkAtmosphericAttenuation = downlinkGas.A;
-  const downlinkTs = surfaceTemperature(rxLatitude, rxAltitude);
-
-  // 雨高（P.839-4 + 0.36 km，与降雨率无关）：机载终端（P.2041-1 §4.3/§4.5）判云柱削减与闪烁闸用
-  const uplinkRainHeightKm = rainHeightKm(earthLat, earthLon);
-  const downlinkRainHeightKm = rainHeightKm(rxLatitude, rxLongitude);
-
-  // ============ 降雨衰减计算 ============
-  // 上行降雨衰减
-  const uplinkUnavailability = uplinkAvailability / 100;
-  // 雨衰直接传入具体频率（P.838 系数由 interpolateP838 插值），不再四舍五入到整数频点
-  const { A001, hR: uplinkRainHeight } = calculateSinglePathRainAttenuation(
-    rainRate, uplinkFrequency, uplinkPolarization, earthLat, earthLon, orbitPosition, altitude, uplinkPropElev
-  );
-
-  // ITU-R P.618-14 公式(8) 换算到目标可用度（p=0 即可用度100% 返回0，即晴天）
-  const uplinkRainAttenuation = scaleRainAttenP618_14(
-    A001, (1 - uplinkUnavailability) * 100, earthLat, uplinkPropElev
-  );
-
-  // 下行降雨衰减
-  const { A001: downlinkA001, hR: downlinkRainHeight } = calculateSinglePathRainAttenuation(
-    rxRainRate, downlinkFrequency, downlinkPolarization,
-    rxLatitude, rxLongitude, orbitPosition, rxAltitude, downlinkPropElev
-  );
-
-  const downlinkRainAttenuation = scaleRainAttenP618_14(
-    downlinkA001, (1 - rxDownlinkAvailability) * 100, rxLatitude, downlinkPropElev
-  );
-  
-  // ============ 降雨去极化 XPD 计算 (ITU-R P.618-14 §4.1) ============
-  // 倾斜角 τ：线极化电场矢量相对当地水平的倾角。考虑极化偏转角，
-  //   水平极化 H → τ = 极化偏转角；垂直极化 V → τ = 极化偏转角 + 90°；圆极化 C → τ = 45°
-  const uplinkXpdTau = uplinkPolarization === 'C'
-    ? 45
-    : (uplinkPolarization === 'V' ? uplinkPolarizationAngle + 90 : uplinkPolarizationAngle);
-  const downlinkXpdTau = downlinkPolarization === 'C'
-    ? 45
-    : (downlinkPolarization === 'V' ? downlinkPolarizationAngle + 90 : downlinkPolarizationAngle);
-
-  // 雨致 XPD（与同极化降雨衰减取同一时间百分比 p = 100 - 可用度）
-  // 第 6 参是 4~6 GHz 专用的雨衰上下文：C 频段要按 6 GHz 重算雨衰再标度，见函数头注。
-  // 仰角取与主链路雨衰同一个 PropElev（§8 开启时即等效仰角），保证同源。
-  const uplinkRainXPD = calculateRainXPD_P618_14(
-    uplinkRainAttenuation, uplinkFrequency, uplinkXpdTau, uplinkPropElev, (1 - uplinkUnavailability) * 100,
-    { R001: rainRate, pol: uplinkPolarization, lat: earthLat, lon: earthLon, orbitPos: orbitPosition, altitude, elevOverride: uplinkPropElev }
-  );
-  const downlinkRainXPD = calculateRainXPD_P618_14(
-    downlinkRainAttenuation, downlinkFrequency, downlinkXpdTau, downlinkPropElev, (1 - rxDownlinkAvailability) * 100,
-    { R001: rxRainRate, pol: downlinkPolarization, lat: rxLatitude, lon: rxLongitude, orbitPos: orbitPosition, altitude: rxAltitude, elevOverride: downlinkPropElev }
-  );
-  
-  // ============ 云衰减计算 (ITU-R P.840-9) ============
-  // 第三参数为超越概率 p（=100-可用度）；p<1% 时 L 封顶在 1% 值，p=0(可用度100%)按晴天返回0。
-  // 第六参：终端高于雨高时按 P.2041-1 §4.3 线性削减柱液态水（雨高以下 100%，6 km 以上 0）。
-  const uplinkCloudAttenuation = calculateCloudAttenuation(uplinkFrequency, uplinkPropElev, 100 - uplinkAvailability, earthLat, earthLon,
-    cloudLiquidFraction(altitude, uplinkRainHeightKm));
-  const downlinkCloudAttenuation = calculateCloudAttenuation(downlinkFrequency, downlinkPropElev, 100 - rxdownlinkAvailability, rxLatitude, rxLongitude,
-    cloudLiquidFraction(rxAltitude, downlinkRainHeightKm));
-
-  // ============ 闪烁衰减计算 (ITU-R P.618-14 §2.4.1) ============
-  // 终端高于雨高时忽略（P.2041-1 §4.5）
-  const uplinkScintillation = scintillationApplies(altitude, uplinkRainHeightKm)
-    ? calculateScintillationFading(uplinkFrequency, uplinkPropElev, antennaDiameter, uplinkAvailability, antennaEfficiency) : 0;
-  const downlinkScintillation = scintillationApplies(rxAltitude, downlinkRainHeightKm)
-    ? calculateScintillationFading(downlinkFrequency, downlinkPropElev, rxAntennaDiameter, rxdownlinkAvailability, rxAntennaEfficiency) : 0;
-
-  // ============ 总衰减合并 (ITU-R P.618-14 §2.5 公式65/66/67/68) ============
-  // p = 超越概率（不可用概率），%
-  // 公式 65/66 在 p=5% 分界（p>5% 丢弃雨衰项）；
-  // 云衰 AC(p) 取旧版口径：p<1% 封顶在 1% 值（见 calculateCloudAttenuation 内 pEff）
-  const uplinkP = 100 - uplinkAvailability;       // 上行超越概率 (%)
-  const downlinkP = 100 - rxdownlinkAvailability; // 下行超越概率 (%)
-
-  // 上行总衰减 AT(p)：公式(65) p≤5%；公式(66) p>5%
-  let uplinkTotalAttenuation;
-  if (uplinkP <= 5) {
-    // AT = AG_eff + sqrt((AR + AC_eff)^2 + AS^2)
-    uplinkTotalAttenuation = uplinkAtmosphericAttenuation +
-      Math.sqrt(Math.pow(uplinkRainAttenuation + uplinkCloudAttenuation, 2) + Math.pow(uplinkScintillation, 2));
-  } else {
-    // AT = AG_eff + sqrt(AC_eff^2 + AS^2)
-    uplinkTotalAttenuation = uplinkAtmosphericAttenuation +
-      Math.sqrt(Math.pow(uplinkCloudAttenuation, 2) + Math.pow(uplinkScintillation, 2));
-  }
-
-  // 下行总衰减 AT(p)：公式(65) p≤5%；公式(66) p>5%
-  let downlinkTotalAttenuation;
-  if (downlinkP <= 5) {
-    // AT = AG_eff + sqrt((AR + AC_eff)^2 + AS^2)
-    downlinkTotalAttenuation = downlinkAtmosphericAttenuation +
-      Math.sqrt(Math.pow(downlinkRainAttenuation + downlinkCloudAttenuation, 2) + Math.pow(downlinkScintillation, 2));
-  } else {
-    // AT = AG_eff + sqrt(AC_eff^2 + AS^2)
-    downlinkTotalAttenuation = downlinkAtmosphericAttenuation +
-      Math.sqrt(Math.pow(downlinkCloudAttenuation, 2) + Math.pow(downlinkScintillation, 2));
-  }
-
-  // ============ 噪声温度计算 ============
-  // 天空噪温统一走 itu/p618sky.js（ITU-R P.618-14 §3 式(69)(70)，与 GSO 引擎、雨衰页同一函数）：
-  //   T_sky(A) = T_mr·(1−10^(−A/10)) + 2.7·10^(−A/10)，T_mr = 37.34 + 0.81·Ts（Ts 即上方 P.676 用的地表温度）
-  //   A 为除闪烁外的总衰减——气体、云、雨是串联介质，必须先合成衰减再代入。各项衰减已按链路仰角算得
-  //   （§8 统计口径下即等效仰角），天空亮温随仰角自动变化。
-  // —— 天线噪声温度：'自动' = T_sky(A_G) + 25 K（地面溢出/旁瓣拾取工程常数）；'自定义' = 手填值，视为晴空值。
-  // —— 云 / 雨的噪温只取增量：ΔT_云 = T_sky(A_G+A_C) − T_sky(A_G)（常态计入系统噪温）；
-  //   ΔT_雨 = T_sky(A_G+A_C+A_R) − T_sky(A_G+A_C)（只在下方「雨致 G/T 劣化」里计入）。可用度 100% 时二者恒为 0。
+  if (up.reason || dn.reason) throw new RangeError(up.reason || dn.reason);
+  const { AG: uplinkAtmosphericAttenuation, AC: uplinkCloudAttenuation, AR: uplinkRainAttenuation,
+    AS: uplinkScintillation, AT: uplinkTotalAttenuation, rain: { hR: uplinkRainHeight }, gas: uplinkGas } = up;
+  const { AG: downlinkAtmosphericAttenuation, AC: downlinkCloudAttenuation, AR: downlinkRainAttenuation,
+    AS: downlinkScintillation, AT: downlinkTotalAttenuation, rain: { hR: downlinkRainHeight }, gas: downlinkGas } = dn;
+  const uplinkRainXPD = up.XPD ?? Infinity;
+  const downlinkRainXPD = dn.XPD ?? Infinity;
+  const uplinkFade = uplinkTotalAttenuation - up.noRain;
+  const downlinkFade = downlinkTotalAttenuation - dn.noRain;
   const antennaNoiseTempAuto = inputs.rxAntennaNoiseTempMode === '自动' || inputs.rxAntennaNoiseTempMode === 'auto';
-  const downlinkSky = skyNoise({
-    A_G: downlinkAtmosphericAttenuation, A_C: downlinkCloudAttenuation, A_R: downlinkRainAttenuation, Ts: downlinkTs
-  });
-  const autoAntennaNoiseTemp = downlinkSky.clear + 25;
-  const antennaNoiseTempEff = antennaNoiseTempAuto ? autoAntennaNoiseTemp : antennaNoiseTemp;
+  const { automatic: autoAntennaNoiseTemp, antennaK: antennaNoiseTempEff,
+    clearK: systemNoiseTempK, wetK, clearDb: systemNoiseTempDb, gt: gOverTe, degradation: gOverTdegradation
+  } = physics.receiver(dn, { auto: antennaNoiseTempAuto, antenna: antennaNoiseTemp, feederDb: rxFeederLoss,
+    receiverK: receiverNoiseTemp, gain: rxAntennaGain });
+  const { rain: rainNoiseTemp, cloud: cloudNoiseTemp } = dn.sky;
+  // With rain confined to the uplink, the other atmospheric effects remain active.
+  const noRainK = wetK - rainNoiseTemp / 10 ** (rxFeederLoss / 10);
+  const noRainGtLoss = 10 * Math.log10(noRainK / systemNoiseTempK);
+  const rainGtLoss = gOverTdegradation - noRainGtLoss;
 
-  // 雨噪声温度：在气体 + 云之上再叠雨的天空亮温增量
-  const rainNoiseTemp = downlinkSky.rain;
-
-  // 云噪声温度：在气体之上叠云的天空亮温增量（云衰已常态计入下行功率链，按吸收/辐射自洽同步计入系统噪温）
-  const cloudNoiseTemp = downlinkSky.cloud;
-
-  // 接收系统等效噪声温度（云噪经馈线折算，与天线噪温同参考面）
-  const feederLossLinear = Math.pow(10, rxFeederLoss / 10);
-  const systemNoiseTempK = (antennaNoiseTempEff / feederLossLinear) +
-                           (cloudNoiseTemp / feederLossLinear) +
-                           290 * (1 - 1 / feederLossLinear) +
-                           receiverNoiseTemp;
-  const systemNoiseTempDb = 10 * Math.log10(systemNoiseTempK);
-  
-  // 地球站G/Te
-  const gOverTe = rxAntennaGain - systemNoiseTempDb - rxFeederLoss;
-  
-  // 降雨衰减引起的G/T下降
-  const numerator = systemNoiseTempK + (rainNoiseTemp / feederLossLinear);
-  const gOverTdegradation = 10 * Math.log10(numerator / systemNoiseTempK);
-  
-  // ============ 载波与带宽计算 ============
   const noiseBW = symbolRate * 1; // kHz
   const RXnoiseBW = 10 * Math.log10(noiseBW * 1000); // dBHz
 
@@ -855,8 +700,7 @@ function performCalculations(satParams, inputs, captureInputs) {
                        CONSTANTS.BOLTZMANN + effectiveXpolUplinkFactor;
   const hpaIntermodCT = 10 * Math.log10(transponderBandwidth * 1e6) + 
                         CONSTANTS.BOLTZMANN + hpaIntermodFactor;
-  const downlinkCT = EIRPs - BOo - downlinkFSL - downlinkCloudAttenuation - 
-                     downlinkAtmosphericAttenuation + gOverTe - downlinkMiscLoss;
+  const downlinkCT = EIRPs - BOo - downlinkFSL - dn.noRain + gOverTe - noRainGtLoss - downlinkMiscLoss;
   const aciDownlinkCT = 10 * Math.log10(transponderBandwidth * 1e6) + 
                         CONSTANTS.BOLTZMANN + aciDownlinkFactor;
   const adjDownlinkCT = 10 * Math.log10(transponderBandwidth * 1e6) + 
@@ -907,7 +751,7 @@ function performCalculations(satParams, inputs, captureInputs) {
   
   if (upcRawValue === '是' || upcRawValue.toLowerCase() === 'yes') {
     // UPC开启：补偿所有上行降雨衰减
-    upcMargin = uplinkRainAttenuation;
+    upcMargin = Math.max(0, uplinkFade);
   } else if (upcRawValue === '自定义') {
     // UPC自定义：使用用户输入的UPC数值作为UPC余量
     const customUpcValue = parseFloat(inputs.upcValue);
@@ -916,13 +760,12 @@ function performCalculations(satParams, inputs, captureInputs) {
     }
   }
   
-  const residualRainLoss = Math.max(0, uplinkRainAttenuation - upcMargin);
-  const extraUPCGain = Math.max(0, upcMargin - uplinkRainAttenuation);
+  const residualRainLoss = Math.max(0, uplinkFade - upcMargin);
+  const extraUPCGain = Math.max(0, upcMargin - uplinkFade);
   const totalCTRain = totalCT - residualRainLoss;
   
   // ============ C/N计算 ============
   // 载波上行C/T（目标分配，仅用于详情的载波上行C/T·C/N₀展示）
-  const actualUplinkCT = uplinkTotalCT - totalCT + carrierTotalCT;
   
 
   
@@ -952,7 +795,7 @@ function performCalculations(satParams, inputs, captureInputs) {
   
   // 再计算下行总C/T（考虑下行降雨衰减和G/T恶化，含Xpdr互调）
   const rainDownlinkTotalCTLinear = 1 / (
-    Math.pow(10, -(downlinkCT - downlinkRainAttenuation - gOverTdegradation) / 10) +
+    Math.pow(10, -(downlinkCT - downlinkFade - rainGtLoss) / 10) +
     Math.pow(10, -aciDownlinkCT / 10) +
     Math.pow(10, -adjDownlinkCT / 10) +
     Math.pow(10, -xpolDownlinkCT / 10) +
@@ -975,7 +818,6 @@ function performCalculations(satParams, inputs, captureInputs) {
   // 转发器容量 - 下行降雨
   const RXtransponderCapacity = downlinkComponent - carrierTotalCT;
     // 载波下行C/T（目标分配，仅用于详情的载波下行C/T·C/N₀展示）
-  const actualDownlinkCT = downlinkTotalCT - totalCT + carrierTotalCT;
   // 下行降雨 - 载波占有卫星有效全向辐射功率
   const RXeirpPerCarrier = EIRPs - BOo - RXtransponderCapacity;
   
@@ -997,9 +839,8 @@ function performCalculations(satParams, inputs, captureInputs) {
 
   
   // 上行功率计算（使用精细化损耗替代0.6dB）
-  const UPPOWER = (SFDs - BOi + uplinkFSL - antennaGain - transponderCapacity + 
-                  totalCTRain - totalCT + uplinkRainAttenuation + uplinkMiscLoss + uplinkCloudAttenuation) - 
-                  txAntennaGain + feederLoss + uplinkAtmosphericAttenuation;
+  const UPPOWER = SFDs - BOi + uplinkFSL - antennaGain - transponderCapacity - residualRainLoss
+    + uplinkTotalAttenuation + uplinkMiscLoss - txAntennaGain + feederLoss;
   
   // 下行功率计算
   const totalInterference = Math.pow(10, -uplinkCT / 10) +
@@ -1015,9 +856,8 @@ function performCalculations(satParams, inputs, captureInputs) {
   const interferenceTerm = 10 * Math.log10(totalInterferenceLinear);
   
   // 下行功率计算（使用精细化损耗替代0.6dB）
-  const DOWNPOWER = (SFDs - BOi + uplinkFSL - antennaGain - interferenceTerm + 
-                    carrierTotalCT) - 
-                    txAntennaGain + feederLoss + uplinkRainAttenuation + uplinkAtmosphericAttenuation  + uplinkMiscLoss + uplinkCloudAttenuation;
+  const DOWNPOWER = SFDs - BOi + uplinkFSL - antennaGain - interferenceTerm + carrierTotalCT
+    - txAntennaGain + feederLoss + uplinkTotalAttenuation + uplinkMiscLoss;
   
   // 选择功率类型 - 使用高精度计算
   const selectedPower = (uplinkPowerRatio > downlinkPowerRatio) ? UPPOWER : DOWNPOWER;
@@ -1032,10 +872,12 @@ function performCalculations(satParams, inputs, captureInputs) {
   const stationEIRP = selectedPower + txAntennaGain - feederLoss;
   // 根据上下行功率占比选择实际转发器回退
   const actualTransponderCapacity = (uplinkPowerRatio > downlinkPowerRatio) ? transponderCapacity : RXtransponderCapacity;
-  const PFDc = SFDs - BOi - actualTransponderCapacity;
+  // The uncorrected uplink fade reduces both the incident flux and the fixed-gain output.
+  const operatingBackoff = actualTransponderCapacity + (uplinkPowerRatio > downlinkPowerRatio ? residualRainLoss : 0);
+  const PFDc = SFDs - BOi - operatingBackoff;
 
   // 转发器输出EIRP（每载波）：卫星饱和EIRP - 输出回退 - 转发器工作区回退
-  const transponderOutputEIRP = EIRPs - BOo - actualTransponderCapacity;
+  const transponderOutputEIRP = EIRPs - BOo - operatingBackoff;
 
   // ============ 上/下行 C/N 评估（按主导降雨场景分别计算）============
   // 与链路瀑布功率链一致：先沿功率链得到“热噪声 C/N”，再与干扰 C/I 噪声并联合成实际 C/N，
@@ -1050,11 +892,10 @@ function performCalculations(satParams, inputs, captureInputs) {
   // 供瀑布行级取数——此前瀑布该行由反解 downlinkCN 取残差，会把上行残余雨衰错计入干扰行（标签失真可达数 dB）。
   const downlinkInterferenceLoss = uplinkRainDominant
     ? (downlinkCT - downlinkTotalCT)
-    : ((downlinkCT - downlinkRainAttenuation - gOverTdegradation) - rainDownlinkTotalCT);
+    : ((downlinkCT - downlinkFade - rainGtLoss) - rainDownlinkTotalCT);
 
   // 上行：到达卫星载波电平 → 热噪声 C/N（始终含上行雨衰）
-  const cLevelAtSatellite = stationEIRP - uplinkFSL - uplinkAtmosphericAttenuation -
-                            uplinkRainAttenuation - uplinkCloudAttenuation - uplinkMiscLoss;
+  const cLevelAtSatellite = stationEIRP - uplinkFSL - uplinkTotalAttenuation - uplinkMiscLoss;
   // 实际到达卫星通量密度：到达卫星载波电平 + 卫星单位面积增益（与级联自洽，含实际上行雨衰）
   const arrivalPFDAtSatellite = cLevelAtSatellite + antennaGain;
   const uplinkThermalCN = cLevelAtSatellite + G_Ts - CONSTANTS.BOLTZMANN - RXnoiseBW;
@@ -1063,16 +904,16 @@ function performCalculations(satParams, inputs, captureInputs) {
   const uplinkInterferenceLoss = uplinkCT - uplinkTotalCT;
   // 上行 C/N = 热噪声 C/N − 干扰损失
   const uplinkCN = uplinkThermalCN - uplinkInterferenceLoss;
+  const actualUplinkCT = uplinkCN + CONSTANTS.BOLTZMANN + RXnoiseBW;
   // 上行干扰等效 C/I（仅展示，由热噪声与实际 C/N 反推）
   const uplinkInterferenceCN = -10 * Math.log10(
     Math.max(Math.pow(10, -uplinkCN / 10) - Math.pow(10, -uplinkThermalCN / 10), 1e-30)
   );
 
   // 下行：到达地面载波电平 → 热噪声 C/N（仅下行降雨占主导时计入下行雨衰与 G/T 劣化）
-  const downlinkRainEff = uplinkRainDominant ? 0 : downlinkRainAttenuation;
-  const downlinkGtDegEff = uplinkRainDominant ? 0 : gOverTdegradation;
-  const cLevelAtGround = transponderOutputEIRP - downlinkFSL - downlinkAtmosphericAttenuation -
-                         downlinkRainEff - downlinkCloudAttenuation - downlinkMiscLoss;
+  const appliedDown = uplinkRainDominant ? dn.noRain : downlinkTotalAttenuation;
+  const downlinkGtDegEff = uplinkRainDominant ? noRainGtLoss : gOverTdegradation;
+  const cLevelAtGround = transponderOutputEIRP - downlinkFSL - appliedDown - downlinkMiscLoss;
   // 实际到达地面通量密度：到达地面载波电平 + 下行单位面积增益（与级联自洽，含实际下行雨衰/其他损耗）
   const rxAntennaUnitAreaGain = 10 * Math.log10(4 * CONSTANTS.PI / (rxWavelength ** 2));
   const arrivalPFDAtGround = cLevelAtGround + rxAntennaUnitAreaGain;
@@ -1089,14 +930,13 @@ function performCalculations(satParams, inputs, captureInputs) {
   // 而是取 ISL 在饱和总 C/T 中的噪声份额 f_isl = (islHops·10^(-cIsl_CT/10)) / invTotalCT，
   // 折算到工作点：ISL 等效 C/N = carrierTotalCN − 10·lg(f_isl)，即级联噪声份额 = f_isl·10^(-carrierTotalCN/10)。
   // 这样 ISL 对合计的代价与它对 totalCT 的代价一致（小），上行(含ISL) 恒 > 合计，反解下行恒为正。
-  const islFraction = islHops > 0 ? (islHops * Math.pow(10, -cIsl_CT / 10)) / invTotalCT : 0;
+  const islFraction = islHops > 0 ? islHops * 10 ** (-cIsl_CT / 10) * (uplinkRainDominant ? totalCTLinear : totalInterferenceLinear) : 0;
   const islCascadeLin = islFraction * Math.pow(10, -carrierTotalCN / 10);
   const uplinkWithIslCN = -10 * Math.log10(Math.pow(10, -uplinkCN / 10) + islCascadeLin);
   // 下行 C/N 反算：有效上行(含 ISL) ⊕ 下行 = 合计，故由合计扣除有效上行反算下行
   // islHops=0 时 islCascadeLin=0、uplinkWithIslCN=uplinkCN，退化为原逻辑，保持兼容
-  const downlinkCN = -10 * Math.log10(
-    Math.max(Math.pow(10, -carrierTotalCN / 10) - Math.pow(10, -uplinkWithIslCN / 10), 1e-30)
-  );
+  const downlinkCN = downlinkThermalCN - downlinkInterferenceLoss;
+  const actualDownlinkCT = downlinkCN + CONSTANTS.BOLTZMANN + RXnoiseBW;
   // ISL 对上行侧的代价（dB，≥0）：上行(纯) − 上行(含 ISL)，与 totalCT 口径一致
   const islImpact = islHops > 0 ? (uplinkCN - uplinkWithIslCN) : null;
   // 下行干扰等效 C/I（仅展示）：由真实四路干扰损失正推 ⊖(热噪−干扰损失, 热噪)，与级联「下行干扰损失」行同源。
@@ -1172,140 +1012,125 @@ function performCalculations(satParams, inputs, captureInputs) {
   };
   
   // 上行站结果
-  results.earthAntennaDiameterResult = antennaDiameter.toFixed(2 + FX);
-  results.earthLongitudeResult = earthLon.toFixed(4 + FX);
-  results.earthLatitudeResult = earthLat.toFixed(4 + FX);
+  results.earthAntennaDiameterResult = display('earthAntennaDiameterResult', antennaDiameter, 2);
+  results.earthLongitudeResult = display('earthLongitudeResult', earthLon, 4);
+  results.earthLatitudeResult = display('earthLatitudeResult', earthLat, 4);
   results.uplinkPolarizationResult = polarizationDisplayMap[uplinkPolarizationDisplay] || uplinkPolarizationDisplay; // 上行极化方式显示值
-  results.elevationResult = elevation.toFixed(2 + FX);
+  results.elevationResult = display('elevationResult', elevation, 2);
   results.elevationValidation = txElevationValidation;
-  results.azimuthResult = azimuth.toFixed(2 + FX);
+  results.azimuthResult = display('azimuthResult', azimuth, 2);
   // 圆极化时极化角显示为'-'
   results.uplinkPolarizationAngleResult = uplinkPolarization === 'C' ? '-' : uplinkPolarizationAngle.toFixed(2 + FX);
   results.earthAntennaEfficiencyResult = (antennaEfficiency * 100).toFixed(0 + FX); // 回显实际参与计算的效率(对齐下行 rxAntennaEfficiencyResult)
-  results.wavelengthResult = wavelength.toFixed(4 + FX);
-  results.beamWidthResult = beamWidth.toFixed(2 + FX);
-  results.txAntennaGainResult = txAntennaGain.toFixed(2 + FX);  results.feederLossResult = feederLoss.toFixed(2 + FX);
-  results.slantRangeResult = slantRange.toFixed(2 + FX);
-  results.uplinkFSLResult = uplinkFSL.toFixed(2 + FX);
-  results.uplinkRainAttenuation = uplinkRainAttenuation.toFixed(2 + FX);
-  results.uplinkRainHeightResult = uplinkRainHeight.toFixed(3 + FX);
-  // ============ §8 统计口径诊断（未启用 / 该侧未求解时为 null）============
-  // applied=true 时，本侧雨/气/云/闪烁/XPD 按 elevEq（§8 等效仰角）求值；FSL/斜距仍为最差瞬时几何。
-  const s8Diag = (r, minElevInput) => {
-    if (!r) return null;
-    if (r.error) return { applied: false, error: r.message || '求解失败', minElevDeg: isFinite(minElevInput) ? minElevInput : null };
-    const i = r.info || {};
-    return {
-      applied: !i.degenerate, degenerate: i.degenerate || null,
-      elevEq: r.elevEq, atten: i.atten, attenAtMinElev: i.attenAtMinElev,
-      overestimateAtMinElev: i.overestimateAtMinElev,
-      visFrac: i.visFrac, minElevDeg: i.minElevDeg, maxElevDeg: i.maxElevDeg,
-      clamped: !!i.clamped, orbitAltKm: i.orbitAltKm, inclDeg: i.inclDeg
-    };
-  };
+  results.wavelengthResult = display('wavelengthResult', wavelength, 4);
+  results.beamWidthResult = display('beamWidthResult', beamWidth, 2);
+  results.txAntennaGainResult = display('txAntennaGainResult', txAntennaGain, 2);  results.feederLossResult = display('feederLossResult', feederLoss, 2);
+  results.slantRangeResult = display('slantRangeResult', slantRange, 2);
+  results.uplinkFSLResult = display('uplinkFSLResult', uplinkFSL, 2);
+  results.uplinkRainAttenuation = display('uplinkRainAttenuation', uplinkRainAttenuation, 3);
+  results.uplinkRainHeightResult = display('uplinkRainHeightResult', uplinkRainHeight, 3);
   results.s8Mode = s8Mode;
-  results.uplinkS8 = s8Diag(s8Up, s8MinElevUp);
-  results.downlinkS8 = s8Diag(s8Dn, s8MinElevDn);
-  // 瀑布/详情展示用：§8 生效侧的等效仰角（未生效为空串，展示层按空隐藏）
-  results.uplinkS8ElevResult = (s8Up && !s8Up.error && s8Up.info && !s8Up.info.degenerate) ? s8Up.elevEq.toFixed(2 + FX) : '';
-  results.downlinkS8ElevResult = (s8Dn && !s8Dn.error && s8Dn.info && !s8Dn.info.degenerate) ? s8Dn.elevEq.toFixed(2 + FX) : '';
+  results.uplinkS8 = up.s8 ? { ...up.s8, applied: !up.s8.degenerate } : null;
+  results.downlinkS8 = dn.s8 ? { ...dn.s8, applied: !dn.s8.degenerate } : null;
+  results.uplinkS8ElevResult = up.s8 ? up.el.toFixed(2 + FX) : '';
+  results.downlinkS8ElevResult = dn.s8 ? dn.el.toFixed(2 + FX) : '';
   // 上行降雨去极化 XPD (ITU-R P.618-14 §4.1)，无降雨时显示'-'
   results.uplinkRainXPDResult = isFinite(uplinkRainXPD) ? uplinkRainXPD.toFixed(2 + FX) : '-';
-  results.effectiveXpolUplinkFactorResult = effectiveXpolUplinkFactor.toFixed(2 + FX);
-  results.uplinkCloudAttenuation = uplinkCloudAttenuation.toFixed(2 + FX);
-  results.uplinkAtmosphericAttenuationResult = uplinkAtmosphericAttenuation.toFixed(2 + FX);
-  results.uplinkAglResult = uplinkGas.agl.toFixed(3 + FX); // 发信站离地高度(km)：> 0 即按 P.2041-1 机载修正（报告据此列 P.2041-1）
-  results.uplinkScintillationResult = uplinkScintillation.toFixed(2 + FX); // 上行闪烁衰减 AS(p) (dB)
-  results.uplinkTotalAttenuationResult = uplinkTotalAttenuation.toFixed(2 + FX); // 上行总衰减 AT(p) ITU-R P.618-14 §2.5
-  results.uplinkCN = uplinkCN.toFixed(2 + FX);
+  results.effectiveXpolUplinkFactorResult = display('effectiveXpolUplinkFactorResult', effectiveXpolUplinkFactor, 2);
+  results.uplinkCloudAttenuation = display('uplinkCloudAttenuation', uplinkCloudAttenuation, 3);
+  results.uplinkAtmosphericAttenuationResult = display('uplinkAtmosphericAttenuationResult', uplinkAtmosphericAttenuation, 3);
+  results.uplinkAglResult = display('uplinkAglResult', uplinkGas.agl, 3);
+  results.uplinkScintillationResult = display('uplinkScintillationResult', uplinkScintillation, 3); // 上行闪烁衰减 AS(p) (dB)
+  results.uplinkTotalAttenuationResult = display('uplinkTotalAttenuationResult', uplinkTotalAttenuation, 3); // 上行总衰减 AT(p) ITU-R P.618-14 §2.5
+  results.uplinkCN = display('uplinkCN', uplinkCN, 2);
   // 有效上行 C/N（已并入 ISL；无 ISL 时等于上行 C/N）。NGSO 瀑布「合成」行用它与下行合成，使 上行(含ISL)⊕下行=合计
-  results.uplinkWithIslCN = uplinkWithIslCN.toFixed(2 + FX);
-  results.uplinkThermalCN = uplinkThermalCN.toFixed(2 + FX); // 上行热噪声 C/N
-  results.uplinkInterferenceCN = uplinkInterferenceCN.toFixed(2 + FX); // 上行干扰 C/I（表达为 C/N）
+  results.uplinkWithIslCN = display('uplinkWithIslCN', uplinkWithIslCN, 2);
+  results.uplinkThermalCN = display('uplinkThermalCN', uplinkThermalCN, 2); // 上行热噪声 C/N
+  results.uplinkInterferenceCN = display('uplinkInterferenceCN', uplinkInterferenceCN, 2); // 上行干扰 C/I（表达为 C/N）
   results.uplinkRainDominant = uplinkRainDominant; // 上行降雨是否占主导
-  results.actualUplinkCT = actualUplinkCT.toFixed(2 + FX); // 载波上行C/T
-  results.actualUplinkCN0 = (actualUplinkCT + 228.6).toFixed(2 + FX); // 载波上行C/N₀
+  results.actualUplinkCT = display('actualUplinkCT', actualUplinkCT, 2); // 载波上行C/T
+  results.actualUplinkCN0 = display('actualUplinkCN0', uplinkCN + RXnoiseBW, 2); // 载波上行C/N₀
   
   // 精细化损耗参数
   // （精细化损耗四项展示字段已随参数删除——从未参与计算，展示即误导）
-  results.uplinkMiscLossResult = uplinkMiscLoss.toFixed(3 + FX); // 上行链路其他损耗(dB) = 其他损耗
-  results.downlinkMiscLossResult = downlinkMiscLoss.toFixed(3 + FX); // 下行链路其他损耗(dB) = 其他损耗
+  results.uplinkMiscLossResult = display('uplinkMiscLossResult', uplinkMiscLoss, 3); // 上行链路其他损耗(dB) = 其他损耗
+  results.downlinkMiscLossResult = display('downlinkMiscLossResult', downlinkMiscLoss, 3); // 下行链路其他损耗(dB) = 其他损耗
   
   // 接收站结果
-  results.rxAntennaDiameterResult = rxAntennaDiameter.toFixed(2 + FX);
-  results.rxLongitudeResult = rxLongitude.toFixed(4 + FX);
-  results.rxLatitudeResult = rxLatitude.toFixed(4 + FX);
+  results.rxAntennaDiameterResult = display('rxAntennaDiameterResult', rxAntennaDiameter, 2);
+  results.rxLongitudeResult = display('rxLongitudeResult', rxLongitude, 4);
+  results.rxLatitudeResult = display('rxLatitudeResult', rxLatitude, 4);
   results.downlinkPolarizationResult = polarizationDisplayMap[downlinkPolarizationDisplay] || downlinkPolarizationDisplay; // 下行极化方式显示值
-  results.rxElevationResult = rxElevation.toFixed(2 + FX);
+  results.rxElevationResult = display('rxElevationResult', rxElevation, 2);
   results.rxElevationValidation = rxElevationValidation;
-  results.rxAzimuthResult = rxAzimuth.toFixed(2 + FX);
+  results.rxAzimuthResult = display('rxAzimuthResult', rxAzimuth, 2);
   // 圆极化时极化角显示为'-'
   results.downlinkPolarizationAngleResult = downlinkPolarization === 'C' ? '-' : downlinkPolarizationAngle.toFixed(2 + FX);
   results.rxAntennaEfficiencyResult = (rxAntennaEfficiency * 100).toFixed(0 + FX);
-  results.rxWavelengthResult = rxWavelength.toFixed(4 + FX); // 下行波长
-  results.rxAntennaGainResult = rxAntennaGain.toFixed(2 + FX);
-  results.theta3 = theta3.toFixed(2 + FX);
-  results.rxSlantRangeResult = rxSlantRange.toFixed(2 + FX);
-  results.downlinkFSLResult = downlinkFSL.toFixed(2 + FX);
-  results.downlinkRainAttenuationResult = downlinkRainAttenuation.toFixed(2 + FX);
-  results.downlinkRainHeightResult = downlinkRainHeight.toFixed(3 + FX);
+  results.rxWavelengthResult = display('rxWavelengthResult', rxWavelength, 4); // 下行波长
+  results.rxAntennaGainResult = display('rxAntennaGainResult', rxAntennaGain, 2);
+  results.theta3 = display('theta3', theta3, 2);
+  results.rxSlantRangeResult = display('rxSlantRangeResult', rxSlantRange, 2);
+  results.downlinkFSLResult = display('downlinkFSLResult', downlinkFSL, 2);
+  results.downlinkRainAttenuationResult = display('downlinkRainAttenuationResult', downlinkRainAttenuation, 3);
+  results.downlinkRainHeightResult = display('downlinkRainHeightResult', downlinkRainHeight, 3);
   // 下行降雨去极化 XPD (ITU-R P.618-14 §4.1)，无降雨时显示'-'
   results.downlinkRainXPDResult = isFinite(downlinkRainXPD) ? downlinkRainXPD.toFixed(2 + FX) : '-';
-  results.effectiveXpolDownlinkFactorResult = effectiveXpolDownlinkFactor.toFixed(2 + FX);
-  results.downlinkCloudAttenuation = downlinkCloudAttenuation.toFixed(2 + FX);
-  results.downlinkAtmosphericAttenuationResult = downlinkAtmosphericAttenuation.toFixed(2 + FX);
-  results.downlinkAglResult = downlinkGas.agl.toFixed(3 + FX); // 收信站离地高度(km)：> 0 即按 P.2041-1 机载修正
-  results.downlinkScintillationResult = downlinkScintillation.toFixed(2 + FX); // 下行闪烁衰减 AS(p) (dB)
-  results.downlinkTotalAttenuationResult = downlinkTotalAttenuation.toFixed(2 + FX); // 下行总衰减 AT(p) ITU-R P.618-14 §2.5
-  results.downlinkCN = downlinkCN.toFixed(2 + FX);
-  results.downlinkThermalCN = downlinkThermalCN.toFixed(2 + FX); // 下行热噪声 C/N
-  results.downlinkInterferenceCN = downlinkInterferenceCN.toFixed(2 + FX); // 下行干扰 C/I（表达为 C/N）
+  results.effectiveXpolDownlinkFactorResult = display('effectiveXpolDownlinkFactorResult', effectiveXpolDownlinkFactor, 2);
+  results.downlinkCloudAttenuation = display('downlinkCloudAttenuation', downlinkCloudAttenuation, 3);
+  results.downlinkAtmosphericAttenuationResult = display('downlinkAtmosphericAttenuationResult', downlinkAtmosphericAttenuation, 3);
+  results.downlinkAglResult = display('downlinkAglResult', downlinkGas.agl, 3);
+  results.downlinkScintillationResult = display('downlinkScintillationResult', downlinkScintillation, 3); // 下行闪烁衰减 AS(p) (dB)
+  results.downlinkTotalAttenuationResult = display('downlinkTotalAttenuationResult', downlinkTotalAttenuation, 3); // 下行总衰减 AT(p) ITU-R P.618-14 §2.5
+  results.downlinkCN = display('downlinkCN', downlinkCN, 2);
+  results.downlinkThermalCN = display('downlinkThermalCN', downlinkThermalCN, 2); // 下行热噪声 C/N
+  results.downlinkInterferenceCN = display('downlinkInterferenceCN', downlinkInterferenceCN, 2); // 下行干扰 C/I（表达为 C/N）
   // ============ ISL（星间链路）结果（仅 islHops > 0 时输出，供 NGSO 瀑布表 ISL 段使用）============
   results.islHopsResult = islHops;
   if (islHops > 0) {
-    results.islPerHopCTResult = cIsl_CT.toFixed(2 + FX);                 // 单跳 ISL C/T (dBW/K)
-    results.islPerHopCNResult = islPerHopCN.toFixed(2 + FX);             // 单跳 ISL 折算到载波噪声带宽的 C/N (dB)
+    results.islPerHopCTResult = display('islPerHopCTResult', cIsl_CT, 2);                 // 单跳 ISL C/T (dBW/K)
+    results.islPerHopCNResult = display('islPerHopCNResult', islPerHopCN, 2);             // 单跳 ISL 折算到载波噪声带宽的 C/N (dB)
     results.islTotalCTResult = (cIsl_CT - 10 * Math.log10(islHops)).toFixed(2 + FX); // 多跳并联后等效 C/T (dBW/K)
-    results.islTotalCNResult = islTotalCN.toFixed(2 + FX);               // 多跳并联后等效 C/N (dB，ISL 链路自身)
-    results.islImpactResult = islImpact.toFixed(2 + FX);                 // ISL 对合计 C/N 的代价 (dB)
+    results.islTotalCNResult = display('islTotalCNResult', islTotalCN, 2);               // 多跳并联后等效 C/N (dB，ISL 链路自身)
+    results.islImpactResult = display('islImpactResult', islImpact, 2);                 // ISL 对合计 C/N 的代价 (dB)
     // 级联折算 C/N（口径同 totalCT）：使 上行C/N ⊕ 该值 = 上行C/N(含ISL)，瀑布逐行算得通
     results.islCascadeCNResult = (-10 * Math.log10(islCascadeLin)).toFixed(2 + FX);
     // ISL 计算模式 + 各模式链路预算中间量（供瀑布「ISL 性能评估」段按链路类型分别展示）
     results.islModeResult = islMode; // 'manual' | 'rf' | 'optical'
     if (islMode === 'rf' && islBudgetDetail.rf) {
       const b = islBudgetDetail.rf;
-      results.islRfEirpResult = b.eirp.toFixed(2 + FX);        // ISL EIRP (dBW)
-      results.islRfFreqResult = b.freq.toFixed(2 + FX);        // ISL 频率 (GHz)
-      results.islRfDistResult = b.dist.toFixed(0 + FX);        // 单跳距离 (km)
-      results.islRfFslResult = b.fsl.toFixed(2 + FX);          // ISL 自由空间损耗 (dB)
-      results.islRfGtResult = b.gt.toFixed(2 + FX);            // ISL G/T (dB/K)
-      results.islRfMiscLossResult = b.miscLoss.toFixed(2 + FX); // 其他损耗 (dB)
+      results.islRfEirpResult = display('islRfEirpResult', b.eirp, 2);        // ISL EIRP (dBW)
+      results.islRfFreqResult = display('islRfFreqResult', b.freq, 2);        // ISL 频率 (GHz)
+      results.islRfDistResult = display('islRfDistResult', b.dist, 0);        // 单跳距离 (km)
+      results.islRfFslResult = display('islRfFslResult', b.fsl, 2);          // ISL 自由空间损耗 (dB)
+      results.islRfGtResult = display('islRfGtResult', b.gt, 2);            // ISL G/T (dB/K)
+      results.islRfMiscLossResult = display('islRfMiscLossResult', b.miscLoss, 2); // 其他损耗 (dB)
     } else if (islMode === 'optical' && islBudgetDetail.opt) {
       const b = islBudgetDetail.opt;
-      results.islOptTxPowerResult = b.txPowerDbm.toFixed(2 + FX);   // 发射光功率 (dBm)
-      results.islOptTxApertureResult = b.txAperture.toFixed(3 + FX); // 发射口径 (m)
-      results.islOptRxApertureResult = b.rxAperture.toFixed(3 + FX); // 接收口径 (m)
-      results.islOptWavelengthResult = b.wavelengthNm.toFixed(0 + FX); // 波长 (nm)
-      results.islOptDistResult = b.dist.toFixed(0 + FX);            // 单跳距离 (km)
-      results.islOptGTxResult = b.gTx.toFixed(2 + FX);              // 发射望远镜增益 (dBi)
-      results.islOptFslResult = b.fsl.toFixed(2 + FX);              // 光学自由空间损耗 (dB)
-      results.islOptPointLossResult = b.pointLoss.toFixed(2 + FX);  // 指向+光学损耗 (dB)
-      results.islOptGRxResult = b.gRx.toFixed(2 + FX);              // 接收望远镜增益 (dBi)
-      results.islOptPRxResult = b.pRxDbm.toFixed(2 + FX);           // 接收光功率 (dBm)
-      results.islOptN0Result = b.n0Dbm.toFixed(2 + FX);             // 等效噪声谱密度 N₀ (dBm/Hz)
-      results.islOptCN0Result = b.cn0.toFixed(2 + FX);              // 单跳 C/N₀ (dBHz)
-      results.islOptSensResult = b.sensDbm.toFixed(2 + FX);         // 接收灵敏度 (dBm)
-      results.islOptSensRateResult = b.sensRate.toFixed(0 + FX);    // 灵敏度参考速率 (Mbps)
-      results.islOptSensEbN0Result = b.sensEbN0.toFixed(2 + FX);    // 灵敏度点 Eb/N₀ (dB)
+      results.islOptTxPowerResult = display('islOptTxPowerResult', b.txPowerDbm, 2);   // 发射光功率 (dBm)
+      results.islOptTxApertureResult = display('islOptTxApertureResult', b.txAperture, 3); // 发射口径 (m)
+      results.islOptRxApertureResult = display('islOptRxApertureResult', b.rxAperture, 3); // 接收口径 (m)
+      results.islOptWavelengthResult = display('islOptWavelengthResult', b.wavelengthNm, 0); // 波长 (nm)
+      results.islOptDistResult = display('islOptDistResult', b.dist, 0);            // 单跳距离 (km)
+      results.islOptGTxResult = display('islOptGTxResult', b.gTx, 2);              // 发射望远镜增益 (dBi)
+      results.islOptFslResult = display('islOptFslResult', b.fsl, 2);              // 光学自由空间损耗 (dB)
+      results.islOptPointLossResult = display('islOptPointLossResult', b.pointLoss, 2);  // 指向+光学损耗 (dB)
+      results.islOptGRxResult = display('islOptGRxResult', b.gRx, 2);              // 接收望远镜增益 (dBi)
+      results.islOptPRxResult = display('islOptPRxResult', b.pRxDbm, 2);           // 接收光功率 (dBm)
+      results.islOptN0Result = display('islOptN0Result', b.n0Dbm, 2);             // 等效噪声谱密度 N₀ (dBm/Hz)
+      results.islOptCN0Result = display('islOptCN0Result', b.cn0, 2);              // 单跳 C/N₀ (dBHz)
+      results.islOptSensResult = display('islOptSensResult', b.sensDbm, 2);         // 接收灵敏度 (dBm)
+      results.islOptSensRateResult = display('islOptSensRateResult', b.sensRate, 0);    // 灵敏度参考速率 (Mbps)
+      results.islOptSensEbN0Result = display('islOptSensEbN0Result', b.sensEbN0, 2);    // 灵敏度点 Eb/N₀ (dB)
     } else if (islMode === 'manual' && islBudgetDetail.manual) {
       const b = islBudgetDetail.manual;
-      results.islManualSnrResult = b.inputSnr.toFixed(2 + FX);          // 输入 SNR (dB)
-      results.islManualRefBwResult = b.refBandwidthMHz.toFixed(2 + FX); // 参考带宽 (MHz)
+      results.islManualSnrResult = display('islManualSnrResult', b.inputSnr, 2);          // 输入 SNR (dB)
+      results.islManualRefBwResult = display('islManualRefBwResult', b.refBandwidthMHz, 2); // 参考带宽 (MHz)
     }
   }
-  results.actualDownlinkCT = actualDownlinkCT.toFixed(2 + FX); // 载波下行C/T
-  results.actualDownlinkCN0 = (actualDownlinkCT + 228.6).toFixed(2 + FX); // 载波下行C/N₀
-  results.arrivalPFDAtGroundResult = arrivalPFDAtGround.toFixed(2 + FX); // 卫星到地面 PFD（实际到达，含衰减，整载波）：到达地面载波电平 + 10·lg(4π/λ²)，与下行功率链自洽
+  results.actualDownlinkCT = display('actualDownlinkCT', actualDownlinkCT, 2); // 载波下行C/T
+  results.actualDownlinkCN0 = display('actualDownlinkCN0', downlinkCN + RXnoiseBW, 2); // 载波下行C/N₀
+  results.arrivalPFDAtGroundResult = display('arrivalPFDAtGroundResult', arrivalPFDAtGround, 2); // 卫星到地面 PFD（实际到达，含衰减，整载波）：到达地面载波电平 + 10·lg(4π/λ²)，与下行功率链自洽
   // RR Art.21 Table 21-4（RR 2024）：自由空间口径、参考带宽内的到达 PFD 与限值 / 余量。RR 无限值或缺参时为 null（界面显示「—」）
   const a21 = (v) => (v === null || v === undefined || !isFinite(v)) ? null : v.toFixed(2 + FX);
   results.pfdFreeSpaceRefBwResult = a21(art21Pfd.pfdRef); // 自由空间到达 PFD（参考带宽内）dB(W/m²)：EIRP − 10·lg(4πd²) + 10·lg(min(B_ref,B_occ)/B_occ)
@@ -1321,43 +1146,43 @@ function performCalculations(satParams, inputs, captureInputs) {
   results.antennaNoiseTempResult = antennaNoiseTempAuto ? +antennaNoiseTempEff.toFixed(2 + FX) : antennaNoiseTemp;
   results.antennaNoiseTempModeResult = antennaNoiseTempAuto ? '自动' : '自定义';
   results.receiverNoiseTempResult = receiverNoiseTemp;
-  results.rainNoiseTempResult = rainNoiseTemp.toFixed(2 + FX);
-  results.cloudNoiseTempResult = cloudNoiseTemp.toFixed(2 + FX); // 云噪声温度(K)，随云衰常态计入系统噪温
-  results.systemNoiseTempKResult = systemNoiseTempK.toFixed(2 + FX);
-  results.systemNoiseTempDbResult = systemNoiseTempDb.toFixed(2 + FX);
-  results.gOverTeResult = gOverTe.toFixed(2 + FX);
-  results.gOverTdegradationResult = gOverTdegradation.toFixed(2 + FX);
-  results.rxFeederLossResult = rxFeederLoss.toFixed(2 + FX);  
+  results.rainNoiseTempResult = display('rainNoiseTempResult', rainNoiseTemp, 2);
+  results.cloudNoiseTempResult = display('cloudNoiseTempResult', cloudNoiseTemp, 2); // 云噪声温度(K)，随云衰常态计入系统噪温
+  results.systemNoiseTempKResult = display('systemNoiseTempKResult', systemNoiseTempK, 2);
+  results.systemNoiseTempDbResult = display('systemNoiseTempDbResult', systemNoiseTempDb, 2);
+  results.gOverTeResult = display('gOverTeResult', gOverTe, 2);
+  results.gOverTdegradationResult = display('gOverTdegradationResult', gOverTdegradation, 2);
+  results.rxFeederLossResult = display('rxFeederLossResult', rxFeederLoss, 2);
   // 卫星参数
   results.orbitPositionResult = orbitPosition;
-  results.EIRPsResult = EIRPs.toFixed(2 + FX);
-  results.satellitePSDResult = satellitePSD.toFixed(3 + FX);
-  results.SFDsResult = SFDs.toFixed(2 + FX);
-  results.satelliteGTResult = G_Ts.toFixed(2 + FX); // 卫星接收 G/T (dB/K)，上行 C/T 转换用
+  results.EIRPsResult = display('EIRPsResult', EIRPs, 2);
+  results.satellitePSDResult = display('satellitePSDResult', satellitePSD, 3);
+  results.SFDsResult = display('SFDsResult', SFDs, 2);
+  results.satelliteGTResult = display('satelliteGTResult', G_Ts, 2); // 卫星接收 G/T (dB/K)，上行 C/T 转换用
   results.BOiResult = BOi;
   results.BOoResult = BOo;
-  results.antennaGainResult = antennaGain.toFixed(2 + FX);
+  results.antennaGainResult = display('antennaGainResult', antennaGain, 2);
   results.transponderBandwidthResult = transponderBandwidth;
   // 链路时延（NGSO单程端到端传播时延，含ISL跳数）
   // τ = (d_up + d_ISL + d_down) / c
   // d_up/d_down: 上/下行星地斜距(km)；d_ISL = islHops × islDistance (km)；c = 299792.458 km/s
   const islTotalDistance = islHops * islHopDistanceKm; // ISL段总距离 (km)——与 FSL 用同一单跳距离（用户可覆盖），时延/损耗距离口径一致
   const linkDelay = (slantRange + islTotalDistance + rxSlantRange) / 299792.458 * 1000; // ms
-  results.linkDelayResult = linkDelay.toFixed(1 + FX);
+  results.linkDelayResult = display('linkDelayResult', linkDelay, 1);
   // 上/下行单程传播时延（分列展示，上下行星地斜距不同 → 时延可不同）
   results.linkDelayUpResult = (slantRange / 299792.458 * 1000).toFixed(1 + FX);     // ms，上行段传播时延
   results.linkDelayDownResult = (rxSlantRange / 299792.458 * 1000).toFixed(1 + FX); // ms，下行段传播时延
   // ISL 段总距离（km）。走 ISL 时上行+下行两段时延加不出总时延，SLA 的「单程时延」依据列
   // 靠这一项把三段距离摆齐：(d_up + d_ISL + d_down) / c。0 跳时为 0，依据列会把它跳过。
-  results.islDistanceResult = islTotalDistance.toFixed(2 + FX);
+  results.islDistanceResult = display('islDistanceResult', islTotalDistance, 2);
   // 轨道力学几何量（轨道高度/惯性速度/相对地面速度/最大多普勒/轨道周期/覆盖半角/覆盖半径/过境时长）
   // 已由单一真值源 packages/core/utils/ngsoGeometry.js 严格计算（SGP4/SDP4 真实星历 + 真实倾角 +
   // WGS84 地心半径 + max|range-rate| 多普勒），并在 NgsoLinkBudgetApp 的 mergePlatformGeometry 里覆盖进结果。
   // 此处不再用「斜距反算高度 + 圆轨道假设 + 50°默认倾角」重复计算（那会与真值源口径不一致、对偏心/HEO 失真）。
 
   // 通信参数
-  results.uplinkFrequencyResult = uplinkFrequency.toFixed(2 + FX);
-  results.downlinkFrequencyResult = downlinkFrequency.toFixed(2 + FX);
+  results.uplinkFrequencyResult = display('uplinkFrequencyResult', uplinkFrequency, 2);
+  results.downlinkFrequencyResult = display('downlinkFrequencyResult', downlinkFrequency, 2);
   // 极化方式显示值已在上方设置（使用 polarizationDisplayMap），此处不再重复赋值
   // 信息速率两个来源：DVB 行是表单里那个数，3GPP NTN 行由 TBS ÷ 时长算出来（常是无限小数）。
   // 收到 3 位并去尾零，口径同 GEO 引擎；再生式与端到端都取这份出参，故三个窗一起治。
@@ -1367,17 +1192,17 @@ function performCalculations(satParams, inputs, captureInputs) {
   // ★ 3GPP 各表的门限是按【BLER 10% 首传】给的，误码率这一行对它既无意义又误导（值来自 DVB 的
   //   表单缺省），故 snr 行改出「目标 BLER」那一项，这一行留空。DVB 行照旧。
   results.berResult = snrChain ? '' : `1×10${superscriptExp}`;
-  results.ebnoResult = ebno.toFixed(2 + FX);
-  results.esnoResult = esno.toFixed(2 + FX);
+  results.ebnoResult = display('ebnoResult', ebno, 2);
+  results.esnoResult = display('esnoResult', esno, 2);
   // 实际 Eb/N₀ / Es/N₀：由实际合成 C/N 折算（门限值 + 链路余量，ISL 已按份额并入合成 C/N）
-  results.ebnoActualResult = (ebno + linkmargin).toFixed(2 + FX);
-  results.esnoActualResult = (esno + linkmargin).toFixed(2 + FX);
+  results.ebnoActualResult = display('ebnoActualResult', ebno + linkmargin, 2);
+  results.esnoActualResult = display('esnoActualResult', esno + linkmargin, 2);
   // ===== 3GPP NTN（snr 口径）专有出参 =====
   // 每 RE SNR ≡ Es/N₀ ≡ 占用带宽内的 C/N，故 snrThresholdEff 与 esno 恒同数、snrActual 与 esnoActual 恒同数；
   // 两套都出是为了让链路表 / 报表能按体制用对名字，不必在渲染端再判一次口径。DVB 行这几项留空。
   results.snrThresholdResult = snrChain ? snrChain.thresholdTable.toFixed(2 + FX) : '';       // 表值（不含重复折算）
-  results.snrThresholdEffResult = snrChain ? snrChain.esno.toFixed(2 + FX) : '';              // 含 N_rep 与合并损失
-  results.snrActualResult = snrChain ? (snrChain.esno + linkmargin).toFixed(2 + FX) : '';
+  results.snrThresholdEffResult = snrChain ? display('snrThresholdEffResult', snrChain.esno, 2) : '';              // 含 N_rep 与合并损失
+  results.snrActualResult = snrChain ? display('snrActualResult', snrChain.esno + linkmargin, 2) : '';
   results.noiseBwResult = snrChain ? snrChain.symbolRate.toFixed(3 + FX) : '';                // kHz，= 占用带宽
   results.phyRepResult = snrChain ? String(snrChain.nRep) : '';
   results.phyTbsResult = (snrChain && snrChain.tbsReported != null) ? String(snrChain.tbsReported) : '';   // bit / 时隙(NR) 或 传输块(NB)
@@ -1415,98 +1240,98 @@ function performCalculations(satParams, inputs, captureInputs) {
   // DVB 换算链的三个读数：snr 行没有这三个量（见上方 symbolRate 那段注释），一律留空不报假数
   results.carrierRateResult = snrChain ? '' : carrierRate.toFixed(2 + FX);
   results.ChipRateResult = snrChain ? '' : ChipRate.toFixed(2 + FX);
-  results.symbolRateResult = snrChain ? '' : symbolRate.toFixed(2 + FX);
-  results.allocBandwidthResult = allocBandwidth;
+  results.symbolRateResult = snrChain ? '' : display('symbolRateResult', symbolRate, 2);
+  results.allocBandwidthResult = +display('allocBandwidthResult', allocBandwidth, 3);
   // 频谱效率 η = R_info(bps) / B_alloc(Hz) = infoRate(kbps) / allocBandwidth(kHz)
   const spectralEfficiency = (allocBandwidth > 0) ? (infoRate / allocBandwidth) : 0; // bps/Hz
-  results.spectralEfficiencyResult = spectralEfficiency.toFixed(3 + FX);
-  results.noiseBW = noiseBW.toFixed(2 + FX);
-  results.RXnoiseBW = RXnoiseBW.toFixed(2 + FX);
-  results.marginResult = margin.toFixed(2 + FX);
+  results.spectralEfficiencyResult = display('spectralEfficiencyResult', spectralEfficiency, 3);
+  results.noiseBW = display('noiseBW', noiseBW, 2);
+  results.RXnoiseBW = display('RXnoiseBW', RXnoiseBW, 2);
+  results.marginResult = display('marginResult', margin, 2);
   
   // 可用度
-  results.uplinkAvailabilityResult = uplinkAvailability.toFixed(5 + FX);
-  results.downlinkAvailabilityResult = rxdownlinkAvailability.toFixed(5 + FX);
-  results.systemAvailabilityResult = systemAvailability;
+  results.uplinkAvailabilityResult = display('uplinkAvailabilityResult', uplinkAvailability, 5);
+  results.downlinkAvailabilityResult = display('downlinkAvailabilityResult', rxdownlinkAvailability, 5);
+  results.systemAvailabilityResult = display('systemAvailabilityResult', systemAvailability, 5);
   // 预计中断时长（基于系统可用度，按年计算）
-  const systemUnavailability = (100 - parseFloat(systemAvailability)) / 100;
+  const systemUnavailability = (100 - systemAvailability) / 100;
   const interruptionMinutes = systemUnavailability * 365.25 * 24 * 60;
   const interruptionHours = interruptionMinutes / 60;
-  results.interruptionMinutes = interruptionMinutes.toFixed(2 + FX);
-  results.interruptionHours = interruptionHours.toFixed(2 + FX);
+  results.interruptionMinutes = display('interruptionMinutes', interruptionMinutes, 2);
+  results.interruptionHours = display('interruptionHours', interruptionHours, 2);
   
   // C/T和C/N
-  results.uplinkCTResult = uplinkCT.toFixed(2 + FX);
-  results.uplinkCN0Result = (uplinkCT + 228.6).toFixed(2 + FX);
-  results.aciUplinkCTResult = aciUplinkCT.toFixed(2 + FX);
-  results.aciUplinkCN0Result = (aciUplinkCT + 228.6).toFixed(2 + FX);
-  results.adjUplinkCTResult = adjUplinkCT.toFixed(2 + FX);
-  results.adjUplinkCN0Result = (adjUplinkCT + 228.6).toFixed(2 + FX);
-  results.xpolUplinkCTResult = xpolUplinkCT.toFixed(2 + FX);
-  results.xpolUplinkCN0Result = (xpolUplinkCT + 228.6).toFixed(2 + FX);
-  results.hpaIntermodCTResult = hpaIntermodCT.toFixed(2 + FX);
-  results.hpaIntermodCN0Result = (hpaIntermodCT + 228.6).toFixed(2 + FX);
-  results.downlinkCTResult = downlinkCT.toFixed(2 + FX);
-  results.downlinkCN0Result = (downlinkCT + 228.6).toFixed(2 + FX);
-  results.aciDownlinkCTResult = aciDownlinkCT.toFixed(2 + FX);
-  results.aciDownlinkCN0Result = (aciDownlinkCT + 228.6).toFixed(2 + FX);
-  results.adjDownlinkCTResult = adjDownlinkCT.toFixed(2 + FX);
-  results.adjDownlinkCN0Result = (adjDownlinkCT + 228.6).toFixed(2 + FX);
-  results.xpolDownlinkCTResult = xpolDownlinkCT.toFixed(2 + FX);
-  results.xpolDownlinkCN0Result = (xpolDownlinkCT + 228.6).toFixed(2 + FX);
-  results.xpdrIntermodCTResult = xpdrIntermodCT.toFixed(2 + FX);
-  results.xpdrIntermodCN0Result = (xpdrIntermodCT + 228.6).toFixed(2 + FX);
-  results.downlinkTotalCTResult = downlinkTotalCT.toFixed(2 + FX); // 下行总C/T（热噪+四路干扰并联）
-  results.downlinkInterferenceLossResult = downlinkInterferenceLoss.toFixed(2 + FX); // 下行真实干扰损失(dB)，按主导场景口径，供瀑布行级取数
-  results.totalCTResult = totalCT.toFixed(2 + FX);
-  results.totalCN0Result = (totalCT + 228.6).toFixed(2 + FX);
-  results.totalCTRainResult = totalCTRain.toFixed(2 + FX);
-  results.totalCN0RainResult = (totalCTRain + 228.6).toFixed(2 + FX);
-  results.carrierThresholdCT = carrierThreshold.toFixed(2 + FX);
-  results.carrierThresholdCN0 = (carrierThreshold + 228.6).toFixed(2 + FX);
-  results.carrierTotalCT = carrierTotalCT.toFixed(2 + FX);
-  results.carrierTotalCN0 = (carrierTotalCT + 228.6).toFixed(2 + FX);
-  results.carrierTotalCN = carrierTotalCN.toFixed(2 + FX);
-  results.thresholdCN = thresholdCN.toFixed(2 + FX);
-  results.linkmargin = linkmargin.toFixed(2 + FX);
+  results.uplinkCTResult = display('uplinkCTResult', uplinkCT, 2);
+  results.uplinkCN0Result = display('uplinkCN0Result', uplinkCT - CONSTANTS.BOLTZMANN, 2);
+  results.aciUplinkCTResult = display('aciUplinkCTResult', aciUplinkCT, 2);
+  results.aciUplinkCN0Result = display('aciUplinkCN0Result', aciUplinkCT - CONSTANTS.BOLTZMANN, 2);
+  results.adjUplinkCTResult = display('adjUplinkCTResult', adjUplinkCT, 2);
+  results.adjUplinkCN0Result = display('adjUplinkCN0Result', adjUplinkCT - CONSTANTS.BOLTZMANN, 2);
+  results.xpolUplinkCTResult = display('xpolUplinkCTResult', xpolUplinkCT, 2);
+  results.xpolUplinkCN0Result = display('xpolUplinkCN0Result', xpolUplinkCT - CONSTANTS.BOLTZMANN, 2);
+  results.hpaIntermodCTResult = display('hpaIntermodCTResult', hpaIntermodCT, 2);
+  results.hpaIntermodCN0Result = display('hpaIntermodCN0Result', hpaIntermodCT - CONSTANTS.BOLTZMANN, 2);
+  results.downlinkCTResult = display('downlinkCTResult', downlinkCT, 2);
+  results.downlinkCN0Result = display('downlinkCN0Result', downlinkCT - CONSTANTS.BOLTZMANN, 2);
+  results.aciDownlinkCTResult = display('aciDownlinkCTResult', aciDownlinkCT, 2);
+  results.aciDownlinkCN0Result = display('aciDownlinkCN0Result', aciDownlinkCT - CONSTANTS.BOLTZMANN, 2);
+  results.adjDownlinkCTResult = display('adjDownlinkCTResult', adjDownlinkCT, 2);
+  results.adjDownlinkCN0Result = display('adjDownlinkCN0Result', adjDownlinkCT - CONSTANTS.BOLTZMANN, 2);
+  results.xpolDownlinkCTResult = display('xpolDownlinkCTResult', xpolDownlinkCT, 2);
+  results.xpolDownlinkCN0Result = display('xpolDownlinkCN0Result', xpolDownlinkCT - CONSTANTS.BOLTZMANN, 2);
+  results.xpdrIntermodCTResult = display('xpdrIntermodCTResult', xpdrIntermodCT, 2);
+  results.xpdrIntermodCN0Result = display('xpdrIntermodCN0Result', xpdrIntermodCT - CONSTANTS.BOLTZMANN, 2);
+  results.downlinkTotalCTResult = display('downlinkTotalCTResult', downlinkTotalCT, 2); // 下行总C/T（热噪+四路干扰并联）
+  results.downlinkInterferenceLossResult = display('downlinkInterferenceLossResult', downlinkInterferenceLoss, 2); // 下行真实干扰损失(dB)，按主导场景口径，供瀑布行级取数
+  results.totalCTResult = display('totalCTResult', totalCT, 2);
+  results.totalCN0Result = display('totalCN0Result', totalCT - CONSTANTS.BOLTZMANN, 2);
+  results.totalCTRainResult = display('totalCTRainResult', totalCTRain, 2);
+  results.totalCN0RainResult = display('totalCN0RainResult', totalCTRain - CONSTANTS.BOLTZMANN, 2);
+  results.carrierThresholdCT = display('carrierThresholdCT', carrierThreshold, 2);
+  results.carrierThresholdCN0 = display('carrierThresholdCN0', carrierThreshold - CONSTANTS.BOLTZMANN, 2);
+  results.carrierTotalCT = display('carrierTotalCT', carrierTotalCT, 2);
+  results.carrierTotalCN0 = display('carrierTotalCN0', carrierTotalCN + RXnoiseBW, 2);
+  results.carrierTotalCN = display('carrierTotalCN', carrierTotalCN, 2);
+  results.thresholdCN = display('thresholdCN', thresholdCN, 2);
+  results.linkmargin = display('linkmargin', linkmargin, 2);
   
   
   
   // 链路计算结果
   
-  results.bandwidthUsageRatio = bandwidthUsageRatio.toFixed(3 + FX);
-  results.powerUsageRatio = powerUsageRatio.toFixed(3 + FX);
+  results.bandwidthUsageRatio = display('bandwidthUsageRatio', bandwidthUsageRatio, 3);
+  results.powerUsageRatio = display('powerUsageRatio', powerUsageRatio, 3);
   results.transponderLimitedBy = transponderLimitedBy;
   results.maxCarrierCount = maxCarrierCount;
-  results.PowerBWResult = PowerBW.toFixed(3 + FX);
-  results.selectedPowerResult = selectedPower.toFixed(3 + FX);
+  results.PowerBWResult = display('PowerBWResult', PowerBW, 3);
+  results.selectedPowerResult = display('selectedPowerResult', selectedPower, 3);
   // 线性瓦数显示：常规值维持 3 位小数；毫瓦级以下改保 4 位有效数字的定点格式（不出科学计数法），
   // 避免小功率被 toFixed(3) 舍成 0.000（显示单位自适应要靠它换 mW/µW 档）
   const fmtW = (w) => (!isFinite(w) || w === 0 || Math.abs(w) >= 0.001)
     ? w.toFixed(3 + FX)
     : w.toFixed(Math.min(12, 3 - Math.floor(Math.log10(Math.abs(w)))) + FX);
   results.selectedPowerWResult = fmtW(selectedPowerW);
-  results.paRecommendationdBResult = paRecommendationdB.toFixed(3 + FX);
+  results.paRecommendationdBResult = display('paRecommendationdBResult', paRecommendationdB, 3);
   results.paRecommendation = fmtW(paRecommendation);
-  results.UPCmarginResult = upcMargin.toFixed(2 + FX);
-  results.stationEIRPResult = stationEIRP.toFixed(3 + FX);
-  results.PFDcResult = PFDc.toFixed(3 + FX);
-  results.arrivalPFDAtSatelliteResult = arrivalPFDAtSatellite.toFixed(3 + FX); // 实际到达卫星通量密度（载波电平+单位面积增益）
-  results.stationPSDResult = stationPSD.toFixed(3 + FX);
-  results.satellitePSDResult = satellitePSD.toFixed(3 + FX);  results.transponderCapacity = transponderCapacity.toFixed(3 + FX);
-  results.eirpPerCarrier = eirpPerCarrier.toFixed(3 + FX);
-  results.uplinkPowerRatioResult = uplinkPowerRatio.toFixed(3 + FX);
-  results.downlinkPowerRatioResult = downlinkPowerRatio.toFixed(3 + FX);
-  results.downlinkComponentResult = downlinkComponent.toFixed(3 + FX);
-  results.RXtransponderCapacityResult = RXtransponderCapacity.toFixed(3 + FX);
-  results.RXeirpPerCarrierResult = RXeirpPerCarrier.toFixed(3 + FX);
-  results.actualTransponderCapacityResult = actualTransponderCapacity.toFixed(3 + FX);
-  results.transponderOutputEIRP = transponderOutputEIRP.toFixed(3 + FX);
+  results.UPCmarginResult = display('UPCmarginResult', upcMargin, 3);
+  results.stationEIRPResult = display('stationEIRPResult', stationEIRP, 3);
+  results.PFDcResult = display('PFDcResult', PFDc, 3);
+  results.arrivalPFDAtSatelliteResult = display('arrivalPFDAtSatelliteResult', arrivalPFDAtSatellite, 3); // 实际到达卫星通量密度（载波电平+单位面积增益）
+  results.stationPSDResult = display('stationPSDResult', stationPSD, 3);
+  results.satellitePSDResult = display('satellitePSDResult', satellitePSD, 3);  results.transponderCapacity = display('transponderCapacity', transponderCapacity, 3);
+  results.eirpPerCarrier = display('eirpPerCarrier', eirpPerCarrier, 3);
+  results.uplinkPowerRatioResult = display('uplinkPowerRatioResult', uplinkPowerRatio, 3);
+  results.downlinkPowerRatioResult = display('downlinkPowerRatioResult', downlinkPowerRatio, 3);
+  results.downlinkComponentResult = display('downlinkComponentResult', downlinkComponent, 3);
+  results.RXtransponderCapacityResult = display('RXtransponderCapacityResult', RXtransponderCapacity, 3);
+  results.RXeirpPerCarrierResult = display('RXeirpPerCarrierResult', RXeirpPerCarrier, 3);
+  results.actualTransponderCapacityResult = display('actualTransponderCapacityResult', actualTransponderCapacity, 3);
+  results.transponderOutputEIRP = display('transponderOutputEIRP', transponderOutputEIRP, 3);
   
   // 转发器回退 (Transponder Backoff) = 卫星的EIRP - 载波占有的EIRP
   // 使用上行雨情况下的载波占有EIRP
   const transponderBackoff = EIRPs - eirpPerCarrier -BOo;
-  results.transponderBackoffResult = transponderBackoff.toFixed(3 + FX);
+  results.transponderBackoffResult = display('transponderBackoffResult', transponderBackoff, 3);
 
   
   // 与 GEO 一样从未格式化的运算变量留底；只有主计算显式要求才生成，避免扫描开销。
@@ -1542,6 +1367,26 @@ function performCalculations(satParams, inputs, captureInputs) {
       rxDistanceMode, rxSlantRange, rxMinElevation: rxElevation
     }
   });
+  physics.pathResults(results, 'uplink', up, uplinkFSL, uplinkMiscLoss);
+  physics.pathResults(results, 'downlink', dn, downlinkFSL, downlinkMiscLoss);
+  results.downlinkAppliedAttenuationResult = appliedDown;
+  results.uplinkFadeResult = uplinkFade;
+  results.downlinkFadeResult = downlinkFade;
+  results.wetSystemNoiseTempKResult = wetK;
+  results.wetGTResult = gOverTe - gOverTdegradation;
+  results.appliedGtLossResult = downlinkGtDegEff;
+  results.operatingBackoffResult = operatingBackoff;
+  results.uplinkCarrierLevel = cLevelAtSatellite;
+  results.downlinkCarrierLevel = cLevelAtGround;
+  // Capture added numeric fields before applying the legacy display contract.
+  for (const [key, value] of Object.entries(results)) {
+    if (typeof value !== 'number' || key in exact) continue;
+    exact[key] = value;
+    const places = /(?:Attenuation|TotalPathLoss|TempK|GT|CarrierLevel|Fade|GtLoss|Backoff)/.test(key) ? 3 : 6;
+    results[key] = Number.isFinite(value) ? +value.toFixed(places + FX) : null;
+  }
+  Object.assign(exact, { paRecommendation, selectedPowerWResult: selectedPowerW,
+    uplinkRainXPDResult: up.XPD, downlinkRainXPDResult: dn.XPD });
   return results;
 }
 

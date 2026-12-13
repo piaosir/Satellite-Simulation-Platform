@@ -12,6 +12,7 @@ import ConfigTree from '../components/ConfigTree.vue'
 import Icon from '../components/Icon.vue'
 import LbResourceIcon from '../components/LbResourceIcon.vue'
 import RainPlot from './RainPlot.vue'
+import resultFields from './resultFields.json'
 import RainDiversity from './RainDiversity.vue'
 import WinStatusBar from '../components/WinStatusBar.vue'
 import ConfigTreeMenu from '../components/ConfigTreeMenu.vue'
@@ -26,6 +27,7 @@ import { stableStringify } from '../shared/configDirty.js'
 import { fmtGeoSlot } from '../shared/orbitClass.js'   // 轨位 °E/°W 折算（西经不再写成负°E）
 import { byLang, curLang } from '../shared/i18n/lang.js'
 import { halfStr } from '../shared/num.js'
+import { fillStationGeo, manualGeoValue } from '../shared/lbDefaultSite.js'
 
 const api = (typeof window !== 'undefined' && window.api) ? window.api.rainAttenuation : null
 const winApi = (typeof window !== 'undefined' && window.api) || null   // 配置库（store.*）走总桥
@@ -33,13 +35,13 @@ const winApi = (typeof window !== 'undefined' && window.api) || null   // 配置
 // —— 全局选项 ——
 const orbitMode = ref('geo')        // 'geo'（输入 GEO 轨位算仰角）| 'ngso'（轨道三要素 → P.618-14 §8 等效仰角）
 const direction = ref('down')       // 'down' | 'up'（G/T 衰减 / DND 为下行专属）
-const rainModel = ref('auto')       // 'auto'（经纬度→ITU-R P.837 自动填 R0.01）| 'manual'（手填）
+const rainModel = ref('auto')       // 'auto'（经纬度→ITU-R P.837 自动填 R₀.₀₁）| 'manual'（手填）
 // 字段集：几何是全局参数、派生结果收进详情 → 两种轨道类型同一套列
 // 多站汇总开关（底栏）：一处控三件事 —— 表加「多站」列组、底栏出多站设置、右栏换成多站结果。
 // 关掉即完全回到单算例形态（表不变宽、右栏是曲线+详情），故不需要「页签」这一层。
 const divOn = ref(false)
 const fields = computed(() => rainFields({ diversity: divOn.value, byAvail: divOpt.inputMode === 'avail' }))
-// 只读字段：自动降雨模型 → R0.01 只读（结果列由 f.ro 恒只读，不必列在此）
+// 只读字段：自动降雨模型 → R₀.₀₁ 只读（结果列由 f.ro 恒只读，不必列在此）
 const readonlyKeys = computed(() => (rainModel.value === 'auto' ? ['rainRate'] : []))
 // —— 全局几何（一颗星 / 一个星座对全表地球站，不再逐行填）——
 const geoSatLon = ref('130.5')                                        // GEO 定点轨位（°E）
@@ -48,7 +50,7 @@ const ngsoOrbit = reactive({ alt: '550', incl: '53', minEl: '10' })   // NGSO �
 // 行 → 引擎入参的公共 opts（几何从全局注入）
 function caseOpts() {
   return {
-    direction: direction.value, orbitMode: orbitMode.value,
+    direction: direction.value, orbitMode: orbitMode.value, rainModel: rainModel.value,
     satLon: geoSatLon.value,
     orbitAltKm: ngsoOrbit.alt, inclDeg: ngsoOrbit.incl, minElevDeg: ngsoOrbit.minEl
   }
@@ -90,18 +92,31 @@ watch([geoSatLon, ngsoOrbit, rainModel, cases], () => { if (hasResults.value) re
 // —— 城市选址 + 经纬度自动填（复用链路预算 link:* 通道）——
 const cities = ref([])
 async function citySearch(kw) { try { return (api && await api.searchCities(kw)) || [] } catch (e) { return [] } }
-// skip：粘贴/填充整行时已显式带入的自动列（R0.01 / 海拔）——重算不得覆盖它们（与链路预算同口径）。
-// 少了这层，整行粘贴一进来就把粘贴过来的降雨率/海拔按站址查表冲掉，看着像「粘完自己改了」。
-async function autoGeo(row, skip) {
-  if (!api) return
-  const lat = parseFloat(halfStr(row.latitude)), lon = parseFloat(halfStr(row.longitude))
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return
-  try {
-    const r = await api.geoFill(lat, lon)
-    if (!r) return
-    if (r.altitude != null && !(skip && skip.has('altitude'))) row.altitude = String(Math.round(r.altitude))
-    if (rainModel.value === 'auto' && r.rainRate != null && !(skip && skip.has('rainRate'))) row.rainRate = String(Math.round(r.rainRate * 1000) / 1000)
-  } catch (e) { /* ignore */ }
+// 与链路预算共用自动值来源标记，保留显式海拔和手动模式的降雨率（包括零）。
+function autoGeo(row, skip) {
+  if (rainModel.value === 'auto') row.rainRate = ''
+  return fillStationGeo({ linkBudget: api }, row, 'longitude', 'latitude', 'rainRate', 'altitude', skip)
+}
+
+function geoPlaceholder(row, field) {
+  if (!field.auto || resultsStale.value) return null
+  const value = resultById.value[row._id]?.[field.key]
+  return Number.isFinite(value) ? String(value) : null
+}
+
+function setRainModel(mode) {
+  if (mode === rainModel.value) return
+  rainModel.value = mode
+  for (const row of cases) {
+    if (mode === 'auto') {
+      if (row.rainRate !== row._geoAuto?.rainRate) row._manualRainRate = row.rainRate
+      autoGeo(row)
+    } else if (row._manualRainRate != null) {
+      manualGeoValue(row, 'rainRate')
+      row.rainRate = row._manualRainRate
+      delete row._manualRainRate
+    }
+  }
 }
 
 // —— 多站总可用度 ——
@@ -225,12 +240,9 @@ async function compute() {
   finally { computing.value = false }
 }
 // 方向切换：下行/上行影响 G/T 衰减列，已算过则自动重算（单击即定，不存在「打一半」的中间态）
-watch(direction, () => { if (hasResults.value) compute() })
+watch(direction, () => { if (direction.value === 'up' && divOpt.target === 'dnd') divOpt.target = 'totalAtten'; if (hasResults.value) compute() })
 // 轨道类型切换：几何口径变了，已算过则重算
 watch(orbitMode, () => { if (hasResults.value) compute() })
-// 降雨模型切到「自动」：把各行 R0.01 按 ITU-R P.837 重新填上（此后只读）
-watch(rainModel, (m) => { if (m === 'auto') cases.forEach((row) => autoGeo(row)) })
-
 // —— 选中算例 → 详情 + 曲线 ——
 // 选中项按 _id 跟随，行被删/被移动都不会跳到别的算例；行没了则退到首行。
 watch(() => cases.map((c) => c._id).join(','), () => {
@@ -249,7 +261,7 @@ const selectedParams = computed(() => {
   if (!p) return null
   const r = selectedResult.value
   const elevation = (r && !r.error && Number.isFinite(+r.elevation)) ? +r.elevation : undefined
-  return { ...p, elevation }
+  return { ...p, elevation, rainRate: r?.rainRate ?? p.rainRate, tau: r?.tau ?? p.tau }
 })
 const caseName = (c, i) => (c && c.stationName) || ('算例 ' + (i + 1))
 const selName = computed(() => caseName(selectedCase.value, cases.findIndex((c) => c._id === selectedId.value)))
@@ -265,7 +277,7 @@ const detail = computed(() => {
     if (v == null || !Number.isFinite(+v)) return '—'
     const a = +v, u = 100 - a
     if (!(u > 0)) return '100 %'
-    const s = a.toFixed(Math.min(9, Math.max(3, Math.ceil(-Math.log10(u)) + 1)))
+    const s = a.toFixed(9)
     return s.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '') + ' %'
   }
   // 停时：h / min / s 自适应（同 RainDiversity 的 yearly）。5 个 9 以上按小时读全是 0.00
@@ -277,59 +289,58 @@ const detail = computed(() => {
     return m >= 1 ? (m.toFixed(2) + ' min') : ((m * 60).toFixed(2) + ' s')
   }
   const down = r.direction === 'down'
-  const s = r.s8 || null                     // NGSO 统计口径（ITU-R P.618-14 §8）诊断块
-  // 「输入参数」段回显的是**实际入算的值**：留空列取该列默认（与表内灰字占位同口径），
-  // 故站名/海拔取 buildRainCase 归一后的入参，而不是行里的原始空串。
+  const s = r.s8
   const p = selectedParams.value || {}
+  const L = byLang
+  const formatted = ([key, zh, en, unit, digits, bold]) => {
+    const v = key.split('.').reduce((o, k) => o?.[k], r)
+    const value = unit === 'h' ? fh(v) : unit === '%' ? fa(v) : f(v, digits, unit)
+    let title = null
+    if (key === 'scintillation') {
+      const status = r.propagation?.scint?.status
+      title = status === 'total-only' ? L('式 (48) 外推，仅用于总大气衰减', 'Equation (48) extrapolated for total attenuation only')
+        : status === 'sg3' ? 'ITU-R SG3 Rev8.3.0' : 'ITU-R P.618-14 §2.4'
+    }
+    if (key === 'dnd') title = 'AT − AG(clear) + Δ(G/T)'
+    if (key === 'totalAtten') title = 'ITU-R P.618-14 §2.5 (65)–(68)'
+    if (key === 'rainXPD') title = 'ITU-R P.618-14 §4.1, §4.3 · 4–55 GHz · θ ≤ 60° · p ∈ {0.001, 0.01, 0.1, 1}%'
+    return [L(zh, en), value, bold, title]
+  }
   return {
-    error: r.error ? (r.message || '计算失败') : '',
     input: [
       ['地球站', p.stationName || '—'],
-      ['纬度', f(r.lat, 4, '°')],
-      ['经度', f(r.lon, 4, '°')],
-      ['海拔', f(p.altitude, 0, 'm')],
-      s
-        ? ['轨道（近圆）', f(s.orbitAltKm, 0, 'km') + ' / 倾角 ' + f(s.inclDeg, 1, '°')]
-        : ['GEO 轨位', r.satLon != null ? (fmtGeoSlot(Number(r.satLon)) || f(r.satLon, 2, '°E')) : '—（直接指定仰角）'],
-      ['频率', f(r.freq, 3, 'GHz')],
+      ['纬度', f(r.lat, 5, '°')],
+      ['经度', f(r.lon, 5, '°')],
+      [L('海拔高度', 'Height above mean sea level'), f(r.altitude, 3, 'm')],
+      ...(s ? [[L('轨道高度', 'Orbital altitude'), f(s.orbitAltKm, 3, 'km')], [L('轨道倾角', 'Orbital inclination'), f(s.inclDeg, 3, '°')]]
+        : [['GEO 轨位', r.satLon != null ? (fmtGeoSlot(Number(r.satLon)) || f(r.satLon, 3, '°E')) : '—']]),
+      ['频率', f(r.freq, 4, 'GHz')],
       ['极化', POL_LABEL[r.polDisplay] || POL_LABEL[r.pol] || r.pol],
-      ['R0.01% 降雨率', f(r.rainRate, 3, 'mm/h') + (r.rainRateAuto ? '（ITU-R P.837 自动）' : '（手动）')],
+      [L('极化倾角', 'Polarization tilt angle'), f(r.tau, 3, '°')],
+      [L('天线口径', 'Antenna diameter'), f(r.diameter, 3, 'm')],
+      [L('天线口径效率', 'Antenna aperture efficiency'), f(r.efficiency, 2, '%')],
+      [L('降雨率 R₀.₀₁', 'Rain rate R₀.₀₁'), f(r.rainRate, 4, 'mm/h')],
       ['年可用度', fa(r.availability)],
-      ['系统噪温（晴空）', down ? f(r.systemNoiseTemp, 0, 'K') : '—（上行不适用）'],
-      ['馈线损耗', down ? f(r.feederLoss, 2, 'dB') : '—（上行不适用）'],
+      [L('年超越概率', 'Annual exceedance probability'), fa(r.unavailPct)],
+      ...(down ? [[L('晴空系统噪声温度', 'Clear-sky system noise temperature'), f(r.systemNoiseTemp, 2, 'K')],
+        [L('接收馈线损耗', 'Receive feeder loss'), f(r.feederLoss, 3, 'dB')]] : []),
       ['链路方向', down ? '下行' : '上行']
     ],
     look: s ? [
-      ['最低工作仰角', f(s.minElevDeg, 2, '°')],
-      ['可达最高仰角', f(s.maxElevDeg, 2, '°')],
-      ['卫星可见时间占比', f(s.visFrac * 100, 3, '%')],
-      ['仰角增量宽度', f(s.binDeg, 1, '°') + '（' + s.binCount + ' 个增量）'],
-      ['§8 等效仰角', f(r.elevation, 2, '°')],
-      ['雨衰 @ 最低仰角', f(s.attenAtMinElev, 2, 'dB')],
-      ['§8 加权后修正', s.degenerate ? '—' : ('−' + f(s.overestimateAtMinElev, 2, 'dB'))],
-      ['降雨高度 hR', f(r.rainHeight, 3, 'km')]
+      [L('最小工作仰角', 'Minimum operating elevation'), f(s.minElevDeg, 3, '°')],
+      ['可达最高仰角', f(s.maxElevDeg, 3, '°')],
+      ['卫星可见时间占比', f(s.visFrac * 100, 5, '%')],
+      [L('可见期间传播可用度', 'Propagation availability during visibility'), fa(s.conditionalAvailability)],
+      [L('全时段系统可用度', 'Overall system availability'), fa(s.systemAvailability)],
+      [L('总大气衰减等效仰角', 'Equivalent elevation for total atmospheric attenuation'), f(r.elevation, 3, '°')],
+      [L('最小仰角总大气衰减', 'Total atmospheric attenuation at minimum elevation'), f(s.attenAtMinElev, 3, 'dB')]
     ] : [
-      ['仰角', f(r.elevation, 2, '°')],
-      ['方位角', r.azimuth != null ? f(r.azimuth, 2, '°') : '—'],
-      ['星地斜距', r.slantRange != null ? f(r.slantRange, 2, 'km') : '—'],
-      ['降雨高度 hR', f(r.rainHeight, 3, 'km')]
+      ['仰角', f(r.elevation, 3, '°')],
+      ['方位角', f(r.azimuth, 3, '°')],
+      ['星地斜距', f(r.slantRange, 3, 'km')]
     ],
-    prop: [
-      ['气体吸收 (P.676)', f(r.gasAtten, 2, 'dB'), false],
-      ['对流层闪烁', f(r.scintillation, 2, 'dB'), false],
-      ['云衰减 (P.840-9)', f(r.cloudAtten, 2, 'dB'), false],
-      ['雨衰 (P.618-14)', f(r.rainAtten, 2, 'dB'), true],
-      ['合计衰减（气体+云+雨）', f(r.totalAtten, 2, 'dB'), true],
-      ['降雨噪声致 G/T 衰减', down ? f(r.gtDegradation, 2, 'dB') : '—（下行专属）', true],
-      ['下行链路劣化 DND', down ? f(r.dnd, 2, 'dB') : '—（下行专属）', true],
-      ['雨致去极化 XPD', f(r.rainXPD, 2, 'dB'), false],
-      ['年不可用时长', fh(r.downtimeYear), false],
-      ['最坏月可用度', fa(r.worstMonthAvail), false],
-      ['最坏月不可用时长', fh(r.downtimeWorstMonth), false]
-    ],
-    propNote: down
-      ? `DND = (雨衰+云衰 ${f(r.precipAtten, 2)} dB) + G/T衰减 ${f(r.gtDegradation, 2)} dB。降雨噪声 = T_sky(气体+云+雨) − T_sky(气体)（P.618-14 式(69)(70)），经馈线 ${f(r.feederLoss, 2)} dB 折算；闪烁不计入（折射，不辐射噪声）。`
-      : '上行不计降雨噪声：G/T 衰减与 DND 为下行专属。'
+    prop: resultFields.main.filter(([key]) => down || !['gtDegradation', 'dnd'].includes(key)).map(formatted),
+    model: resultFields.details.map(formatted)
   }
 })
 
@@ -416,6 +427,7 @@ function applyState(st) {
   if (Array.isArray(st.cases) && st.cases.length) {
     cases.splice(0, cases.length, ...st.cases.map((r) => {
       const row = { ...defaultRow(), ...r, _id: 'c' + (_cid++) }
+      if (rainModel.value === 'auto' && row._geoAuto?.rainRate !== row.rainRate) row.rainRate = ''
       if (String(row.polarization || '').toUpperCase() === 'C') row.polarization = 'RHCP'   // 旧存档圆极化 C → RHCP
       for (const k of DROP_KEYS) delete row[k]   // 历史遗留列 + 旧版曾写进行里的结果值（现为计算列）
       return row
@@ -426,6 +438,7 @@ function applyState(st) {
   divOn.value = !!dv.on
   divOpt.inputMode = dv.inputMode === 'avail' ? 'avail' : 'atten'
   divOpt.target = (dv.target === 'totalAtten' || dv.target === 'dnd') ? dv.target : 'rainAtten'
+  if (direction.value === 'up' && divOpt.target === 'dnd') divOpt.target = 'totalAtten'
   divOpt.nMin = dv.nMin != null ? String(dv.nMin) : ''
   divOpt.tSwMin = dv.tSwMin != null ? String(dv.tSwMin) : ''
   divOpt.nSwPerYear = dv.nSwPerYear != null ? String(dv.nSwPerYear) : ''
@@ -521,7 +534,6 @@ const _ctxQueue = []
 let _ctxReady = false, _ctxChain = Promise.resolve()
 function onToolContext(c) { if (!_ctxReady) { _ctxQueue.push(c); return } _ctxChain = _ctxChain.then(() => applyToolContext(c)).catch((e) => { reportError('载入地图带入的对象', e) }) }
 function flushToolContext() { _ctxReady = true; for (const c of _ctxQueue.splice(0)) onToolContext(c) }
-const r2 = (v) => String(Math.round(v * 100) / 100)
 function isCurGeom(s) {
   if (s.geo) return orbitMode.value === 'geo' && s.slotLon != null && Math.abs(parseFloat(geoSatLon.value) - s.slotLon) < 0.05
   return orbitMode.value === 'ngso' && s.altKm != null && s.inclDeg != null &&
@@ -539,11 +551,11 @@ async function applyToolContext(c) {
     // 带来的星与当前几何不同：另建一份配置承接（当前配置的改动先落盘），原配置不动；
     // 新配置的名字随内容（自动命名），带来的几何 / 站直接写进它
     const st = blankState()
-    if (s.geo) { st.orbitMode = 'geo'; if (s.slotLon != null) st.satLon = r2(s.slotLon) }
+    if (s.geo) { st.orbitMode = 'geo'; if (s.slotLon != null) st.satLon = String(s.slotLon) }
     else {
       st.orbitMode = 'ngso'
-      if (s.altKm != null) st.orbit.alt = String(Math.round(s.altKm))
-      if (s.inclDeg != null) st.orbit.incl = r2(s.inclDeg)
+      if (s.altKm != null) st.orbit.alt = String(s.altKm)
+      if (s.inclDeg != null) st.orbit.incl = String(s.inclDeg)
     }
     const n = await cfgTree.createAndOpen({ state: st, nameAuto: true })
     if (!n) return
@@ -688,8 +700,8 @@ onMounted(async () => {
           <div class="rain-seg-grp">
             <span class="rain-seg-lb">降雨模型</span>
             <div class="seg" role="radiogroup" aria-label="降雨模型">
-              <button type="button" class="sg" role="radio" :aria-checked="rainModel === 'auto'" :class="{ on: rainModel === 'auto' }" title="经纬度→ITU-R P.837 自动取 R0.01" @click="rainModel = 'auto'">ITU-R 自动</button>
-              <button type="button" class="sg" role="radio" :aria-checked="rainModel === 'manual'" :class="{ on: rainModel === 'manual' }" title="R0.01 手工填写" @click="rainModel = 'manual'">手动 (mm/h)</button>
+              <button type="button" class="sg" role="radio" :aria-checked="rainModel === 'auto'" :class="{ on: rainModel === 'auto' }" title="经纬度→ITU-R P.837 自动取 R₀.₀₁" @click="setRainModel('auto')">ITU-R 自动</button>
+              <button type="button" class="sg" role="radio" :aria-checked="rainModel === 'manual'" :class="{ on: rainModel === 'manual' }" title="R₀.₀₁ 手工填写" @click="setRainModel('manual')">手动 (mm/h)</button>
             </div>
           </div>
         </div>
@@ -700,7 +712,7 @@ onMounted(async () => {
           <StationGrid
             ref="caseGridRef" grid-id="rain.cases" :stations="cases" :fields="fields" :groups="GRID_GROUPS" :freeze-keys="false"
             @xlsx-done="onGridXlsx"
-            :cities="cities" :city-search="citySearch" :auto-geo="autoGeo"
+            :cities="cities" :city-search="citySearch" :auto-geo="autoGeo" :ghost-of="geoPlaceholder"
             :readonly-keys="readonlyKeys" :extra-values="extraValues" :cell-class="cellClassFn" label="算例"
             @row-focus="onRowFocus"
           />
@@ -717,7 +729,7 @@ onMounted(async () => {
               <span class="rain-seg-lb">输入</span>
               <div class="seg" role="radiogroup" aria-label="输入">
                 <button type="button" class="sg" role="radio" :aria-checked="divOpt.inputMode === 'atten'" :class="{ on: divOpt.inputMode === 'atten' }" title="表内填「可承受衰减」，由 ITU-R P.618-14 标度式反解各站可用度" @click="divOpt.inputMode = 'atten'">可承受衰减</button>
-                <button type="button" class="sg" role="radio" :aria-checked="divOpt.inputMode === 'avail'" :class="{ on: divOpt.inputMode === 'avail' }" title="直接读表内「可用度」列，不走反解 —— 纯概率论入口，零传播模型假设。结果中同时给出该可用度对应的雨衰 / 合计 / 下行总劣化" @click="divOpt.inputMode = 'avail'">站可用度</button>
+                <button type="button" class="sg" role="radio" :aria-checked="divOpt.inputMode === 'avail'" :class="{ on: divOpt.inputMode === 'avail' }" title="按年可用度计算" @click="divOpt.inputMode = 'avail'">站可用度</button>
               </div>
             </div>
             <label class="rain-geom" title="系统可用 = 至少这么多站不处于中断。留空按全部站数（一站倒系统即倒）">
@@ -726,10 +738,10 @@ onMounted(async () => {
             <div v-if="divOpt.inputMode === 'atten'" class="rain-seg-grp">
               <span class="rain-seg-lb">可承受衰减</span>
               <!-- 表内那一列填的数，到底对标哪一项 —— 三档差值可达 4 dB，不说清同一个 12 dB 会算出不同的可用度 -->
-              <select v-model="divOpt.target" class="rain-sel" title="表内「可承受衰减」列填的数对标哪一项衰减。北京站 12.5 GHz、99.9% 实测三档分别为 3.57 / 4.00 / 7.51 dB">
-                <option value="rainAtten">单独雨衰</option>
-                <option value="totalAtten">气体吸收 + 云衰 + 雨衰</option>
-                <option value="dnd">雨衰 + 云衰 + 噪声抬升（下行总劣化）</option>
+              <select v-model="divOpt.target" class="rain-sel" title="可用度反解目标">
+                <option value="rainAtten">降雨衰减</option>
+                <option value="totalAtten">总大气衰减</option>
+                <option v-if="direction === 'down'" value="dnd">下行总劣化量</option>
               </select>
             </div>
             <div class="rain-seg-grp">
@@ -751,7 +763,7 @@ onMounted(async () => {
             </select>
           </template>
         </div>
-        <RainDiversity v-if="divOn" :result="divResult" />
+        <RainDiversity v-if="divOn" :result="divResult" :down="direction === 'down'" />
         <div v-else class="lb-result-bd">
           <template v-if="!hasResults">
             <div class="rain-ph">尚无计算结果。</div>
@@ -773,13 +785,18 @@ onMounted(async () => {
                 <div class="rd-row" v-for="row in detail.input" :key="row[0]"><span class="rd-k">{{ row[0] }}</span><span class="rd-v">{{ row[1] }}</span></div>
               </div>
               <div class="rd-sec">
-                <div class="rd-hd"><LbResourceIcon kind="sat" />卫星视角</div>
+                <div class="rd-hd"><LbResourceIcon kind="sat" />链路几何</div>
                 <div class="rd-row" v-for="row in detail.look" :key="row[0]"><span class="rd-k">{{ row[0] }}</span><span class="rd-v">{{ row[1] }}</span></div>
               </div>
               <div class="rd-sec">
-                <div class="rd-hd" :title="detail.propNote || null">传播结果</div>
-                <div class="rd-row" :class="{ em: row[2] }" v-for="row in detail.prop" :key="row[0]"><span class="rd-k">{{ row[0] }}</span><span class="rd-v">{{ row[1] }}</span></div>
+                <div class="rd-hd">传播结果</div>
+                <div v-if="selectedResult.warning" class="rain-err">{{ selectedResult.warning }}</div>
+                <div class="rd-row" :class="{ em: row[2] }" v-for="row in detail.prop" :key="row[0]" :title="row[3]"><span class="rd-k">{{ row[0] }}</span><span class="rd-v">{{ row[1] }}</span></div>
               </div>
+              <details class="rd-sec">
+                <summary class="rd-hd">{{ byLang('传播模型参数', 'Propagation model parameters') }}</summary>
+                <div class="rd-row" v-for="row in detail.model" :key="row[0]"><span class="rd-k">{{ row[0] }}</span><span class="rd-v">{{ row[1] }}</span></div>
+              </details>
             </div>
           </template>
         </div>
@@ -850,5 +867,6 @@ onMounted(async () => {
 .rd-row.em { background: color-mix(in srgb, var(--accent-ui) 6%, transparent); }
 .rd-row.em .rd-k { color: var(--text); font-weight: 600; }
 .rd-row.em .rd-v { color: color-mix(in srgb, var(--accent) 82%, var(--text)); font-weight: 600; }
-.rd-note { padding: 6px 10px 7px; font-size: var(--fs-2); line-height: 1.6; color: var(--text-faint); border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); background: color-mix(in srgb, var(--surface-2) 45%, transparent); }
+summary.rd-hd { cursor: pointer; }
+
 </style>

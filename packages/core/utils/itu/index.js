@@ -29,4 +29,4 @@ const p835 = require('./p835.js');
 const p2041 = require('./p2041.js');
 const gasSite = require('./gasSite.js');
 
-module.exports = Object.assign({}, p838, p618rain, p618xpd, p618scint, p618sky, p840, p676, p835, p2041, gasSite);
+module.exports = Object.assign({}, require('./propagation.js'), require('./probability.js'), p838, p618rain, p618xpd, p618scint, p618sky, p840, p676, p835, p2041, gasSite);

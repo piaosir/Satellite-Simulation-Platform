@@ -240,11 +240,11 @@ function apply() {
                 <th class="ck"><input type="checkbox" :checked="allPicked" title="全选 / 全不选" @change="toggleAll" /></th>
                 <th class="no">#</th>
                 <th title="发信站 → 收信站">链路</th>
-                <th title="该链路引用的载波配置：系统余量即存于此，是本次配平的未知数"><LbResourceIcon kind="carrier" />载波配置</th>
-                <th class="n" title="载波占用的频谱带宽，由信息速率、调制方式与滚降系数决定，与系统余量无关">载波带宽<i>{{ bwU }}</i></th>
-                <th class="n" title="功率占用 × 转发器带宽，即该载波所占转发器功率折合的等效带宽。与载波带宽比较即单条链路的功带平衡状况：大于为超发（受功率限），小于为欠发（受带宽限）">功率带宽<i>{{ bwU }}</i></th>
-                <th class="n" title="发端功放功率：此刻实际计算值 → 配平后（闭式，余量抬 x dB 即功放功率 ×10^(x/10)）。解后超过发端站型的功放功率预设时着色">功放<i>W</i></th>
-                <th class="n" title="当前系统余量 → 配平余量。系统余量存于载波配置，引用同一份载波的各条链路共用一个取值">系统余量<i>dB</i></th>
+                <th title="载波配置对应的目标链路余量参与配平"><LbResourceIcon kind="carrier" />载波配置</th>
+                <th class="n" title="分配给单载波的频谱带宽">分配带宽<i>{{ bwU }}</i></th>
+                <th class="n" title="单载波功率占用率 × 转发器带宽">功率等效带宽<i>{{ bwU }}</i></th>
+                <th class="n" title="配平前后的功放建议功率">功放建议功率<i>W</i></th>
+                <th class="n" title="配平前后的目标链路余量">目标链路余量<i>dB</i></th>
               </tr>
             </thead>
             <tbody>
@@ -274,12 +274,12 @@ function apply() {
           <table class="ab-t">
             <thead>
               <tr>
-                <th title="一份载波配置 = 一个未知数：它的系统余量被引用它的各条链路共用"><LbResourceIcon kind="carrier" />载波配置</th>
+                <th title="同一载波配置的各链路共用目标链路余量"><LbResourceIcon kind="carrier" />载波配置</th>
                 <th class="n" title="引用该载波配置的链路条数">链路数</th>
                 <th class="n" :title="'配平的起点，口径见下方「基准」：' + baseDesc">基准余量<i>dB</i></th>
-                <th class="n" title="使该载波自身功率带宽等于其载波带宽的系统余量，即单载波口径的「功带平衡」">单载波平衡点<i>dB</i></th>
+                <th class="n" title="功率等效带宽与分配带宽相等时的链路余量">单载波平衡点<i>dB</i></th>
                 <th class="n" title="相对基准的固定偏移量，如前向载波按设计超发 +2 dB；整组仍保持平衡，多占用的功率由统一平移量 Δ 从其余载波让出">余量偏置<i>dB</i></th>
-                <th class="n" title="配平解出的系统余量，应用后写入该载波配置；右侧小字为相对当前余量的变化量">配平余量<i>dB</i></th>
+                <th class="n" title="配平后的目标链路余量及其变化量">配平余量<i>dB</i></th>
               </tr>
             </thead>
             <tbody>
@@ -305,12 +305,12 @@ function apply() {
             <span>基准</span>
             <select v-model="base"><option v-for="b in ADV_BASES" :key="b.key" :value="b.key">{{ b.label }}</option></select>
           </label>
-          <label title="配平目标：Σ载波带宽＝各载波紧挨着排；指定带宽＝对着租下来的那一段配，保护带与载波间隔留白由此进账">
+          <label title="分配带宽之和或指定带宽">
             <span>目标</span>
-            <select v-model="target"><option value="sum">Σ载波带宽</option><option value="fixed">指定带宽</option></select>
+            <select v-model="target"><option value="sum">Σ分配带宽</option><option value="fixed">指定带宽</option></select>
             <input v-if="target === 'fixed'" v-model="targetBwMHz" class="ab-in w" type="number" step="0.1" min="0" /><i v-if="target === 'fixed'">MHz</i>
           </label>
-          <label title="目标总功率带宽相对组占用带宽抬高的 dB 数；0 为严格平衡（Σ功率带宽 = 组占用带宽）">
+          <label title="目标功率等效带宽与组带宽之比，以分贝表示">
             <span>组超发量</span>
             <input v-model="overDb" class="ab-in w" type="number" step="0.1" /><i>dB</i>
           </label>
@@ -319,12 +319,12 @@ function apply() {
         <div v-if="!res.ok" class="ab-err">{{ res.message }}</div>
         <div v-else class="ab-out">
           <div class="ab-kv" title="本组载波在转发器上占用的频谱带宽：各载波各占一段频谱，求和"><span>组占用带宽</span><b>{{ tot(res.occBwKHz) }}</b><i>{{ totU }}</i></div>
-          <div class="ab-kv" title="配平目标 = 组占用带宽 × 10^(组超发量/10)"><span>目标总功率带宽</span><b>{{ tot(res.targetKHz) }}</b><i>{{ totU }}</i></div>
-          <div class="ab-kv" title="Σ 各链路功率带宽：配平前 → 配平后；残差为配平后与目标之差"><span>Σ功率带宽</span>
+          <div class="ab-kv" title="配平目标 = 组占用带宽 × 10^(组超发量/10)"><span>目标总功率等效带宽</span><b>{{ tot(res.targetKHz) }}</b><i>{{ totU }}</i></div>
+          <div class="ab-kv" title="配平前后的功率等效带宽之和"><span>Σ功率等效带宽</span>
             <b>{{ tot(res.beforePbwKHz) }} → {{ tot(res.afterPbwKHz) }}</b><i>{{ totU }}</i>
             <em>残差 {{ qty(res.residualKHz) }}</em></div>
           <div class="ab-kv" title="各载波在各自基准余量上同抬同降的量，由配平方程解出"><span>统一平移量 Δ</span><b class="st">{{ sign(res.deltaDb) }}</b><i>dB</i></div>
-          <div v-if="isFinite(res.bwUsePct)" class="ab-kv" title="配平后本组载波对转发器资源的占用：带宽按组占用带宽计，功率按 Σ功率带宽计"><span>转发器资源占用</span>
+          <div v-if="isFinite(res.bwUsePct)" class="ab-kv" title="配平后的转发器带宽占用率和功率占用率"><span>转发器资源占用</span>
             <b :class="{ bad: res.pwUsePct > 100 || res.bwUsePct > 100 }">带宽 {{ d2(res.bwUsePct) }}% · 功率 {{ d2(res.pwUsePct) }}%</b></div>
           <div v-if="isFinite(res.bwUseAllPct)" class="ab-kv" title="全表占用：链路表中所有已计算出结果的行，参与本组配平的按解后值、其余按其此刻的值。与上一行对照，即得该转发器的剩余容量"><span>全表占用</span>
             <b :class="{ bad: res.pwUseAllPct > 100 || res.bwUseAllPct > 100 }">带宽 {{ d2(res.bwUseAllPct) }}% · 功率 {{ d2(res.pwUseAllPct) }}%</b>

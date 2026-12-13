@@ -1,3 +1,4 @@
+import pathFields from '../../packages/core/utils/itu/pathFields.json' with { type: 'json' }
 // 引擎出参的中文名与单位（自定义列的字段池用；GEO / NGSO / 再生式三体制共用一张表）。
 //
 // 为什么要有这张表：引擎结果是个 160+ 项的扁平对象，键名是 ASCII 驼峰（xpdrIntermodCTResult）。
@@ -16,23 +17,23 @@ const G = (title, items) => items.map(([key, label, unit]) => ({ key, label, uni
 
 const RESULT_LABEL_LIST = [
   ...G('载波与调制', [
-    ['infoRateResult', '信息速率', 'kbps'],
-    ['carrierRateResult', '载波速率', 'kbps'],
-    ['symbolRateResult', '符号速率', 'ksps'],
+    ['infoRateResult', '信息比特率', 'kbit/s'],
+    ['carrierRateResult', '编码后比特率', 'kbit/s'],
+    ['symbolRateResult', '符号速率', 'kBd'],
     ['ChipRateResult', '码片速率', 'kcps'],
-    ['allocBandwidthResult', '载波带宽', 'kHz'],
-    ['PowerBWResult', '功率带宽', 'kHz'],
+    ['allocBandwidthResult', '分配带宽', 'kHz'],
+    ['PowerBWResult', '功率等效带宽', 'kHz'],
     ['noiseBW', '噪声带宽', 'kHz'],
-    ['RXnoiseBW', '载波噪声带宽 10·lgB', 'dB'],
-    ['spectralEfficiencyResult', '频谱效率', 'bps/Hz'],
-    ['modulationFactorResult', '调制因子', ''],
+    ['RXnoiseBW', '等效噪声带宽 10·lgB', 'dB·Hz'],
+    ['spectralEfficiencyResult', '频谱效率', 'bit/s/Hz'],
+    ['modulationFactorResult', '每符号比特数', ''],
     ['fecResult', 'FEC 码率', ''],
     ['rsCodeResult', 'RS 码率', ''],
-    ['berResult', '误码率', ''],
+    ['berResult', '误比特率', ''],
     ['ebnoResult', '门限 Eb/N₀', 'dB'],
     ['esnoResult', '门限 Es/N₀', 'dB'],
-    ['ebnoActualResult', 'Eb/N₀（实际）', 'dB'],
-    ['esnoActualResult', 'Es/N₀（实际）', 'dB'],
+    ['ebnoActualResult', 'Eb/(N₀+I₀)（实际）', 'dB'],
+    ['esnoActualResult', 'Es/(N₀+I₀)（实际）', 'dB'],
     // 3GPP NTN（snr 口径）：与上面两行同一个物理量，按体制换名字（每 RE SNR ≡ Es/N₀ ≡ 占用带宽内 C/N）
     ['snrThresholdResult', '门限 SNR（表值）', 'dB'],
     ['snrThresholdEffResult', '门限 SNR', 'dB'],
@@ -63,79 +64,79 @@ const RESULT_LABEL_LIST = [
     ['uplinkInterferenceCN', '上行 C/I', 'dB'],
     ['downlinkInterferenceCN', '下行 C/I', 'dB'],
     ['uplinkWithIslCN', '上行 C/N（含 ISL）', 'dB'],
-    ['carrierTotalCN0', '合计 C/N₀', 'dBHz'],
+    ['carrierTotalCN0', '合计 C/(N₀+I₀)', 'dB·Hz'],
     ['carrierTotalCT', '合计 C/T', 'dBW/K'],
-    ['carrierThresholdCN0', '门限 C/N₀', 'dBHz'],
+    ['carrierThresholdCN0', '门限 C/N₀', 'dB·Hz'],
     ['carrierThresholdCT', '门限 C/T', 'dBW/K'],
     ['actualUplinkCT', '载波上行 C/T', 'dBW/K'],
-    ['actualUplinkCN0', '载波上行 C/N₀', 'dBHz'],
+    ['actualUplinkCN0', '载波上行 C/(N₀+I₀)', 'dB·Hz'],
     ['actualDownlinkCT', '载波下行 C/T', 'dBW/K'],
-    ['actualDownlinkCN0', '载波下行 C/N₀', 'dBHz']
+    ['actualDownlinkCN0', '载波下行 C/(N₀+I₀)', 'dB·Hz']
   ]),
   ...G('C/T · C/N₀ 分项（转发器参考口径）', [
     ['uplinkCTResult', '上行热噪声 C/T', 'dBW/K'],
-    ['uplinkCN0Result', '上行热噪声 C/N₀', 'dBHz'],
+    ['uplinkCN0Result', '上行热噪声 C/N₀', 'dB·Hz'],
     ['downlinkCTResult', '下行热噪声 C/T', 'dBW/K'],
-    ['downlinkCN0Result', '下行热噪声 C/N₀', 'dBHz'],
+    ['downlinkCN0Result', '下行热噪声 C/N₀', 'dB·Hz'],
     ['downlinkTotalCTResult', '下行总 C/T（含干扰）', 'dBW/K'],
     ['totalCTResult', '总 C/T（含干扰）', 'dBW/K'],
-    ['totalCN0Result', '总 C/N₀（含干扰）', 'dBHz'],
+    ['totalCN0Result', '总 C/(N₀+I₀)（含干扰）', 'dB·Hz'],
     ['totalCTRainResult', '总 C/T（含干扰·降雨）', 'dBW/K'],
-    ['totalCN0RainResult', '总 C/N₀（含干扰·降雨）', 'dBHz']
+    ['totalCN0RainResult', '总 C/(N₀+I₀)（含干扰·降雨）', 'dB·Hz']
   ]),
   ...G('干扰分项', [
     ['downlinkInterferenceLossResult', '下行干扰损失 ACI/ASI/XPI/IM', 'dB'],
     ['aciUplinkCTResult', '上行邻道干扰 C/T', 'dBW/K'],
-    ['aciUplinkCN0Result', '上行邻道干扰 C/N₀', 'dBHz'],
+    ['aciUplinkCN0Result', '上行邻道干扰 C/N₀', 'dB·Hz'],
     ['adjUplinkCTResult', '上行邻星干扰 C/T', 'dBW/K'],
-    ['adjUplinkCN0Result', '上行邻星干扰 C/N₀', 'dBHz'],
+    ['adjUplinkCN0Result', '上行邻星干扰 C/N₀', 'dB·Hz'],
     ['xpolUplinkCTResult', '上行交叉极化 C/T', 'dBW/K'],
-    ['xpolUplinkCN0Result', '上行交叉极化 C/N₀', 'dBHz'],
+    ['xpolUplinkCN0Result', '上行交叉极化 C/N₀', 'dB·Hz'],
     ['hpaIntermodCTResult', '功放互调 C/T', 'dBW/K'],
-    ['hpaIntermodCN0Result', '功放互调 C/N₀', 'dBHz'],
+    ['hpaIntermodCN0Result', '功放互调 C/N₀', 'dB·Hz'],
     ['aciDownlinkCTResult', '下行邻道干扰 C/T', 'dBW/K'],
-    ['aciDownlinkCN0Result', '下行邻道干扰 C/N₀', 'dBHz'],
+    ['aciDownlinkCN0Result', '下行邻道干扰 C/N₀', 'dB·Hz'],
     ['adjDownlinkCTResult', '下行邻星干扰 C/T', 'dBW/K'],
-    ['adjDownlinkCN0Result', '下行邻星干扰 C/N₀', 'dBHz'],
+    ['adjDownlinkCN0Result', '下行邻星干扰 C/N₀', 'dB·Hz'],
     ['xpolDownlinkCTResult', '下行交叉极化 C/T', 'dBW/K'],
-    ['xpolDownlinkCN0Result', '下行交叉极化 C/N₀', 'dBHz'],
+    ['xpolDownlinkCN0Result', '下行交叉极化 C/N₀', 'dB·Hz'],
     ['xpdrIntermodCTResult', '转发器互调 C/T', 'dBW/K'],
-    ['xpdrIntermodCN0Result', '转发器互调 C/N₀', 'dBHz'],
-    ['effectiveXpolUplinkFactorResult', '上行有效 XPI（含雨致 XPD）', 'dB'],
-    ['effectiveXpolDownlinkFactorResult', '下行有效 XPI（含雨致 XPD）', 'dB']
+    ['xpdrIntermodCN0Result', '转发器互调 C/N₀', 'dB·Hz'],
+    ['effectiveXpolUplinkFactorResult', '上行有效 XPI（含雨致交叉极化鉴别度 XPD）', 'dB'],
+    ['effectiveXpolDownlinkFactorResult', '下行有效 XPI（含雨致交叉极化鉴别度 XPD）', 'dB']
     // 离轴鉴别度 deltagain 随邻星离轴口径整组移除（2026-08-07，见 linkCalculator.js 同日注释）
   ]),
   ...G('功率与电平', [
     ['paRecommendation', '功放建议功率', 'W'],
     ['paRecommendationdBResult', '功放建议功率电平', 'dBW'],
-    ['selectedPowerResult', '功放实际输出电平', 'dBW'],
-    ['selectedPowerWResult', '功放实际输出', 'W'],
+    ['selectedPowerResult', '功放工作输出功率电平', 'dBW'],
+    ['selectedPowerWResult', '功放工作输出功率', 'W'],
     ['UPCmarginResult', 'UPC 上行功控余量', 'dB'],
     ['stationEIRPResult', '发信地球站 EIRP', 'dBW'],
-    ['stationPSDResult', '发信站上行功率谱密度', 'dBW/Hz'],
+    ['stationPSDResult', '上行 EIRP 谱密度', 'dBW/Hz'],
     // 旁瓣增益/EIRP/PSD 与 ITU-R S.524 的 PSD 门限随邻星离轴口径整组移除（2026-08-07）：
     // 它们全由 deltaTheta 派生，而平台无该输入框；离轴 EIRP 密度与协调门限看干扰分析模块。
-    ['arrivalPFDAtSatelliteResult', '到达卫星通量密度', 'dBW/m²'],
-    ['arrivalPFDAtGroundResult', '到达地面通量密度', 'dBW/m²'],
+    ['arrivalPFDAtSatelliteResult', '到达卫星功率通量密度', 'dBW/m²'],
+    ['arrivalPFDAtGroundResult', '到达地面功率通量密度', 'dBW/m²'],
     ['PFDcResult', '每载波到达通量密度', 'dBW/m²'],
     // RR Art.21 Table 21-4（RR 2024，packages/core/utils/itu/art21.js）：自由空间口径、参考带宽内；RR 无限值时为空。
     // 原「ITU PFD 限值（4 kHz）」（ituPfdLimit4kHz）已删：它把 1 MHz 的限值折成 4 kHz，不是 RR 里的量。
     ['pfdFreeSpaceRefBwResult', '自由空间到达 PFD（参考带宽内）', 'dBW/m²'],
     ['ituPfdLimitResult', 'ITU PFD 限值（参考带宽内）', 'dBW/m²'],
     ['ituPfdMarginResult', 'ITU PFD 余量', 'dB'],
-    ['ituPfdLimitPerM2', 'ITU PFD 限值（载波带宽）', 'dBW/m²'],
+    ['ituPfdLimitPerM2', 'ITU PFD 限值（分配带宽）', 'dBW/m²'],
     ['ituPfdRefBandwidth', 'ITU PFD 参考带宽', 'kHz'],
-    ['satellitePSDResult', '卫星下行功率谱密度', 'dBW/Hz'],
+    ['satellitePSDResult', '下行 EIRP 谱密度', 'dBW/Hz'],
     ['transponderOutputEIRP', '卫星转发器输出 EIRP', 'dBW'],
     ['eirpPerCarrier', '每载波 EIRP（上行雨）', 'dBW'],
     ['RXeirpPerCarrierResult', '每载波 EIRP（下行雨）', 'dBW']
   ]),
   ...G('转发器资源', [
-    ['powerUsageRatio', '功率占用', '%'],
-    ['bandwidthUsageRatio', '带宽占用', '%'],
+    ['powerUsageRatio', '功率占用率', '%'],
+    ['bandwidthUsageRatio', '带宽占用率', '%'],
     ['maxCarrierCount', '最大载波数', ''],
-    ['uplinkPowerRatioResult', '上行雨功率占用', '%'],
-    ['downlinkPowerRatioResult', '下行雨功率占用', '%'],
+    ['uplinkPowerRatioResult', '上行雨功率占用率', '%'],
+    ['downlinkPowerRatioResult', '下行雨功率占用率', '%'],
     ['transponderCapacity', '转发器工作区回退（上行雨）', 'dB'],
     ['RXtransponderCapacityResult', '转发器工作区回退（下行雨）', 'dB'],
     ['actualTransponderCapacityResult', '转发器工作区回退', 'dB'],
@@ -145,49 +146,60 @@ const RESULT_LABEL_LIST = [
     ['SFDsResult', '卫星 SFD', 'dBW/m²'],
     ['satelliteGTResult', '卫星接收 G/T', 'dB/K'],
     ['antennaGainResult', '卫星天线单位面积增益', 'dBi'],
-    ['BOiResult', 'IBO 输入回退', 'dB'],
-    ['BOoResult', 'OBO 输出回退', 'dB'],
+    ['BOiResult', 'IBO 输入功率回退', 'dB'],
+    ['BOoResult', 'OBO 输出功率回退', 'dB'],
     ['transponderBandwidthResult', '转发器带宽', 'MHz'],
     ['orbitPositionResult', '卫星轨道位置', '°E'],
     ['orbitAltitudeResult', '轨道高度', 'km']
   ]),
   ...G('传播', [
+    ...pathFields.flatMap(([suffix, name, , unit]) => [
+      ['uplink' + suffix + 'Result', '上行' + name, unit],
+      ['downlink' + suffix + 'Result', '下行' + name, unit]
+    ]),
+    ['appliedGtLossResult', '工作点接收系统 G/T 劣化量', 'dB'],
+    ['downlinkAppliedAttenuationResult', '工作点下行总大气衰减', 'dB'],
+    ['wetSystemNoiseTempKResult', '降雨条件接收系统噪声温度', 'K'],
+    ['wetGTResult', '降雨条件接收系统 G/T', 'dB/K'],
+    ['operatingBackoffResult', '载波输出功率回退', 'dB'],
+    ['uplinkCarrierLevel', '到达卫星载波电平', 'dBW'],
+    ['downlinkCarrierLevel', '到达地面载波电平', 'dBW'],
     ['uplinkFSLResult', '上行自由空间损耗', 'dB'],
     ['downlinkFSLResult', '下行自由空间损耗', 'dB'],
-    ['uplinkRainAttenuation', '上行雨衰 P.618', 'dB'],
-    ['downlinkRainAttenuationResult', '下行雨衰 P.618', 'dB'],
-    ['uplinkRainHeightResult', '上行雨高 P.839', 'km'],
-    ['downlinkRainHeightResult', '下行雨高 P.839', 'km'],
-    ['uplinkCloudAttenuation', '上行云衰 P.840', 'dB'],
-    ['downlinkCloudAttenuation', '下行云衰 P.840', 'dB'],
-    ['uplinkAtmosphericAttenuationResult', '上行大气衰减 P.676', 'dB'],
-    ['downlinkAtmosphericAttenuationResult', '下行大气衰减 P.676', 'dB'],
-    ['uplinkScintillationResult', '上行闪烁 P.618', 'dB'],
-    ['downlinkScintillationResult', '下行闪烁 P.618', 'dB'],
-    ['uplinkTotalAttenuationResult', '上行总衰减 AT(p)', 'dB'],
-    ['downlinkTotalAttenuationResult', '下行总衰减 AT(p)', 'dB'],
-    ['uplinkMiscLossResult', '上行其他损耗', 'dB'],
-    ['downlinkMiscLossResult', '下行其他损耗', 'dB']
+    ['uplinkRainAttenuation', '上行降雨衰减', 'dB'],
+    ['downlinkRainAttenuationResult', '下行降雨衰减', 'dB'],
+    ['uplinkRainHeightResult', '上行年平均雨高', 'km'],
+    ['downlinkRainHeightResult', '下行年平均雨高', 'km'],
+    ['uplinkCloudAttenuation', '上行云雾衰减', 'dB'],
+    ['downlinkCloudAttenuation', '下行云雾衰减', 'dB'],
+    ['uplinkAtmosphericAttenuationResult', '上行大气气体吸收衰减', 'dB'],
+    ['downlinkAtmosphericAttenuationResult', '下行大气气体吸收衰减', 'dB'],
+    ['uplinkScintillationResult', '上行对流层闪烁衰落深度', 'dB'],
+    ['downlinkScintillationResult', '下行对流层闪烁衰落深度', 'dB'],
+    ['uplinkTotalAttenuationResult', '上行总大气衰减', 'dB'],
+    ['downlinkTotalAttenuationResult', '下行总大气衰减', 'dB'],
+    ['uplinkMiscLossResult', '上行其他路径损耗', 'dB'],
+    ['downlinkMiscLossResult', '下行其他路径损耗', 'dB']
   ]),
   ...G('噪声与天线', [
-    ['systemNoiseTempKResult', '收信站系统噪温', 'K'],
-    ['systemNoiseTempDbResult', '收信站系统噪温电平', 'dBK'],
-    ['antennaNoiseTempResult', '收信站天线噪温', 'K'],
-    ['receiverNoiseTempResult', '接收机噪温', 'K'],
-    ['rainNoiseTempResult', '雨噪声温度', 'K'],
-    ['cloudNoiseTempResult', '云噪声温度', 'K'],
-    ['gOverTeResult', '收信地球站 G/T', 'dB/K'],
-    ['gOverTdegradationResult', 'G/T 劣化（降雨）', 'dB'],
+    ['systemNoiseTempKResult', '收信站系统噪声温度', 'K'],
+    ['systemNoiseTempDbResult', '收信站系统噪声温度电平', 'dBK'],
+    ['antennaNoiseTempResult', '收信站天线噪声温度', 'K'],
+    ['receiverNoiseTempResult', '接收机等效输入噪声温度', 'K'],
+    ['rainNoiseTempResult', '降雨噪声温度增量', 'K'],
+    ['cloudNoiseTempResult', '云雾噪声温度增量', 'K'],
+    ['gOverTeResult', '晴空接收系统 G/T', 'dB/K'],
+    ['gOverTdegradationResult', '接收系统 G/T 劣化量', 'dB'],
     ['txAntennaGainResult', '发信站天线增益', 'dBi'],
     ['rxAntennaGainResult', '收信站天线增益', 'dBi'],
     ['beamWidthResult', '发信站波束宽度', '°'],
     ['theta3', '收信站波束宽度', '°'],
-    ['feederLossResult', '发信站馈线损耗', 'dB'],
-    ['rxFeederLossResult', '收信站馈线损耗', 'dB'],
+    ['feederLossResult', '发射馈线损耗', 'dB'],
+    ['rxFeederLossResult', '接收馈线损耗', 'dB'],
     ['earthAntennaDiameterResult', '发信站天线口径', 'm'],
     ['rxAntennaDiameterResult', '收信站天线口径', 'm'],
-    ['earthAntennaEfficiencyResult', '发信站天线效率', '%'],
-    ['rxAntennaEfficiencyResult', '收信站天线效率', '%'],
+    ['earthAntennaEfficiencyResult', '发信站天线口径效率', '%'],
+    ['rxAntennaEfficiencyResult', '收信站天线口径效率', '%'],
     ['wavelengthResult', '上行波长', 'm'],
     ['rxWavelengthResult', '下行波长', 'm']
   ]),
@@ -209,10 +221,10 @@ const RESULT_LABEL_LIST = [
     // 站高高出地形的部分（P.2041-1 机载修正的判据；地面站为 0）
     ['uplinkAglResult', '发信站离地高度', 'km'],
     ['downlinkAglResult', '收信站离地高度', 'km'],
-    ['uplinkFrequencyResult', '上行频率', 'GHz'],
-    ['downlinkFrequencyResult', '下行频率', 'GHz'],
-    ['uplinkPolarizationAngleResult', '上行极化角', '°'],
-    ['downlinkPolarizationAngleResult', '下行极化角', '°']
+    ['uplinkFrequencyResult', '上行中心频率', 'GHz'],
+    ['downlinkFrequencyResult', '下行中心频率', 'GHz'],
+    ['uplinkPolarizationAngleResult', '上行极化偏转角', '°'],
+    ['downlinkPolarizationAngleResult', '下行极化偏转角', '°']
   ]),
   ...G('可用度', [
     ['systemAvailabilityResult', '系统可用度', '%'],
@@ -236,7 +248,7 @@ const RESULT_LABEL_LIST = [
     ['islRfDistResult', 'ISL 星间距离', 'km'],
     ['islRfFslResult', 'ISL 自由空间损耗', 'dB'],
     ['islRfGtResult', '接收卫星 G/T', 'dB/K'],
-    ['islRfMiscLossResult', 'ISL 其他损耗', 'dB']
+    ['islRfMiscLossResult', 'ISL 其他路径损耗', 'dB']
   ])
 ]
 
@@ -256,28 +268,18 @@ export function labeledResultPool(keys) {
 export { RESULT_LABELS, RESULT_LABEL_LIST }
 
 // ============================================================================
-// 输入字段改名后的公式迁移（v1.5.0 上线前排查 #50）
-// ============================================================================
-// 自定义列公式可按列名引用字段（[标签] / [标签(单位)]，见 lbCustomCols.js），而 v1.5.0 改了两处列名：
-//   · 「卫星EIRP」按口径拆名：GSO / NGSO →「卫星饱和 EIRP」（整波束饱和值），再生式 →「再生下行 EIRP」（单载波值）；
-//   · 「综合损耗」（NGSO / 再生式）统一回「其他损耗」（与 GSO、详细预算、本词表同名）。
-// 存在 localStorage 里的旧公式按旧名引用，不改写就整列变「—」、编辑器报「未知字段」。各窗载入定义时过一遍（幂等）：
-//   · GSO / NGSO：新名「卫星饱和 EIRP」与出参 EIRPsResult（本词表）同名同单位，按名引用会判歧义（字段下拉遇到这种
-//     情形本就插键名）—— 旧的 [卫星EIRP…] 落成键名 rxEIRP；早先按名引用出参的 [卫星饱和 EIRP…] 同理落成 EIRPsResult；
-//   · 再生式：[卫星EIRP…] → [再生下行 EIRP…]（不撞名，保留按名引用）；
-//   · NGSO / 再生式：[综合损耗…] → [其他损耗…]，（发）/（收）后缀与单位原样保留（池内同名加后缀的规则不变，一一对应）。
-// 只动方括号引用：裸标识符是引擎键名，与列名无关。orbit ∈ 'GEO' | 'NGSO' | 'REGEN'。
-// 没有可改的原样返回同一个数组（调用方可据此判断要不要回写）。
+// 旧公式中的同名字段及发收两侧损耗始终迁移到稳定键名。
 const REF_RE = /\[([^[\]]*)\]/g
 const splitRef = (inner) => { const m = /^(.*)\(([^()]*)\)$/.exec(inner); return m ? { label: m[1], unit: '(' + m[2] + ')' } : { label: inner, unit: '' } }
 export function migrateLegacyFieldRefs(defs, orbit) {
   if (!Array.isArray(defs)) return defs
   const gsoLike = orbit === 'GEO' || orbit === 'NGSO'
   const fix = (expr) => expr.replace(REF_RE, (whole, inner) => {
-    const { label, unit } = splitRef(inner)
-    if (label === '卫星EIRP') return gsoLike ? 'rxEIRP' : (orbit === 'REGEN' ? '[再生下行 EIRP' + unit + ']' : whole)
+    const { label } = splitRef(inner)
+    if (label === '卫星EIRP' || (orbit === 'REGEN' && label === '再生下行 EIRP')) return 'rxEIRP'
     if (label === '卫星饱和 EIRP' && gsoLike) return 'EIRPsResult'
-    if (label.startsWith('综合损耗') && (orbit === 'NGSO' || orbit === 'REGEN')) return '[其他损耗' + label.slice('综合损耗'.length) + unit + ']'
+    if (/^(?:综合损耗|其他损耗)（发）$/.test(label)) return 'uplinkOtherLoss'
+    if (/^(?:综合损耗|其他损耗)（收）$/.test(label)) return 'downlinkOtherLoss'
     return whole
   })
   let changed = false

@@ -510,12 +510,12 @@ console.log('\n=== 5 透明转发器占用（带宽 / 功率）===\n');
   ok('★ 摊开用的 C 就是上一跳末尾那一个（不另算一份）',
     near(pick('到达载波电平 C', 'chk'), pick('到达载波电平 C', 'base'), 1e-9),
     `${pick('到达载波电平 C', 'chk')} vs ${pick('到达载波电平 C', 'base')}`);
-  // 传播项折叠后级联列只剩「雨衰 P.618 / 其他传播衰减」两行，后者 = 大气 + 云 + 附加（分项在
+  // 传播项折叠后级联列只剩「总大气衰减 / 其他路径损耗」两行，后者 = 附加（分项在
   // 右侧「逐跳几何与时延」段逐条出，见第 11 节）
   ok('★ 等价于 EIRP − 10·lg(4πd²)（球面摊开；差的是大气/雨/云/附加损耗）',
     near(pick('到达通量密度', 'sub'),
       pick('发信站 EIRP') - 10 * Math.log10(4 * Math.PI * Math.pow(parseFloat(UP_HOP.slantRange) * 1000, 2))
-      - pick('雨衰 P.618') - pick('其他传播衰减'), 0.011),
+      - pick('总大气衰减') - pick('其他路径损耗'), 0.011),
     `${pick('到达通量密度', 'sub')}`);
   ok('★ 标称 SFD − G/T 差 = 饱和通量密度',
     near(pick('卫星 SFD（标称）') - pick('G/T 差（卫星 − 参考）'), pick('饱和通量密度 SFD'), 1e-9)
@@ -1036,18 +1036,18 @@ console.log('\n=== 12 方案二：级联精简（传播项折叠 / 手算链完�
   const rows = (label, kind) => led.filter((x) => x.label === label && (!kind || x.kind === kind));
 
   // —— ① 折叠值逐位 ——
-  // 其他传播衰减 = 大气 P.676 + 云 P.840 + 附加损耗（hops[] 那份已 toFixed(2)，故按 0.011 比）
-  const others = rows('其他传播衰减', 'loss');
-  ok('★ 星地跳传播项折成三行（FSL / 雨衰 / 其他传播衰减），大气·云·附加不再各占一行',
+  // 其他路径损耗 = 大气 P.676 + 云 P.840 + 附加损耗（hops[] 那份已 toFixed(2)，故按 0.011 比）
+  const others = rows('其他路径损耗', 'loss');
+  ok('★ 星地跳传播项折成三行（FSL / 总大气衰减 / 其他路径损耗），大气·云·附加不再各占一行',
     others.length === 2 && rows('大气衰减 P.676').length === 0 &&
     rows('云衰 P.840').length === 0 && rows('其他损耗').length === 0 && rows('附加损耗').length === 0 &&
-    rows('自由空间损耗', 'loss').length === 2 && rows('雨衰 P.618', 'loss').length === 2,
-    `其他传播衰减 ${others.length} 行`);
-  ok('★ 上行「其他传播衰减」= 大气 + 云 + 附加（逐位）',
-    near(others[0].value, N(up.atmResult) + N(up.cloudResult) + N(up.miscResult), 0.011),
+    rows('自由空间损耗', 'loss').length === 2 && rows('总大气衰减', 'loss').length === 2,
+    `其他路径损耗 ${others.length} 行`);
+  ok('★ 上行「其他路径损耗」= 附加（逐位）',
+    near(others[0].value, N(up.miscResult), 0.011),
     `${others[0].value} vs ${N(up.atmResult)} + ${N(up.cloudResult)} + ${N(up.miscResult)}`);
-  ok('★ 下行「其他传播衰减」= 大气 + 云 + 附加（逐位）',
-    near(others[1].value, N(dn.atmResult) + N(dn.cloudResult) + N(dn.miscResult), 0.011),
+  ok('★ 下行「其他路径损耗」= 附加（逐位）',
+    near(others[1].value, N(dn.miscResult), 0.011),
     `${others[1].value} vs ${N(dn.atmResult)} + ${N(dn.cloudResult)} + ${N(dn.miscResult)}`);
   const kbw = rows('−k − 10·lgB', 'gain');
   ok('★ −k 与 10·lgB 并成一行（原「−玻尔兹曼常数 k」「载波噪声带宽 10·lgB」两行不再单列）',
@@ -1066,9 +1066,9 @@ console.log('\n=== 12 方案二：级联精简（传播项折叠 / 手算链完�
     islChain.data.ledger.filter((x) => x.label === '−玻尔兹曼常数 k').length === 0 &&
     islChain.data.ledger.filter((x) => x.label === '其他损耗').length === 1 &&
     islChain.data.ledger.filter((x) => x.label === '附加损耗').length === 0);
-  ok('★ 到达电平 = 上级电平 − FSL − 雨衰 − 其他传播衰减（三行手算得出）',
+  ok('★ 到达电平 = 上级电平 − FSL − 总大气衰减 − 其他路径损耗（三行手算得出）',
     near(rows('发信站 EIRP', 'sub')[0].value - rows('自由空间损耗', 'loss')[0].value
-      - rows('雨衰 P.618', 'loss')[0].value - others[0].value,
+      - rows('总大气衰减', 'loss')[0].value - others[0].value,
       rows('到达载波电平 C', 'chk')[0].value, 1e-9));
   ok('★ 本跳 C/N = 到达电平 + G/T + (−k − 10·lgB)（两行手算得出）',
     near(rows('到达载波电平 C', 'chk')[0].value + rows('卫星 G/T', 'gain')[0].value + kbw[0].value,
@@ -1137,7 +1137,7 @@ console.log('\n=== 12 方案二：级联精简（传播项折叠 / 手算链完�
     //   2026-09-06 再加三项：NTN 频段、目标 BLER、NB-IoT 的有效码率（都只对 3GPP 行有值）
     'phyBandResult', 'phyBlerResult', 'phyCodeRateResult',
     //   2026-09-07：信息速率守恒诊断（3GPP 段速率由本段 phy 定、与链首不一致时列出；DVB 链恒为空数组）
-    'rateMismatch']);
+    'rateMismatch', 'propagation', 'oxygenResult', 'waterResult', 'pathLossResult', 'totalAttenResult', 'scintResult', 'fadeResult']);
   const canon = (v) => {
     if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
     if (v && typeof v === 'object') {
@@ -1162,23 +1162,25 @@ console.log('\n=== 12 方案二：级联精简（传播项折叠 / 手算链完�
   //   弯管 站→透明星→站 956b60cd1e7ac15b→5cb3b3064ff422ac、双透明星 ISL 链 f6412e6530823d41→22a0580b3768b41f；其余七条不变。
   // 2026-10-17 18 条修复轮重锁 8 条：P.676-13 逐线法 + P.836-6 统计、P.840-9 K_L、P.618 式(69)(70) 天空噪温、Art.21 表驱动、新增 uplinkAglResult / downlinkAglResult；端到端余量对拍容差 0.01 → 0.0101（两位小数双重取整恰差 0.01 时的浮点余量）。
   // 2026-11-14：星间跳可用度默认 100%，逐跳回显及纯星间系统可用度随新口径更新四条指纹。
+  // 2026-12-14：按下垫面、气体、总大气衰减和未舍入电平更新 8 条含星地段的回归快照。纯激光链不变。
+  // 这些哈希仅检测回归。SG3 参考值与独立功率链闭合断言见 ituPropagation.test.mjs。
   const BASELINE = {
-    '弯管 站→透明星→站': ['0e760ae949117524', { nodes: [TX_ES, TXP_SAT, RX_ES], hops: [UP_HOP, DN_HOP], carrier: CARRIER }],
-    '弯管·两端有雨·UPC': ['cc8a55dfdd45f0e3', {
+    '弯管 站→透明星→站': ['b15c8a358e439704', { nodes: [TX_ES, TXP_SAT, RX_ES], hops: [UP_HOP, DN_HOP], carrier: CARRIER }],
+    '弯管·两端有雨·UPC': ['32115085fcc84d87', {
       nodes: [Object.assign({}, TX_ES, { rainRate: '60', uplinkPowerControl: '是', upcValue: '4' }),
         TXP_SAT, Object.assign({}, RX_ES, { rainRate: '42' })],
       hops: [UP_HOP, DN_HOP], carrier: CARRIER
     }],
-    '再生 站→再生星→站': ['d3fdf38777d56fde', { nodes: [TX_ES, RGx('再生星'), RX_ES], hops: [UP_HOP, DN_HOP], carrier: CARRIER }],
-    '再生·带解调实现损失': ['7fef87874612fa02', {
+    '再生 站→再生星→站': ['29fe20b1c0270e43', { nodes: [TX_ES, RGx('再生星'), RX_ES], hops: [UP_HOP, DN_HOP], carrier: CARRIER }],
+    '再生·带解调实现损失': ['89eb5940b6c97f82', {
       nodes: [TX_ES, RGx('再生星', { demodLossDb: '0.8' }), Object.assign({}, RX_ES, { demodLossDb: '1.2' })],
       hops: [UP_HOP, DN_HOP], carrier: CARRIER
     }],
-    '双透明星 ISL 链': ['9de7107650d381f8', {
+    '双透明星 ISL 链': ['9f2df148568fb968', {
       nodes: [TX_ES, Object.assign({}, TXP_SAT, { name: 'A星' }), Object.assign({}, TXP_SAT, { name: 'B星' }), RX_ES],
       hops: [UP_HOP, ISLx, DN_HOP], carrier: CARRIER
     }],
-    '六节点混合链（4 段）': ['f1b924660e75ff95', {
+    '六节点混合链（4 段）': ['922fe04ec3e39aa9', {
       nodes: [TX_ES, RGx('再生星A', { procDelayMs: '1.5' }), Object.assign({}, TXP_SAT, { name: '透明星B' }),
         Object.assign({}, RX_ES, { name: '转接站C', powerW: '60' }), RGx('再生星D', { procDelayMs: '2.5' }),
         Object.assign({}, RX_ES, { name: '末端站E' })],
@@ -1188,10 +1190,10 @@ console.log('\n=== 12 方案二：级联精简（传播项折叠 / 手算链完�
       carrier: CARRIER
     }],
     '全激光链': ['021df6fce7dab09e', { nodes: [RGx('源星'), RGx('宿星')], hops: [LASERx], carrier: CARRIER }],
-    '激光混合链（3 段）': ['8071bdafa8b319db', {
+    '激光混合链（3 段）': ['5525263313c4aa2b', {
       nodes: [TX_ES, RGx('再生星A'), RGx('再生星B'), RX_ES], hops: [UP_HOP, LASERx, DN_HOP], carrier: CARRIER
     }],
-    '逐段体制（QPSK → 8PSK）': ['9a9ff98e01cd194e', {
+    '逐段体制（QPSK → 8PSK）': ['1be4962ce2956c2e', {
       nodes: [TX_ES, RGx('再生星'), RX_ES], hops: [UP_HOP, DN_HOP],
       carrier: CARRIER, carriers: [CARRIER, Object.assign({}, CARRIER, { modulation: '8PSK' })]
     }]
@@ -1202,7 +1204,7 @@ console.log('\n=== 12 方案二：级联精简（传播项折叠 / 手算链完�
     const got = rr.success ? digest(rr.data) : 'ERR';
     if (got === want) same++; else drift.push(`${name}: ${got} ≠ ${want}`);
   }
-  ok(`★ 全部数值出参与方案二动手前逐位一致（${same}/${Object.keys(BASELINE).length} 条链指纹不变）`,
+  ok(`★ 逐段数值与传播内核回归快照一致（${same}/${Object.keys(BASELINE).length} 条链指纹不变）`,
     drift.length === 0, drift.join('；'));
 }
 

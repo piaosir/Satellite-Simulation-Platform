@@ -1,6 +1,6 @@
 {
   "about": "标准台账（2026-10-17 起）：链路预算引擎实际依据的标准、版本、实现到哪几条（clauses）、用的哪版数据（dataVersion）、对 ITU-R ValEx 验证工作簿的状态（valex：达标 / 已知偏差 / 未实现；null = ValEx 无此表，另有对拍写在 valexNote）。交付报告的「引用建议书与标准」（shared/lbReport.js）与 SLA 报告的「引用标准」（shared/lbSlaReport.js）都经 shared/stdLedger.js 从这里读，不在别处硬编码。report = 进哪份报告及条件：lb（链路预算报告）取 ground / pfd / airborne / orbit / dvbS2 / dvbS2x / rcs2 / nr / nbiot，sla（服务等级指标报告）取 always / monthly / dvb / ntn；缺键 = 不进该报告。条款上的 only 限定体制（GEO / NGSO / REGEN / E2E）。label 是印在报告里的编号（字符串，或按语言分的 {zh, en}；缺省即 id；id 须唯一）。",
-  "updated": "2026-10-17",
+  "updated": "2026-12-14",
   "valexRev": "ITU-R ValEx Rev 8.3.0",
   "groups": {
     "prop": {
@@ -38,25 +38,25 @@
       },
       "clauses": [
         {
-          "ref": "§2.2",
-          "zh": "雨衰",
-          "en": "rain attenuation",
-          "valex": "达标",
-          "valexNote": "A_Rain 64 例 ≤ 0.01 dB"
+          "ref": "§2.2.1.1",
+          "zh": "斜路径降雨衰减",
+          "en": "slant-path rain attenuation",
+          "valex": "已知偏差",
+          "valexNote": "A_Rain 同输入最大绝对误差 1.21×10⁻¹³ dB。采用 P.837-8 预计算图时，降雨率与工作簿完整方法不同，最大差 0.015106 dB。"
         },
         {
-          "ref": "§2.4.1",
-          "zh": "对流层闪烁（N_wet 取常数，不用 P.453 地图）",
-          "en": "tropospheric scintillation (constant N_wet; P.453 maps not used)",
-          "valex": "已知偏差",
-          "valexNote": "公式在给定 N_wet 时 A_Scint 48 例达标；N_wet 取常数致最大偏差 0.80 dB"
+          "ref": "§2.4.1–2.4.3",
+          "zh": "对流层闪烁衰落及低仰角多径衰落",
+          "en": "tropospheric scintillation and low-elevation multipath fading",
+          "valex": "达标",
+          "valexNote": "A_Scint 与深、浅衰落公式同输入验证。低仰角验证采用工作簿给定的折射率梯度统计量。"
         },
         {
           "ref": "§2.5",
-          "zh": "多种传播损伤的合成",
-          "en": "combination of propagation impairments",
+          "zh": "总大气衰减",
+          "en": "total atmospheric attenuation",
           "valex": "已知偏差",
-          "valexNote": "Att_Tot 48 例最大偏高 0.33 dB（2026-10-17 改前：气体 +0.30、云 +0.14、闪烁 −0.80 三项传导；C-01 / C-04 落地后重跑）"
+          "valexNote": "Att_Tot 48 例同输入公式验证。自动查询 R₀.₀₁ 预计算图与工作簿降雨率不同，最大差 0.005610 dB。"
         },
         {
           "ref": "§3 式(69)(70)",
@@ -68,21 +68,21 @@
         },
         {
           "ref": "§4.1",
-          "zh": "雨致去极化 XPD",
+          "zh": "雨致交叉极化鉴别度 XPD",
           "en": "rain-induced cross-polarization discrimination (XPD)",
-          "valex": "已知偏差",
-          "valexNote": "θ ≤ 60° 56 例达标；θ > 60° 8 例最大差 33.4 dB（钳位口径待用户裁决）"
+          "valex": "达标",
+          "valexNote": "XPD 按相同输入验证。超过 60° 的算例仅验证公式，业务接口报告超出范围。"
         },
         {
           "ref": "§8",
-          "zh": "非静止轨道链路的时间百分比统计",
-          "en": "time-percentage statistics for non-GSO links",
+          "zh": "非地球静止卫星轨道链路的超越概率加权统计",
+          "en": "time-weighted exceedance probability for non-GSO links",
+          "valex": "达标",
+          "valexNote": "A_Rain (non-GSO) 按工作簿逐仰角验证降雨衰减及超越概率。",
           "only": [
             "NGSO",
             "REGEN"
-          ],
-          "valex": "达标",
-          "valexNote": "逐箱对拍"
+          ]
         }
       ],
       "dataVersion": null,
@@ -92,8 +92,8 @@
         "sla": "always"
       },
       "sla": {
-        "zh": "雨衰预测与可用度统计",
-        "en": "Rain attenuation prediction and availability statistics"
+        "zh": "总大气衰减与传播可用度",
+        "en": "Total atmospheric attenuation and propagation availability"
       }
     },
     {
@@ -110,23 +110,23 @@
       "clauses": [
         {
           "ref": "附件 1",
-          "refEn": "Annex 1",
-          "zh": "逐线法比衰减（氧气与水汽）",
-          "en": "line-by-line specific attenuation (oxygen and water vapour)",
-          "valex": "已知偏差",
-          "valexNote": "改前用 P.676-9/10 已删除的旧闭式 γ，A_Gas_A2_INST 偏高 11.7–13.7%；C-01 改逐线法后以 ValEx 六张 P.676-13 表重跑定状态"
+          "zh": "氧气与水汽吸收的逐线计算及分层射线积分",
+          "en": "line-by-line oxygen and water vapour absorption and layered ray integration",
+          "valex": "达标",
+          "valexNote": "SpAtt 350 个频点以及 A_Gas_A1_2.2.1a/b 三个斜路径算例。",
+          "refEn": "Annex 1"
         },
         {
           "ref": "附件 2",
-          "refEn": "Annex 2",
-          "zh": "斜路径气体衰减与柱水汽法",
-          "en": "slant-path gaseous attenuation and the integrated water-vapour content method",
-          "valex": "已知偏差",
-          "valexNote": "同上"
+          "zh": "斜路径大气气体吸收衰减的统计预测",
+          "en": "statistical prediction of slant-path gaseous attenuation",
+          "valex": "达标",
+          "valexNote": "A_Gas_A2_INST、A_Gas_A2_STAT、A_Gas_A2_Weib 公式验证。年度自动查询 77 例，最大绝对误差 7.39×10⁻¹³ dB。",
+          "refEn": "Annex 2"
         }
       ],
       "dataVersion": "packages/core/utils/itu/p676Lines.js：附件 1 表 1 / 表 2 谱线（氧气 44 条、水汽 35 条）；Part 1 / Part 2 系数 p676Data.js",
-      "valex": "已知偏差",
+      "valex": "达标",
       "report": {
         "lb": "ground",
         "sla": "always"
@@ -137,35 +137,35 @@
       }
     },
     {
-      "id": "ITU-R P.837-7",
+      "id": "ITU-R P.837-8",
       "doc": "ITU-R P.837",
-      "version": "7",
-      "date": "06/2017",
-      "current": false,
-      "latest": "ITU-R P.837-8 (09/2025)",
+      "version": "8",
+      "date": "09/2025",
+      "current": true,
       "group": "prop",
       "title": {
-        "zh": "降雨特性建模",
+        "zh": "传播建模用降水特性",
         "en": "Characteristics of precipitation for propagation modelling"
       },
       "clauses": [
         {
-          "ref": "",
-          "zh": "站址 0.01% 超越降雨率 R0.01 数字图",
-          "en": "digital map of the rain rate exceeded for 0.01 % of an average year, R0.01",
+          "ref": "附件 1 注 1",
+          "zh": "平均年内超越 0.01% 时间的 1 分钟点降雨率 R₀.₀₁",
+          "en": "one-minute point rain rate R₀.₀₁ exceeded for 0.01% of an average year",
           "valex": "达标",
-          "valexNote": "R0.01 达标；其余概率的 Rp 未实现（ValEx Rp 40 例只能算 8 例）"
+          "valexNote": "P.837-7 Rp 中预计算图 8 例。P.837-8 与 P.837-7 的 R001.TXT 逐字节相同。",
+          "refEn": "Annex 1 Note 1"
         }
       ],
-      "dataVersion": "R001 数字图（p837_r001_v2.bin）",
+      "dataVersion": "P.837-8 R001.TXT (0.125°, p837_r001_v2.bin)",
       "valex": "达标",
       "report": {
         "lb": "ground",
         "sla": "always"
       },
       "sla": {
-        "zh": "站址 0.01% 超越降雨率 R0.01",
-        "en": "Site 0.01 % exceedance rain rate R0.01"
+        "zh": "年超越概率 0.01% 的降雨率 R₀.₀₁",
+        "en": "Rain rate R₀.₀₁ exceeded for 0.01% of an average year"
       }
     },
     {
@@ -176,16 +176,17 @@
       "current": true,
       "group": "prop",
       "title": {
-        "zh": "雨衰比衰减系数模型",
+        "zh": "降雨比衰减模型",
         "en": "Specific attenuation model for rain for use in prediction methods"
       },
       "clauses": [
         {
-          "ref": "",
-          "zh": "由降雨率与频率、极化求比衰减 γ_R",
-          "en": "specific attenuation γ_R from rain rate, frequency and polarization",
+          "ref": "式(1)–(5)",
+          "zh": "降雨比衰减 γR 及系数 k、α",
+          "en": "specific rain attenuation γR and coefficients k and α",
           "valex": "达标",
-          "valexNote": "Sp.Att 64 例"
+          "valexNote": "Sp.Att 同输入验证。",
+          "refEn": "Eq. (1)–(5)"
         }
       ],
       "dataVersion": null,
@@ -212,22 +213,23 @@
       },
       "clauses": [
         {
-          "ref": "",
-          "zh": "零度等温线高度 h0 数字图，降雨高度 h_R = h0 + 0.36 km",
-          "en": "0 °C isotherm height h0 digital map; rain height h_R = h0 + 0.36 km",
+          "ref": "式(1)",
+          "zh": "零度等温线高度与年平均雨高",
+          "en": "0 °C isotherm height and mean annual rain height",
           "valex": "达标",
-          "valexNote": "Rain_Height 逐例"
+          "valexNote": "Rain_Height 8 例。",
+          "refEn": "Eq. (1)"
         }
       ],
-      "dataVersion": "h0 数字图（1.5°，isothermHeightGrid.js）",
+      "dataVersion": "P.839-4 h0 (1.5°, p839_h0.bin)",
       "valex": "达标",
       "report": {
         "lb": "ground",
         "sla": "always"
       },
       "sla": {
-        "zh": "等效降雨高度与倾斜路径长度",
-        "en": "Effective rain height and slant path length"
+        "zh": "年平均雨高",
+        "en": "Mean annual rain height"
       }
     },
     {
@@ -244,29 +246,29 @@
       "clauses": [
         {
           "ref": "式(14)",
-          "refEn": "eq. (14)",
-          "zh": "质量吸收系数 K_L（含第 9 版修正因子）",
-          "en": "mass absorption coefficient K_L (with the revision-9 correction factor)",
+          "zh": "云液态水质量吸收系数 K_L",
+          "en": "cloud liquid water mass absorption coefficient K_L",
           "valex": "达标",
-          "valexNote": "ValEx A_Clouds 的 4 个 K_L 与修正式逐位一致（ituP840.test.mjs；改前 K_l(f, 273.15 K) 偏高 7.7–9.1%）"
+          "valexNote": "A_Clouds 32 例。",
+          "refEn": "Eq. (14)"
         },
         {
-          "ref": "§3.3",
-          "zh": "云中液态水对数正态统计（p < 1% 按 1% 取值）",
-          "en": "log-normal statistics of cloud liquid water (values below 1 % held at 1 %)",
-          "valex": "已知偏差",
-          "valexNote": "对数正态公式（给定 m / s / P_L）32 例差 < 10⁻⁶ dB；链路预算 p < 1% 按 1% 取值（用户 07-23 裁定保留），该段 ValEx 最大偏低 0.148 dB（74%）"
+          "ref": "§3.2",
+          "zh": "柱云液态水含量与云雾衰减",
+          "en": "integrated cloud liquid water content and attenuation due to clouds and fog",
+          "valex": "达标",
+          "valexNote": "P840_9_L 36 例，A_Clouds 32 例。"
         }
       ],
-      "dataVersion": "P.840-9 L_red 对数正态参数图（0.25°，p840_logn_v1.bin）",
-      "valex": "已知偏差",
+      "dataVersion": "P.840-9 Part 01 L_Annual (0.25°, p840_annual.bin)",
+      "valex": "达标",
       "report": {
         "lb": "ground",
         "sla": "always"
       },
       "sla": {
-        "zh": "云衰减",
-        "en": "Cloud attenuation"
+        "zh": "云雾衰减",
+        "en": "Attenuation due to clouds and fog"
       }
     },
     {
@@ -282,19 +284,17 @@
       },
       "clauses": [
         {
-          "ref": "附件",
-          "refEn": "Annex",
-          "zh": "地面水汽密度 ρ、柱水汽含量 V_t 与水汽标高的多概率数字图",
-          "en": "multi-probability digital maps of surface water-vapour density ρ, total columnar content V_t and water-vapour scale height",
-          "valex": "已知偏差",
-          "valexNote": "改前只有两张概率图（RHO_90 / RHO_10），ρ(p) 最大偏差 4.9 g/m³；多概率图落地后重跑"
+          "ref": "附件 1、2",
+          "zh": "地表水汽密度与柱水汽总量",
+          "en": "surface water vapour density and integrated water vapour content",
+          "valex": "达标",
+          "valexNote": "WV 年统计 ρ 和 V 各 32 例。",
+          "refEn": "Annex 1、2"
         }
       ],
-      "dataVersion": "p836_v2.bin：年统计 18 个概率档 × (ρ, V, VSCH) + 格点海拔（scripts/build-itu-p836.mjs 打包；未注入时退回 p836_rho_v1.bin 两张图）",
-      "valex": "已知偏差",
-      "report": {
-        "lb": "ground"
-      }
+      "dataVersion": "P.836-6 年度 18 个概率档 (1.125°, p836_v2.bin, Float64)",
+      "valex": "达标",
+      "report": {}
     },
     {
       "id": "ITU-R P.835-7",
@@ -314,20 +314,119 @@
           "zh": "年均全球参考大气（仰角低于 5° 时 P.676 分层射线的大气廓线）",
           "en": "mean annual global reference atmosphere (profiles for the P.676 layered-ray path below 5° elevation)",
           "valex": null,
-          "valexNote": "ValEx 无独立表；经 P.676-13 A_Gas_A1 间接对拍（C-01）"
-        },
-        {
-          "ref": "",
-          "zh": "站址海拔处的地面气压与温度（对流层式、纬度分区参考值）",
-          "en": "surface pressure and temperature at the site altitude (tropospheric formula with latitude-zone reference values)",
-          "valex": null,
-          "valexNote": "平台粗估：伦敦 272.2 K，P.2145 年均 284.1 K（P.1510 / P.2145 图未打包）"
+          "valexNote": "通过 P.676-13 A_Gas_A1 验证参考大气廓线。"
         }
       ],
       "dataVersion": null,
       "valex": null,
       "report": {
         "lb": "ground"
+      }
+    },
+    {
+      "id": "ITU-R P.525-5",
+      "doc": "ITU-R P.525",
+      "version": "5",
+      "date": "11/2024",
+      "current": true,
+      "group": "prop",
+      "title": {
+        "zh": "自由空间衰减的计算",
+        "en": "Calculation of free-space attenuation"
+      },
+      "clauses": [
+        {
+          "ref": "§2.2",
+          "zh": "自由空间损耗",
+          "en": "free-space path loss",
+          "valex": null
+        }
+      ],
+      "dataVersion": null,
+      "valex": null,
+      "report": {
+        "lb": "ground",
+        "sla": "always"
+      }
+    },
+    {
+      "id": "ITU-R P.2145-0",
+      "doc": "ITU-R P.2145",
+      "version": "0",
+      "date": "08/2022",
+      "current": true,
+      "group": "prop",
+      "title": {
+        "zh": "大气气体吸收衰减及相关效应计算用数字地图",
+        "en": "Digital maps related to the calculation of gaseous attenuation and related effects"
+      },
+      "clauses": [
+        {
+          "ref": "§2.1–2.2",
+          "zh": "地表气压、温度、水汽密度与柱水汽总量的年均值和分位值",
+          "en": "annual means and quantiles of surface pressure, temperature, water vapour density and integrated water vapour content",
+          "valex": "达标",
+          "valexNote": "CLIMATIC_MAPS_GAS_ATT 年统计与 Weibull 参数 79 组。未使用月统计图。"
+        }
+      ],
+      "dataVersion": "P.2145-0 Parts 01, 14 (0.25°, p2145/manifest.json)",
+      "valex": "达标",
+      "report": {
+        "lb": "ground",
+        "sla": "always"
+      }
+    },
+    {
+      "id": "ITU-R P.834-9",
+      "doc": "ITU-R P.834",
+      "version": "9",
+      "date": "12/2017",
+      "current": true,
+      "group": "prop",
+      "title": {
+        "zh": "对流层折射对无线电波传播的影响",
+        "en": "Effects of tropospheric refraction on radiowave propagation"
+      },
+      "clauses": [
+        {
+          "ref": "§4.3",
+          "zh": "低仰角多径衰落计算用视仰角",
+          "en": "apparent elevation angle for low-elevation multipath fading",
+          "valex": null
+        }
+      ],
+      "dataVersion": null,
+      "valex": null,
+      "report": {
+        "lb": "ground",
+        "sla": "always"
+      }
+    },
+    {
+      "id": "ITU-R P.1144-13",
+      "doc": "ITU-R P.1144",
+      "version": "13",
+      "date": "11/2025",
+      "current": true,
+      "group": "prop",
+      "title": {
+        "zh": "传播预测数值方法应用指南",
+        "en": "Guidelines for the application of numerical methods used in propagation methods of Radiocommunication Study Group 3"
+      },
+      "clauses": [
+        {
+          "ref": "附件 1",
+          "zh": "数字地图的双线性与双三次插值",
+          "en": "bilinear and bicubic interpolation of digital maps",
+          "valex": null,
+          "refEn": "Annex 1"
+        }
+      ],
+      "dataVersion": null,
+      "valex": null,
+      "report": {
+        "lb": "ground",
+        "sla": "always"
       }
     },
     {
@@ -894,12 +993,11 @@
       }
     },
     {
-      "id": "ITU-R P.841-6",
+      "id": "ITU-R P.841-7",
       "doc": "ITU-R P.841",
-      "version": "6",
-      "date": "",
-      "current": false,
-      "latest": "ITU-R P.841-7 (08/2022，差异未核实)",
+      "version": "7",
+      "date": "08/2022",
+      "current": true,
       "group": "sla",
       "title": {
         "zh": "年统计量与最坏月统计量的换算",
@@ -907,10 +1005,11 @@
       },
       "clauses": [
         {
-          "ref": "",
-          "zh": "可用度由年平均折算到最坏月（全球式 p_w = (p / 0.30)^(1/1.15)）",
-          "en": "conversion of availability from the annual mean to the worst month (global formula p_w = (p / 0.30)^(1/1.15))",
-          "valex": null
+          "ref": "附件 1",
+          "zh": "平均年与平均最坏月超越概率的分段换算",
+          "en": "piecewise conversion of average annual and average worst-month exceedance probabilities",
+          "valex": null,
+          "refEn": "Annex 1"
         }
       ],
       "dataVersion": null,
@@ -919,8 +1018,8 @@
         "sla": "monthly"
       },
       "sla": {
-        "zh": "可用度由年平均折算到最坏月",
-        "en": "Conversion of availability from the annual mean to the worst month"
+        "zh": "平均年与平均最坏月超越概率换算",
+        "en": "Conversion between average annual and average worst-month exceedance probabilities"
       }
     },
     {
@@ -989,21 +1088,30 @@
       "current": true,
       "group": "prop",
       "title": {
-        "zh": "无线电折射率及其对传播的影响",
+        "zh": "无线电折射指数公式及折射率数据",
         "en": "The radio refractive index: its formula and refractivity data"
       },
       "clauses": [
         {
-          "ref": "",
-          "zh": "链路预算未用：闪烁的 N_wet 取常数，未接 P.453 数字图（实时气象图层另用 P.453 公式由实测温湿度导出 N_wet）",
-          "en": "not used by the link budget: N_wet for scintillation is a constant; the P.453 maps are not wired in",
-          "valex": "未实现",
-          "valexNote": "ValEx Nwet 表无从对拍"
+          "ref": "§2.2",
+          "zh": "地表折射率湿项年中值 Nwet",
+          "en": "annual median wet term of surface refractivity Nwet",
+          "valex": "达标",
+          "valexNote": "Nwet 8 例。"
+        },
+        {
+          "ref": "§3",
+          "zh": "近地面折射率梯度统计",
+          "en": "near-surface refractivity gradient statistics",
+          "valex": null
         }
       ],
-      "dataVersion": null,
-      "valex": "未实现",
-      "report": {}
+      "dataVersion": "P.453-14 (0.75°, p453_nwet.bin, p453_pl.bin)",
+      "valex": "达标",
+      "report": {
+        "lb": "ground",
+        "sla": "always"
+      }
     },
     {
       "id": "ITU-R P.372-16",
@@ -1030,12 +1138,11 @@
       "report": {}
     },
     {
-      "id": "ITU-R P.1511-2",
+      "id": "ITU-R P.1511-3",
       "doc": "ITU-R P.1511",
-      "version": "2",
-      "date": "",
-      "current": false,
-      "latest": "ITU-R P.1511-3 (08/2024)",
+      "version": "3",
+      "date": "08/2024",
+      "current": true,
       "group": "prop",
       "title": {
         "zh": "用于传播预测的地形高度",
@@ -1043,16 +1150,20 @@
       },
       "clauses": [
         {
-          "ref": "",
-          "zh": "站址海拔的自动取值（界面输入辅助，不进引擎）",
-          "en": "automatic site altitude (input aid only, not used inside the engine)",
+          "ref": "附件 1",
+          "zh": "地球站海拔高度与大地水准面起伏",
+          "en": "Earth station height above mean sea level and geoid undulation",
           "valex": "达标",
-          "valexNote": "TOPO 与 -3 版差 ≤ 6.4 m"
+          "valexNote": "TOPO 15 例。",
+          "refEn": "Annex 1"
         }
       ],
-      "dataVersion": "topo_v1.bin",
+      "dataVersion": "P.1511-3 (5′, topo_v1.bin, egm2008.bin)",
       "valex": "达标",
-      "report": {}
+      "report": {
+        "lb": "ground",
+        "sla": "always"
+      }
     },
     {
       "id": "ITU-R P.531-16",

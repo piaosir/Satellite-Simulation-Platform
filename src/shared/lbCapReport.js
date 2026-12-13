@@ -43,7 +43,7 @@ function capLabels(pbw, lang) {
 
 // ============ 逐转发器明细 ============
 /**
- * 一组一张表：# · 链路 · 载波 · 载波数 · 容量 · 载波带宽 · [功率带宽] · 带宽占用 · [功率占用]，
+ * 一组一张表：# · 链路 · 载波 · 载波数 · 容量 · 分配带宽 · [功率等效带宽] · 带宽占用率 · [功率占用率]，
  * 组内逐链路一行，组末小计（同弹窗）。功率两列按体制：'sum' 组内求和、'list' 只逐行、'none' 不出。
  * 数按单位档格式化好（整张账共一档，同 capReportBlock），组内没有列入链路的组不出。
  * @returns [{ key, name, tpBwMHz, head, align, rows, keyRows }]
@@ -62,9 +62,9 @@ export function capDetailBlock(model, { lang = 'zh', adaptive = false, noOf = nu
   const pw = (v) => (hasPw ? [v] : [])
   const head = [
     '#', L('链路', 'Link'), L('载波', 'Carrier'), L('载波数', 'Carriers'),
-    L('容量', 'Capacity') + wrap(u.cap.unit), L('载波带宽', 'Allocated BW') + wrap(u.bw.unit),
-    ...pw(L('功率带宽', 'Power BW') + wrap(u.bw.unit)),
-    L('带宽占用', 'Bandwidth Usage') + wrap('%'), ...pw(L('功率占用', 'Power Usage') + wrap('%'))
+    L('容量', 'Capacity') + wrap(u.cap.unit), L('分配带宽', 'Allocated BW') + wrap(u.bw.unit),
+    ...pw(L('功率等效带宽', 'Power BW') + wrap(u.bw.unit)),
+    L('带宽占用率', 'Bandwidth Usage') + wrap('%'), ...pw(L('功率占用率', 'Power Usage') + wrap('%'))
   ]
   const align = ['left', 'left', 'left', ...head.slice(3).map(() => 'right')]
   const out = []
@@ -99,37 +99,37 @@ export function capDefinitions(pbw, o, lang) {
   const out = [
     D(L('容量', 'Capacity'), L('一行链路所代表的各路同型载波的信息容量之和。', 'Information capacity of all identical carriers the link row stands for.'),
       L('C = η × B_载波 × N', 'C = η × B_carrier × N')),
-    D(L('载波带宽', 'Allocated BW'), L('载波的分配带宽，按载波数计。', 'Allocated bandwidth of the carrier, multiplied by the carrier count.'),
-      L('B = 符号率 × 带宽系数 × N', 'B = symbol rate × bandwidth factor × N'))
+    D(L('分配带宽', 'Allocated BW'), L('载波的分配带宽，按载波数计。', 'Allocated bandwidth of the carrier, multiplied by the carrier count.'),
+      L('B = 符号速率 × 带宽系数 × N', 'B = symbol rate × bandwidth factor × N'))
   ]
   if (hasPw) {
-    out.push(D(L('功率带宽', 'Power BW'), sum
+    out.push(D(L('功率等效带宽', 'Power BW'), sum
       ? L('载波在转发器上占用的功率份额折算的等效带宽，按载波数计，组内求和。', 'Equivalent bandwidth of the carrier’s share of transponder power, multiplied by the carrier count and summed within the group.')
       : L('各链路在各自最差时刻的功率份额折算的等效带宽，逐行列出，组内不求和。', 'Equivalent bandwidth of each link’s power share at its own worst-case epoch; listed per link, not summed within the group.'),
-    L('PEB = 功率占用 × B_转发器 × N', 'PEB = power usage × B_transponder × N')))
+    L('PEB = 功率占用率 × B_转发器 × N', 'PEB = power usage × B_transponder × N')))
   }
-  out.push(D(L('带宽占用', 'Bandwidth Usage'), o.availDefault === false
-    ? L('载波带宽占本组可用带宽的比例；无可用带宽时不出占用。', 'Allocated bandwidth as a share of the group’s available bandwidth; omitted when no bandwidth reference is set.')
-    : L('载波带宽占本组可用带宽的比例；默认以转发器带宽为基准。', 'Allocated bandwidth as a share of the group’s available bandwidth; defaults to the transponder bandwidth.'),
+  out.push(D(L('带宽占用率', 'Bandwidth Usage'), o.availDefault === false
+    ? L('分配带宽占本组可用带宽的比例；无可用带宽时不出占用。', 'Allocated bandwidth as a share of the group’s available bandwidth; omitted when no bandwidth reference is set.')
+    : L('分配带宽占本组可用带宽的比例；默认以转发器带宽为基准。', 'Allocated bandwidth as a share of the group’s available bandwidth; defaults to the transponder bandwidth.'),
     L('ΣB / B_可用 × 100 %', 'ΣB / B_avail × 100 %')))
   if (hasPw) {
     out.push(sum
-      ? D(L('功率占用', 'Power Usage'), L('功率带宽占本组可用功率的比例；可用功率以等效带宽计，默认等于可用带宽。', 'Power bandwidth as a share of the group’s available power, expressed as equivalent bandwidth and defaulting to the available bandwidth.'), L('ΣPEB / P_可用 × 100 %', 'ΣPEB / P_avail × 100 %'))
-      : D(L('功率占用', 'Power Usage'), L('单条链路的功率带宽占转发器带宽的比例。', 'Power bandwidth of one link as a share of the transponder bandwidth.'), L('PEB / B_转发器 × 100 %', 'PEB / B_transponder × 100 %')))
+      ? D(L('功率占用率', 'Power Usage'), L('功率等效带宽占本组可用功率的比例；可用功率以等效带宽计，默认等于可用带宽。', 'Power bandwidth as a share of the group’s available power, expressed as equivalent bandwidth and defaulting to the available bandwidth.'), L('ΣPEB / P_可用 × 100 %', 'ΣPEB / P_avail × 100 %'))
+      : D(L('功率占用率', 'Power Usage'), L('单条链路的功率等效带宽占转发器带宽的比例。', 'Power bandwidth of one link as a share of the transponder bandwidth.'), L('PEB / B_转发器 × 100 %', 'PEB / B_transponder × 100 %')))
   }
-  out.push(D(L('频谱效率', 'Spectral Efficiency'), L('本组容量与载波带宽之比（带宽加权）。', 'Group capacity over allocated bandwidth (bandwidth-weighted).'),
+  out.push(D(L('频谱效率', 'Spectral Efficiency'), L('本组容量与分配带宽之比（带宽加权）。', 'Group capacity over allocated bandwidth (bandwidth-weighted).'),
     'η = ΣC / ΣB'))
   out.push(sum
     ? D(L('结算带宽', 'Settled bandwidth'), L('带宽与功率两本账取大者。', 'The larger of the bandwidth-limited and power-limited demands.'), L('B_结算 = max(ΣB, ΣPEB)', 'B_settled = max(ΣB, ΣPEB)'))
-    : D(L('结算带宽', 'Settled bandwidth'), L('按载波带宽结算。', 'Billed on allocated bandwidth.'), L('B_结算 = ΣB', 'B_settled = ΣB')))
+    : D(L('结算带宽', 'Settled bandwidth'), L('按分配带宽结算。', 'Billed on allocated bandwidth.'), L('B_结算 = ΣB', 'B_settled = ΣB')))
   if (o.anyPrice) {
     out.push(D(L('年费', 'Annual fee'), L('单价以万元/MHz/年计。', 'Unit price in 10k CNY/MHz/yr.'), L('F = 单价 × B_结算', 'F = unit price × B_settled')))
-    out.push(D(L('单位容量成本', 'Cost per capacity'), L('每 Mbps 容量的年费。', 'Annual fee per Mbps of capacity.'), 'F / ΣC'))
+    out.push(D(L('单位容量成本', 'Cost per capacity'), L('每 Mbit/s 容量的年费。', 'Annual fee per Mbit/s of capacity.'), 'F / ΣC'))
   }
   if (o.multi) {
     out.push(D(L('合计', 'Total'), hasPw
-      ? L('只加可跨组相加的量：容量、载波带宽、结算带宽、年费；功率带宽不跨组相加。年费在各组均给单价时才合计。', 'Only quantities that add across groups are totalled: capacity, allocated bandwidth, settled bandwidth and annual fee; power bandwidth is not added across groups. The annual fee is totalled only when every group has a unit price.')
-      : L('只加可跨组相加的量：容量、载波带宽、结算带宽、年费。年费在各组均给单价时才合计。', 'Only quantities that add across groups are totalled: capacity, allocated bandwidth, settled bandwidth and annual fee. The annual fee is totalled only when every group has a unit price.'),
+      ? L('只加可跨组相加的量：容量、分配带宽、结算带宽、年费；功率等效带宽不跨组相加。年费在各组均给单价时才合计。', 'Only quantities that add across groups are totalled: capacity, allocated bandwidth, settled bandwidth and annual fee; power bandwidth is not added across groups. The annual fee is totalled only when every group has a unit price.')
+      : L('只加可跨组相加的量：容量、分配带宽、结算带宽、年费。年费在各组均给单价时才合计。', 'Only quantities that add across groups are totalled: capacity, allocated bandwidth, settled bandwidth and annual fee. The annual fee is totalled only when every group has a unit price.'),
     'Σ'))
   }
   return out

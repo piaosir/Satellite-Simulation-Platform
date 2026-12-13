@@ -52,22 +52,23 @@ console.log('=== ITU-R P.618-14 §3 天空噪温 ===\n')
 }
 
 // ③ 引擎一致性（未注入全精度 bin 也照样成立——验证的是构造关系，不是绝对值）
-function checkEngine(tag, d, Ts) {
+function checkEngine(tag, d) {
+  const Ts = d.exact.downlinkMeanTemperatureResult
   const Ag = +d.downlinkAtmosphericAttenuationResult, Ac = +d.downlinkCloudAttenuation, Ar = +d.downlinkRainAttenuationResult
   const s = sky.skyNoise({ A_G: Ag, A_C: Ac, A_R: Ar, Ts })
   const L = 10 ** (+d.rxFeederLossResult / 10)
   // 出参保留 10 位小数后再代回，容差按出参位数取
-  ok(`${tag}：自动天线噪温 = T_sky(A_G)+25`, near(+d.antennaNoiseTempResult, s.clear + 25, 1e-6), `${d.antennaNoiseTempResult} vs ${(s.clear + 25).toFixed(6)}`)
+  ok(`${tag}：自动天线噪温 = T_sky(A_G)+25`, near(+d.antennaNoiseTempResult, d.downlinkClearSkyTemperatureResult + 25, 1e-6), `${d.antennaNoiseTempResult} vs ${(d.downlinkClearSkyTemperatureResult + 25).toFixed(6)}`)
   ok(`${tag}：云噪 = T_sky(A_G+A_C) − T_sky(A_G)`, near(+d.cloudNoiseTempResult, s.cloud, 1e-6))
   ok(`${tag}：雨噪 = T_sky(全) − T_sky(A_G+A_C)`, near(+d.rainNoiseTempResult, s.rain, 1e-6))
   const Tsys = +d.systemNoiseTempKResult
-  ok(`${tag}：雨致 G/T 劣化 = 10lg(T_sys(雨)/T_sys(晴))`, near(+d.gOverTdegradationResult, 10 * Math.log10((Tsys + s.rain / L) / Tsys), 1e-6))
+  ok(`${tag}：雨致 G/T 劣化 = 10lg(T_sys(雨)/T_sys(晴))`, near(+d.gOverTdegradationResult, 10 * Math.log10((Tsys + (s.total - d.downlinkClearSkyTemperatureResult) / L) / Tsys), 1e-6))
   ok(`${tag}：雨天天线口亮温不超过 T_mr`, s.total <= s.Tmr + 1e-9, `${s.total.toFixed(1)} ≤ ${s.Tmr.toFixed(1)} K`)
 }
 {
   geo.setOutputPrecisionBoost(8); ngso.setOutputPrecisionBoost(8)
   try {
-    // 广州（|lat|<45 → Ts = 283.1 − 6.5h）Ka 20 GHz 下行 99.9%
+    // 广州Ka 20 GHz 下行 99.9%
     const gIn = {
       centerFrequency: 30, rxCenterFrequency: 20, latitude: 39.9, longitude: 116.4, uplinkAvailability: 100,
       rxLatitude: 23.13, rxLongitude: 113.26, rxAltitude: 0, rxRainRate: 83, rxDownlinkAvailability: 99.9,
@@ -75,7 +76,7 @@ function checkEngine(tag, d, Ts) {
       rxAntennaNoiseTempMode: '自动', downlinkPolarization: 'L', uplinkPolarization: 'R'
     }
     const g = geo.calculateLinkBudget({ frequencyBand: 'Ka', orbitPosition: 110.5 }, gIn).data
-    checkEngine('GSO 广州 Ka 99.9%', g, 283.1)
+    checkEngine('GSO 广州 Ka 99.9%', g)
     // 手填 = 晴空值：手填 35 K 原样进系统噪温，云/雨增量照样按式(69) 算
     const gm = geo.calculateLinkBudget({ frequencyBand: 'Ka', orbitPosition: 110.5 }, Object.assign({}, gIn, { rxAntennaNoiseTempMode: '自定义', rxAntennaNoiseTemp: 35 })).data
     ok('GSO 手填 35 K 原样生效', gm.antennaNoiseTempResult === 35)
@@ -84,23 +85,23 @@ function checkEngine(tag, d, Ts) {
     const g100 = geo.calculateLinkBudget({ frequencyBand: 'Ka', orbitPosition: 110.5 }, Object.assign({}, gIn, { rxDownlinkAvailability: 100 })).data
     ok('GSO 可用度 100%：云噪/雨噪/G/T 劣化 = 0', +g100.cloudNoiseTempResult === 0 && +g100.rainNoiseTempResult === 0 && +g100.gOverTdegradationResult === 0)
 
-    // NGSO：高纬（|lat|≥45 → Ts = 272.4）
+    // NGSO：高纬
     const n = ngso.calculateLinkBudget({ frequencyBand: 'Ka' }, {
       centerFrequency: 30, rxCenterFrequency: 20, latitude: 50, longitude: 10, rxLatitude: 50, rxLongitude: 10,
       distanceMode: 'altitude', orbitAltitude: 1200, rxOrbitAltitude: 1200, minElevation: 25, rxMinElevation: 25,
       uplinkAvailability: 100, rxDownlinkAvailability: 99.5, rxRainRate: 30, rainRate: 30,
       rxAntennaNoiseTempMode: '自动', rxFeederLoss: 0.5
     }).data
-    checkEngine('NGSO 50°N Ka 99.5%', n, 272.4)
+    checkEngine('NGSO 50°N Ka 99.5%', n)
   } finally { geo.setOutputPrecisionBoost(0); ngso.setOutputPrecisionBoost(0) }
 }
 
 // ④ 雨衰页：增量 = T_sky(A_G+A_C+A_R) − T_sky(A_G)，G/T 劣化按输入晴空 T_sys
 {
   const r = rain.calculateRainAttenuation({ lat: 23.13, lon: 113.26, satLon: 110.5, freq: 20, pol: 'C', diameter: 1.2, efficiency: 65, availability: 99.9, rainRate: 83, systemNoiseTemp: 200, feederLoss: 0.3, direction: 'down' })
-  const s = sky.skyNoise({ A_G: r.gasAtten, A_C: r.cloudAtten, A_R: r.rainAtten, Ts: 283.1 })
+  const s = sky.skyNoise({ A_G: r.gasAtten, A_C: r.cloudAtten, A_R: r.rainAtten, Ts: r.propagation.gas.T })
   ok('雨衰页：降雨噪温 = 合成增量', near(r.rainNoiseTemp, s.precip, 1e-9), `${r.rainNoiseTemp.toFixed(2)} K`)
-  ok('雨衰页：G/T 劣化 = 10lg((T_sys+ΔT/L)/T_sys)', near(r.gtDegradation, 10 * Math.log10((200 + s.precip / 10 ** 0.03) / 200), 1e-9))
+  ok('雨衰页：G/T 劣化 = 10lg((T_sys+ΔT/L)/T_sys)', near(r.gtDegradation, 10 * Math.log10((200 + (s.total - r.propagation.clearSky) / 10 ** 0.03) / 200), 1e-9))
   ok('雨衰页：降雨噪温 < 旧分项口径 275(1−10^(−(A_C+A_R)/10))', r.rainNoiseTemp < 275 * (1 - 10 ** (-(r.cloudAtten + r.rainAtten) / 10)))
 }
 

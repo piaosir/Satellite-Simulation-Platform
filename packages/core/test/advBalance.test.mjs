@@ -54,7 +54,7 @@ const STATIONS = {
 function run(carrier, station, margin) {
   const r = calculateLinkBudget(SAT, { ...CARRIERS[carrier], ...STATIONS[station], margin: String(margin) })
   if (!r.success) throw new Error('引擎失败: ' + r.message)
-  return { bw: parseFloat(r.data.allocBandwidthResult), pbw: parseFloat(r.data.PowerBWResult) }
+  return { bw: r.data.exact.allocBandwidthResult, pbw: r.data.exact.PowerBWResult }
 }
 // 窗口里的一行：走 computeLinkMode（与 LinkBudgetApp.compute 同一入口），marginDb 取它回填的
 // resolvedMargin —— 通路必须与真窗口一致，否则「余量回读被截成 2 位」这类精度问题测不出来
@@ -81,7 +81,7 @@ for (const [c, s] of [['fwd', 'hub'], ['rtn', 'vsatA'], ['rtn', 'vsatB']]) {
   let scaleOk = true, bwOk = true
   for (const d of [-4.7, -1, 2.35, 6]) {
     const b = run(c, s, 3 + d)
-    if (Math.abs(b.pbw - a.pbw * Math.pow(10, d / 10)) > Math.max(1e-6, a.pbw * 2e-5)) scaleOk = false
+    if (Math.abs(b.pbw - a.pbw * Math.pow(10, d / 10)) > Math.max(1e-9, a.pbw * 1e-10)) scaleOk = false
     if (b.bw !== a.bw) bwOk = false
   }
   ok(`标度律 ${c}/${s}：功率带宽 ×10^(Δ/10)`, scaleOk)

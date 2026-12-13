@@ -171,16 +171,26 @@ ok('超长/非法表名不炸', buf2 && buf2.byteLength > 0)
 
   const gso = linkFields(G, false)
   const dup = sameNameKeys(gso)
-  ok('同名列：发 / 收两侧七组同名（配置 / 位置 / 经纬度 / 海拔 / R0.01% / 可用度）',
+  ok('同名列：发 / 收两侧七组同名（配置 / 位置 / 经纬度 / 海拔高度 / 降雨率 / 年可用度）',
     ['stationId', 'rxStationId', 'earthStationLocation', 'rxEarthStationLocation', 'longitude', 'rxLongitude', 'latitude', 'rxLatitude',
       'altitude', 'rxAltitude', 'rainRate', 'rxRainRate', 'uplinkAvailability', 'rxDownlinkAvailability'].every((k) => dup.has(k)), [...dup].join(','))
-  ok('同名列：不重名的列不挂侧别（载波配置 / 卫星G/T / 卫星饱和 EIRP）', !dup.has('basebandId') && !dup.has('G_Ts') && !dup.has('rxEIRP'))
+  ok('同名列：不重名的列不挂侧别（载波配置 / 卫星接收 G/T / 卫星饱和 EIRP）', !dup.has('basebandId') && !dup.has('G_Ts') && !dup.has('rxEIRP'))
   ok('colLabel 带侧别', colLabel({ label: '经度', unit: '°E', groupLabel: '收信站' }) === '收信站·经度 (°E)', colLabel({ label: '经度', unit: '°E', groupLabel: '收信站' }))
 
   const smG = await roundTrip(gso, exportCols(gso), 'GSO 链路表导出 → 导入往返：发 / 收两侧每一列都对上（收信站一组不丢）')
   ok('导出表头：同名列带侧别、不重名的列原样',
     smG.header.includes('发信站·经度 (°E)') && smG.header.includes('收信站·经度 (°E)') && smG.header.includes('收信站·地球站配置')
-    && smG.header.includes('载波配置') && smG.header.includes('卫星G/T (dB/K)') && !smG.header.includes('经度 (°E)'), smG.header.join('|'))
+    && smG.header.includes('发信站·降雨率 R₀.₀₁ (mm/h)') && smG.header.includes('收信站·年可用度 (%)')
+    && smG.header.includes('载波配置') && smG.header.includes('卫星接收 G/T (dB/K)') && !smG.header.includes('经度 (°E)'), smG.header.join('|'))
+
+  for (const oldHeader of [
+    ['收信站·降雨率 R₀.₀₁ (mm/h)', '卫星接收 G/T (dB/K)', '发信站·海拔高度 (m)', '收信站·年可用度 (%)', '发信站·降雨率 R₀.₀₁ (mm/h)'],
+    ['收信站·R0.01% (mm/h)', '卫星G/T (dB/K)', '发信站·海拔 (m)', '收信站·可用度 (%)', '发信站·R0.01% (mm/h)'],
+    ['Rx station · R0.01% (mm/h)', 'Satellite G/T (dB/K)', 'Tx station · Altitude (m)', 'Rx station · Availability (%)', 'Tx station · R0.01% (mm/h)']
+  ]) {
+    const result = findHeader([oldHeader], importCols(gso))
+    ok('中英文站表新旧表头按收发侧别回导 ' + oldHeader[0], result?.keys.join(',') === 'rxRainRate,G_Ts,altitude,rxDownlinkAvailability,rainRate', result?.keys.join(','))
+  }
 
   // 藏掉发信站那一侧的经纬度，只导收信站：表头仍带侧别，导回来不会按次序落到发信站
   const onlyRx = exportCols(gso).filter((c) => c.key !== 'longitude' && c.key !== 'latitude')
@@ -218,6 +228,14 @@ ok('超长/非法表名不炸', buf2 && buf2.byteLength > 0)
     const sideTable = (fields, tableLabel) => fields.map((f) => ({ key: f.key, label: f.label, unit: f.unit, groupLabel: '地球站',
       alias: [...(f.alias || []), colLabel({ label: f.label, groupLabel: tableLabel })] }))
     const txT = sideTable(R.TX_FIELDS, '发信站'), rxT = sideTable(R.RX_FIELDS, '收信站')
+    for (const oldHeader of [
+      ['收信站·海拔', '发信站·可用度', '发信站·海拔', '收信站·可用度'],
+      ['Rx station · Altitude', 'Tx station · Availability', 'Tx station · Altitude', 'Rx station · Availability'],
+      ['Rx station · Height above mean sea level', 'Tx station · Annual availability', 'Tx station · Height above mean sea level', 'Rx station · Annual availability']
+    ]) {
+      ok('跨表中文和英文站址字段保留收发侧别 ' + oldHeader[0], findHeader([oldHeader], txT)?.keys.join(',') === ',uplinkAvailability,altitude,' &&
+        findHeader([oldHeader], rxT)?.keys.join(',') === 'rxAltitude,,,rxDownlinkAvailability')
+    }
     const g = rowOf(gso)
     const recTx = sheetToRecords({ rows: [smX.header, ...smX.rows] }, txT).records[0]
     ok('链路表文件 → 再生式发信站群：收的是发信站那一侧', recTx && recTx.longitude === String(g.longitude) && recTx.latitude === String(g.latitude) && recTx.stationId === String(g.stationId),
@@ -228,8 +246,9 @@ ok('超长/非法表名不炸', buf2 && buf2.byteLength > 0)
   }
 
   // 英文表头：侧别两段各查词典、用「 · 」拼回；导回中英两套都认（老的英文文件同名列按次序）
-  setHeaderDict({ '发信站': 'Tx station', '收信站': 'Rx station', '经度': 'Longitude', '纬度': 'Latitude', '地球站配置': 'Earth Station Configuration', '可用度': 'Availability', '载波配置': 'Carrier Configuration' })
+  setHeaderDict({ '发信站': 'Tx station', '收信站': 'Rx station', '经度': 'Longitude', '纬度': 'Latitude', '地球站配置': 'Earth Station Configuration', '年可用度': 'Annual availability', '降雨率 R₀.₀₁': 'Rain rate R₀.₀₁', '载波配置': 'Carrier Configuration' })
   ok('英文表头：侧别 + 标签 + 单位', headerEn('收信站·经度 (°E)') === 'Rx station · Longitude (°E)', headerEn('收信站·经度 (°E)'))
+  ok('英文降雨率含侧别和单位', headerEn('收信站·降雨率 R₀.₀₁ (mm/h)') === 'Rx station · Rain rate R₀.₀₁ (mm/h)')
   ok('英文表头：标签不含汉字时原样', headerEn('收信站·R0.01% (mm/h)') === 'Rx station · R0.01% (mm/h)', headerEn('收信站·R0.01% (mm/h)'))
   ok('英文表头：前缀不是已知组名时整串查不到', headerEn('春分·天数') === null, String(headerEn('春分·天数')))
   const enRow = exportCols(gso).filter((c) => ['basebandId', 'stationId', 'longitude', 'rxStationId', 'rxLongitude', 'rxLatitude', 'rxDownlinkAvailability'].includes(c.key))

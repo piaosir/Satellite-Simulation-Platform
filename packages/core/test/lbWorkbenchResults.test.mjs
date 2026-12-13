@@ -36,7 +36,7 @@ const row = (o) => ({ sign: '', label: '', up: '', down: '', total: '', unit: ''
 const SEGS = [
   { no: 1, title: '卫星与转发器', cols: 1, rows: [row({ label: '卫星饱和 EIRP', up: '46.00', unit: 'dBW' })] },
   { no: 2, title: '链路级联', cols: 3, rows: [row({ sign: '+', label: '自由空间损耗', up: '207.10', down: '205.60', total: '', unit: 'dB' })] },
-  { no: 3, title: '工况对照', cols: 2, heads: ['晴空', '降雨'], rows: [row({ label: 'C/(N+I)', up: '18.20', down: '12.10', unit: 'dB' }), row({ label: '雨衰', down: '6.10', unit: 'dB' })] },
+  { no: 3, title: '工况对照', cols: 2, heads: ['晴空', '降雨'], rows: [row({ label: 'C/(N+I)', up: '18.20', down: '12.10', unit: 'dB' }), row({ label: '降雨衰减', down: '6.10', unit: 'dB' })] },
   { no: 4, title: '逐段汇总', cols: 2, heads: ['C/(N+I)', 'Segment Margin'], rows: [row({ label: '段 1　A → B', up: '15.00', down: '3.20', unit: 'dB' })] },
   { no: 5, title: '列头条数不对', cols: 2, heads: ['只有一个'], rows: [row({ label: 'x', up: '1', down: null, unit: undefined })] }
 ]
@@ -46,7 +46,7 @@ ok('段标题带章节号（与屏幕 / Excel 同号）', lines[0] === '§1  卫
 ok('单列段不出列头，行直接跟在段标题后', lines[1] === '\t卫星饱和 EIRP\t46.00\tdBW', JSON.stringify(lines[1]))
 ok('三列段缺省列头：上行 / 下行 / 合计', lines[at('链路级联') + 1] === '\t\t上行\t下行\t合计\t', JSON.stringify(lines[at('链路级联') + 1]))
 ok('★ 工况对照段列头取 heads（晴空 / 降雨，不是上行 / 下行）', lines[at('工况对照') + 1] === '\t\t晴空\t降雨\t', JSON.stringify(lines[at('工况对照') + 1]))
-ok('★ 空格保位：只有降雨列有值的代价行不左移', lines[at('工况对照') + 3] === '\t雨衰\t\t6.10\tdB', JSON.stringify(lines[at('工况对照') + 3]))
+ok('★ 空格保位：只有降雨列有值的代价行不左移', lines[at('工况对照') + 3] === '\t降雨衰减\t\t6.10\tdB', JSON.stringify(lines[at('工况对照') + 3]))
 ok('★ 端到端逐段汇总列头取 heads', lines[at('逐段汇总') + 1] === '\t\tC/(N+I)\tSegment Margin\t', JSON.stringify(lines[at('逐段汇总') + 1]))
 ok('heads 条数与列数对不上 → 退回缺省（同 WaterfallTable.headsOf）', lines[at('列头条数不对') + 1] === '\t\t上行\t下行\t', JSON.stringify(lines[at('列头条数不对') + 1]))
 ok('null / undefined 记空串（不印 null / undefined）', lines[at('列头条数不对') + 2] === '\tx\t1\t\t', JSON.stringify(lines[at('列头条数不对') + 2]))
@@ -80,8 +80,8 @@ const valOf = (d, key, label) => (rowsOf(d, key).find((r) => r.label === label) 
   ok('（对照）全量入参交出去会多印一整块「收信站群」', full.some((b) => b.key === 'downlink'), blockKeys(full))
   const d = buildInputDigest(RP.FIELD_GROUPS, regenDigestParams('uplink', params), 'zh')
   ok('★ 上行：不印「收信站群」，载波 / 卫星群 / 发信站群照出', blockKeys(d) === 'carrier,sat,uplink', blockKeys(d))
-  ok('上行：卫星群只留上行那一侧（无下行频率 / 下行 C/ACI）', has(d, 'sat', '上行频率') && !has(d, 'sat', '下行频率') && !has(d, 'sat', '下行C/ACI'))
-  ok('上行：发信站群带发射链（天线口径 / 馈线损耗）与站址', has(d, 'uplink', '天线口径') && has(d, 'uplink', '馈线损耗') && valOf(d, 'uplink', '地球站位置') === '喀什')
+  ok('上行：卫星群只留上行那一侧（无下行中心频率 / 下行 C/ACI）', has(d, 'sat', '上行中心频率') && !has(d, 'sat', '下行中心频率') && !has(d, 'sat', '下行 C/ACI'))
+  ok('上行：发信站群带发射链（天线口径 / 发射馈线损耗）与站址', has(d, 'uplink', '天线口径') && has(d, 'uplink', '发射馈线损耗') && valOf(d, 'uplink', '地球站位置') === '喀什')
   ok('上行：「功放功率预设」取 opt.powerW（投影原样交 opt）', regenDigestParams('uplink', params).opt.powerW === 0.2)
   ok('★ 上行：清单里印出「功放功率预设」0.2 W', valOf(d, 'uplink', '功放功率预设') === '0.2', valOf(d, 'uplink', '功放功率预设'))
   ok('上行：投影后的入参不含收侧占位（rxAntennaDiameter / rxEIRP）', !('rxAntennaDiameter' in regenDigestParams('uplink', params).linkParams) && !('rxEIRP' in regenDigestParams('uplink', params).linkParams))
@@ -92,7 +92,7 @@ const valOf = (d, key, label) => (rowsOf(d, key).find((r) => r.label === label) 
   const d = buildInputDigest(RP.FIELD_GROUPS, regenDigestParams('downlink', { ...p, opt: { mode: 'power' } }), 'zh')
   ok('★ 下行：不印上行占位（发信站群），收信站群照出', blockKeys(d) === 'carrier,sat,downlink', blockKeys(d))
   ok('下行：天线口径取收侧（本站 2.4 m，不是上行占位 6.2 m）', valOf(d, 'downlink', '天线口径') === String(es.antennaDiameter), valOf(d, 'downlink', '天线口径'))
-  ok('下行：卫星群只留下行那一侧', has(d, 'sat', '下行频率') && !has(d, 'sat', '上行频率') && !has(d, 'sat', 'HPA C/IM'))
+  ok('下行：卫星群只留下行那一侧', has(d, 'sat', '下行中心频率') && !has(d, 'sat', '上行中心频率') && !has(d, 'sat', 'HPA C/IM'))
 }
 {
   const isl = { ...RP.defaultsFor(RP.ISL_FIELDS), islRangeKm: '4200' }
@@ -103,8 +103,8 @@ const valOf = (d, key, label) => (rowsOf(d, key).find((r) => r.label === label) 
   ok('（对照）全量入参交出去会印出「发 / 收」两座假站', full.some((b) => b.key === 'uplink') && full.some((b) => b.key === 'downlink'), blockKeys(full))
   const d = buildInputDigest(RP.FIELD_GROUPS, regenDigestParams('isl', params), 'zh')
   ok('★ 星间：只出载波与星间链路群，不印两座假站', blockKeys(d) === 'carrier,isl', blockKeys(d))
-  ok('星间：发射 EIRP / 接收 G/T 照出', has(d, 'isl', '发射EIRP') && has(d, 'isl', '接收G/T'))
-  ok('星间：卫星身份与上下行占位频率不当输入印', !d.some((b) => b.rows.some((r) => r.label === '上行频率' || r.label === '地球站位置')))
+  ok('星间：发射 EIRP / 接收 G/T 照出', has(d, 'isl', '发射 EIRP') && has(d, 'isl', '接收 G/T'))
+  ok('星间：卫星身份与上下行占位频率不当输入印', !d.some((b) => b.rows.some((r) => r.label === '上行中心频率' || r.label === '地球站位置')))
 }
 ok('无留底入参（激光不走扫描通道）→ 不出清单', regenDigestParams('laser', null) === null)
 ok('未知模块按上行口径取字段', regenDigestKeys('nope').has('opPowerW') && !regenDigestKeys('nope').has('rxEIRP'))
@@ -200,7 +200,7 @@ const NGSO_SRC = read('src/ngso/NgsoLinkBudgetApp.vue'), REGEN_SRC = read('src/r
   ok('NGSO：入算后卫星 G/T = 灰字 10 dB/K、最差仰角 = 灰字门限 10°', Number(dNew.satelliteGTResult) === 10 && Number(dNew.elevationResult) === 10, `${dNew.satelliteGTResult} / ${dNew.elevationResult}`)
   const dOld = runN(withDefaultSite(rowBS, DSG))   // 早先：留空格原样下去
   const gap = 10 * Math.log10(parseFloat(dOld.paRecommendation) / parseFloat(dNew.paRecommendation))
-  ok('（对照）早先口径：几何仰角 0°、卫星 G/T 回退 2 dB/K，功放建议差 > 10 dB', !dOld.err && Number(dOld.elevationResult) === 0 && Number(dOld.satelliteGTResult) === 2 && gap > 10, `${dOld.paRecommendation} W vs ${dNew.paRecommendation} W，${gap.toFixed(1)} dB`)
+  ok('几何仰角 0° 返回不可用，不能输出有效功率', !Number.isFinite(Number(dOld.paRecommendation)) && Number(dNew.paRecommendation) > 0)
   // 只落了发信站：收端站址留空 → 按默认站址（灰字「北京」那组经纬度）解几何，不再是 NaN
   const half = { ...blankOf(LINK), earthStationLocation: '上海', longitude: '121.4737', latitude: '31.2304' }
   const eh = effN(half)

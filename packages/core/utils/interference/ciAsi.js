@@ -1,10 +1,10 @@
 // 干扰分析 · C/ASI 邻星干扰（GEO）
 //
 // 对标 SATSOFT「Edit GEO Link Budget Parameters › Interfering Downlinks」：给几颗干扰星的
-// 轨位与 EIRP 密度，算出本条链路受到的邻星干扰。本模块把上行也一并做了，并顺带给出施扰
+// 轨位与 EIRP 谱密度，算出本条链路受到的邻星干扰。本模块把上行也一并做了，并顺带给出施扰
 // 方向的 ΔT/T（协调判据）。
 //
-// ─── 为什么下行只要「轨位 + EIRP 密度」三个输入 ───────────────────────────────
+// ─── 为什么下行只要「轨位 + EIRP 谱密度」三个输入 ───────────────────────────────
 // 期望载波与干扰载波进的是同一副天线、同一台低噪放、同一部解调器。写成比值时，接收系统
 // 的一切（G/T、系统噪温、馈线损耗、解调门限）在分子分母上逐项抵消，只剩两样东西：
 //     ① 两者的发射谱密度之差
@@ -141,7 +141,7 @@ function downlinkCAsi(o) {
     if (Number.isFinite(e) && b > 0) wantedDensity = e - 10 * LOG10(b);
   }
   if (!Number.isFinite(wantedDensity)) {
-    warnings.push('缺期望载波 EIRP 密度（给 EIRP + 占用带宽，或直接给 dBW/Hz）');
+    warnings.push('缺期望载波 EIRP 谱密度（给 EIRP + 占用带宽，或直接给 dBW/Hz）');
     return { ciDb: null, sources: [], geometry: null, warnings };
   }
 
@@ -155,7 +155,7 @@ function downlinkCAsi(o) {
   for (const it of (o.interferers || [])) {
     if (!it || it.enabled === false) continue;
     const eDen = num(it.eirpDensityDbWPerHz, NaN);
-    if (!Number.isFinite(eDen)) { warnings.push(`干扰星「${it.name || it.id || '?'}」缺 EIRP 密度，已跳过`); continue; }
+    if (!Number.isFinite(eDen)) { warnings.push(`干扰星「${it.name || it.id || '?'}」缺 EIRP 谱密度，已跳过`); continue; }
 
     const sep = G.gsoSeparation(st, num(wanted.lonDeg, 0), num(it.lonDeg, 0));
     if (!sep.visible) {
@@ -282,15 +282,15 @@ function patternRings(pat, gMax, sources) {
 }
 
 // ---------------------------------------------------------------------------
-// 上行几何图：离轴 EIRP 密度 vs 离轴角
+// 上行几何图：离轴 EIRP 谱密度 vs 离轴角
 // ---------------------------------------------------------------------------
 //
 // 下行那张图画的是**本站接收天线**的方向图 —— 干扰漏进来多少，由「我这面天线在那个角度上
 // 给多少增益」决定。上行反过来：干扰是**邻网的发射站**朝它自己的星发、旁瓣泼进本星，
-// 决定量的是「那座站在那个角度上往外泼多少 EIRP 密度」。既不是同一条曲线，也不是同一个
+// 决定量的是「那座站在那个角度上往外泼多少 EIRP 谱密度」。既不是同一条曲线，也不是同一个
 // 角度（非共址时干扰站看到的夹角与本站看到的不同），所以必须单独画一张，不能拿下行那张凑。
 //
-// 纵轴取 dBW/Hz 而不是 dBi：三种干扰源模型只有在「离轴 EIRP 密度」这个量上才对得起来 ——
+// 纵轴取 dBW/Hz 而不是 dBi：三种干扰源模型只有在「离轴 EIRP 谱密度」这个量上才对得起来 ——
 // 掩模模式根本没有天线，建议书给的就是密度上限。于是同一张图上：
 //   · S.524 掩模      监管天花板
 //   · 对等站曲线      按一副真天线算出来的实际泼洒 —— 两者的落差就是那 27 dB（见 §9.3）
@@ -310,7 +310,7 @@ function logAngleAxis(loDeg, hiDeg, n) {
 }
 
 /**
- * S.524 离轴 EIRP 密度掩模曲线。
+ * S.524 离轴 EIRP 谱密度掩模曲线。
  * φ < φ₀ 段建议书**不设限**（这里按 φ₀ 处连续钳住，见 patterns.js 的 §S524 注释），
  * 逐点带 belowScope 标出，由 UI 虚化——画成实线会让人以为主瓣区也有这么一条限值。
  */
@@ -340,7 +340,7 @@ function s524Marks(fGHz) {
   return out.filter((m) => m.deg > 0);
 }
 
-/** 对等站的离轴 EIRP 密度曲线：主轴密度 − Gmax + G(φ)，即把那副天线的方向图（同一 ID、发射天线）搬到密度轴上。 */
+/** 对等站的离轴 EIRP 谱密度曲线：主轴密度 − Gmax + G(φ)，即把那副天线的方向图（同一 ID、发射天线）搬到密度轴上。 */
 function peerDensityCurve(cfg, lam, angles) {
   const gMax = P.peakGainDbi(cfg.diameterM, lam, cfg.efficiency);
   const pat = P.makeEsPattern(cfg.esPattern, cfg.diameterM, lam, cfg.efficiency, { receive: false });
@@ -364,17 +364,17 @@ function peerDensityCurve(cfg, lam, angles) {
  * ─── 干扰源模型三选一，选哪个决定了这个数是什么意思 ─────────────────────────
  *
  *   'peer'（默认）—— 把干扰站按一副具体的天线来建模（口径/功率/带宽/馈损），用所选的地球站方向图
- *                    （o.esPattern，缺省 S.465-6；发射天线，不取 Note 5）算它朝本星方向的旁瓣 EIRP 密度。
+ *                    （o.esPattern，缺省 S.465-6；发射天线，不取 Note 5）算它朝本星方向的旁瓣 EIRP 谱密度。
  *                    **这是工程估算该用的模式**。
  *
- *   'mask'        —— 按 ITU-R S.524-9 离轴 EIRP 密度上限，假设邻网每座站都顶着限值、
+ *   'mask'        —— 按 ITU-R S.524-9 离轴 EIRP 谱密度上限，假设邻网每座站都顶着限值、
  *                    在整个重叠带内满发。这是**监管硬上界**，不是运行值。
  *                    实测：北京 4.5 m 站、110.5°E 对 113°E（θ=2.81°），
  *                      掩模模式 C/ASI ≈ 6.9 dB；同类站对打 ≈ 36.9 dB——差 27 dB。
  *                    因为真实站的离轴密度离限值还差得远（+0.76 vs +27.78 dBW/40kHz）。
  *                    用它来卡协调门限、做最坏情形包络是对的；当作预期值会严重吓人。
  *
- *   'explicit'    —— 用户直接给干扰站朝本星方向的离轴 EIRP 密度（拿到对方实测数据时）。
+ *   'explicit'    —— 用户直接给干扰站朝本星方向的离轴 EIRP 谱密度（拿到对方实测数据时）。
  *
  * satDiscrimDb：本星接收天线在「本站方向」与「干扰站方向」上的增益差。
  *   干扰站与本站共址（最坏）时为 0——这是默认。有 GRD 方向图时由调用方采样后传入。
@@ -414,7 +414,7 @@ function uplinkCAsi(o) {
     if (Number.isFinite(eirp) && b > 0) ownDensity = eirp - 10 * LOG10(b);
   }
   if (!Number.isFinite(ownDensity)) {
-    warnings.push('缺本站上行 EIRP 密度（给 EIRP + 占用带宽，或功放功率 + 带宽）');
+    warnings.push('缺本站上行 EIRP 谱密度（给 EIRP + 占用带宽，或功放功率 + 带宽）');
     return { ciDb: null, sources: [], geometry: null, warnings };
   }
 
@@ -431,12 +431,12 @@ function uplinkCAsi(o) {
     let intDensity, maskInfo = null, peerInfo = null, curveKey = null;
     if (mode === 'explicit') {
       intDensity = num(it.offAxisEirpDensityDbWPerHz, NaN);
-      if (!Number.isFinite(intDensity)) { warnings.push(`干扰站「${it.name || it.id || '?'}」缺离轴 EIRP 密度，已跳过`); continue; }
+      if (!Number.isFinite(intDensity)) { warnings.push(`干扰站「${it.name || it.id || '?'}」缺离轴 EIRP 谱密度，已跳过`); continue; }
     } else if (mode === 'peer') {
       // 干扰站的几何：默认与本站共址（最坏——两站看同步弧的夹角相同）；
       // 给了 station.lon/lat 就按它自己的站址算，此时它朝本星的离轴角与本站看到的不同。
       const iSt = (Number.isFinite(Number(it.stationLon)) && Number.isFinite(Number(it.stationLat)))
-        ? { lon: Number(it.stationLon), lat: Number(it.stationLat), alt: num(it.stationAlt, 0) }
+        ? { lon: Number(it.stationLon), lat: Number(it.stationLat), alt: it.stationAlt, heightReference: it.heightReference }
         : st;
       const coLocated = iSt === st;
       // 干扰站主轴指向它自己的星（it.lonDeg），离轴角 = 它看「本星 ↔ 它的星」的夹角
@@ -463,7 +463,7 @@ function uplinkCAsi(o) {
         warnings.push(`干扰站「${it.name || it.id || '?'}」缺功率或占用带宽（对等站模式需要），已跳过`);
         continue;
       }
-      // 主轴 EIRP 密度 → 换成旁瓣方向的密度
+      // 主轴 EIRP 谱密度 → 换成旁瓣方向的密度
       intDensity = iEirp - iGmax + iGoff - 10 * LOG10(iBw);
       peerInfo = { thetaDeg: iTheta, diameterM: iD, peakGainDbi: iGmax, offAxisGainDbi: iGoff, eirpDbW: iEirp, bandwidthHz: iBw, coLocated, esPattern: iPat.applied };
       curveKey = `${iD}|${iEff}|${iEirp.toFixed(4)}|${iBw}`;
@@ -560,7 +560,7 @@ function uplinkCAsi(o) {
       ownDensityDbWPerHz: ownDensity,
       sourceMode: mode,
       freqGHz: fGHz,
-      // 上行几何图（离轴 EIRP 密度 vs 离轴角）。渲染端不复算任何一条——复算必与引擎漂移。
+      // 上行几何图（离轴 EIRP 谱密度 vs 离轴角）。渲染端不复算任何一条——复算必与引擎漂移。
       maskCurve: s524Curve(fGHz, angles),
       maskMarks: s524Marks(fGHz),
       maskBand: maskRef ? maskRef.band : null,
@@ -588,7 +588,7 @@ function uplinkCAsi(o) {
  *   方向图恒用 RR 附录 8 附件 3（v1.5.3 及之前用的是旧版包络，近旁瓣低 3 dB 起，同步订正），
  *   几何为 WGS84 拓扑角、不计保持容差，功率密度按功放 − 馈损 − 10lg(带宽) 均匀折算。
  *
- *   ΔTs (dBK) = 本站旁瓣 EIRP 密度 − FSL + 邻星接收增益 + 228.6
+ *   ΔTs (dBK) = 本站旁瓣 EIRP 谱密度 − FSL + 邻星接收增益 + 228.6
  *   Ts = 10^((G − G/T)/10)（由邻星 G 与 G/T 反解）
  *
  * @param {object} o
@@ -611,7 +611,7 @@ function deltaTOverT(o) {
   const sep = G.gsoSeparation(st, num(wanted.lonDeg, 0), num(victim.lonDeg, 0));
   const gMax = P.peakGainDbi(D, lam, eff);
 
-  // 本站朝邻星方向的旁瓣 EIRP 密度
+  // 本站朝邻星方向的旁瓣 EIRP 谱密度
   let eirp = num(tx.eirpDbW, NaN);
   if (!Number.isFinite(eirp)) {
     const pw = num(tx.powerW, NaN), fl = num(tx.feederLossDb, 0);
@@ -620,7 +620,7 @@ function deltaTOverT(o) {
   const bw = num(tx.bandwidthHz, NaN);
   if (!Number.isFinite(eirp) || !(bw > 0)) return null;
   const sidelobeGain = P.offAxisAP8AnnexIII(D, lam, eff, sep.thetaDeg);
-  // EIRP 密度里的增益换成旁瓣增益
+  // EIRP 谱密度里的增益换成旁瓣增益
   const sidelobeEirpDensity = eirp - gMax + sidelobeGain - 10 * LOG10(bw);
 
   const fslDb = G.fsl(sep.interferer.rangeKm, fGHz);

@@ -133,7 +133,7 @@ const jj = Math.floor(fEdge.ny / 2), LATc = fEdge.bbox.latMax - (jj + 0.5) * ((f
 const LONc = fEdge.bbox.lonMin + 4.5 * fEdge.step;
 const cellVal = fEdge.values[jj * fEdge.nx + 4];
 const one = (R) => inst2.computeInstant({
-  lat: LATc, lon: LONc, altKm: 0, freq: 20, pol: 'C', satLon: 110.5,
+  lat: LATc, lon: LONc, altKm: require('../utils/elevation.js').queryElevation(LATc, LONc).altitude / 1000, freq: 20, pol: 'C', satLon: 110.5,
   met: { t: T0, kind: 'fcst', tC: 24, pMslHpa: 1005, rh: 0.8, tdC: 20, rainMmH: R, precipType: 'rain', cloud: 0.5 }
 }).rainDb;
 const wayA = one(10);                       // 先插雨强(0→40 的 1/4 = 10)，再算 dB   ← 应当是这个
@@ -229,6 +229,24 @@ console.log('\n=== 多站逐点读数（站点表走的那条路）===');
     c.vars.cwat = a;
   });
   const pt1 = [{ id: 'a', lat: 38, lon: 116 }];
+  {
+    const testSite = { pts: pt1, frame: 0, satLon: 110.5, freq: 20, minElev: 0 };
+    const holes = makeCube(c => c.vars.rain.fill(NaN));
+    const missing = LF.samplePoints(holes, testSite).rows[0];
+    const field = LF.sampleField(holes, { ...testSite, key: 'totalAtten', step: 1 });
+    ok('降雨率缺测不当晴空或雪冰，气体值独立保留', missing.rainDb === null && missing.totalDb === null && Number.isFinite(missing.gasDb) && !field.stats && /无数据/.test(field.note) && !/雪/.test(field.note));
+    holes.vars.rain.fill(0);
+    holes.vars.cwat = new Float32Array(N * NT).fill(1);
+    at(holes, 'cwat', 0, 2, 2, NaN);
+    const row = LF.samplePoints(holes, { ...testSite, cloudMode: 'measured' }).rows[0];
+    ok('柱云水局部缺测则云量衰减和合计均缺测，零降雨率有效', row.cloudDb === null && row.totalDb === null && row.rainDb === 0);
+    const low = LF.samplePoints(holes, { ...testSite, satLon: 42 }).rows[0];
+    ok('低仰角 P.840 超域不吞没气体结果', low.elev < 5 && low.elev > 0 && low.totalDb === null && Number.isFinite(low.gasDb) && /P.840/.test(low.note));
+    const heights = LF.samplePoints(holes, { ...testSite, pts: [-0.1, 0].map(altKm => ({ ...pt1[0], altKm })) }).rows;
+    ok('负海拔与显式零海拔原值参与计算', heights[0].altKm === -0.1 && heights[1].altKm === 0 && heights[0].gasDb !== heights[1].gasDb);
+    const beyond = LF.samplePoints(mkRain(10), { ...testSite, pathModel: 'field', pts: [{ lat: 36, lon: 114 }] }).rows[0];
+    ok('斜路径穿出雨场边界不外推', beyond.rainDb === null && beyond.totalDb === null && /路径降雨率/.test(beyond.note));
+  }
   const cwF0 = LF.samplePoints(cF1, { pts: pt1, frame: 0, satLon: 110.5, freq: 20, cloudMode: 'measured' });
   const cwF1 = LF.samplePoints(cF1, { pts: pt1, frame: 1, satLon: 110.5, freq: 20, cloudMode: 'measured' });
   ok('缺 CWAT 的那一帧退回统计档、有的那一帧走实测',

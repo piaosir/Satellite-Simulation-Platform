@@ -1,5 +1,5 @@
 <script setup>
-// 雨衰函数交互式坐标系（canvas 2D）。纵轴固定 = 雨衰(dB)；横轴可选 可用度 / 频率 / 降雨率 / 仰角，
+// 雨衰函数交互式坐标系（canvas 2D）。纵轴为降雨衰减、总大气衰减或下行总劣化量 (dB)；横轴可选 可用度 / 频率 / 降雨率 / 仰角，
 // 取值范围默认合理且可改；曲线经主进程 core.sweepRainAttenuation 计算；当前算例取值处标记 +
 // 悬停读数；「导出 PNG」复用通用 file:save 通道（白底、含标题/坐标，适合放进用户报告）。
 //
@@ -9,6 +9,8 @@
 // 每多一个「9」宽度相同；取点也同步等比（sweep 传 spacing:'log-unavail'）。且雨衰对 p 是幂律，
 // 取对数后曲线接近直线。其余三轴（频率 / 降雨率 / 仰角）仍是线性。
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { byLang } from '../shared/i18n/lang.js'
+import fields from './resultFields.json'
 import { halfStr } from '../shared/num.js'
 import { uiFontStack, DOC_FONT_STACK } from '../shared/lbFont.js'
 import { seriesColor } from '../shared/lbPlotTheme.js'
@@ -24,16 +26,22 @@ const emit = defineEmits(['exported'])   // 导出成功 → 宿主出回执（t
 const api = (typeof window !== 'undefined' && window.api) ? window.api.rainAttenuation : null
 const exportFile = (typeof window !== 'undefined' && window.api) ? window.api.exportFile : null
 
-// 不可用度下限（% 时间）：可用度封顶 100 − 1e-7（8 个 9）。u 须为正才取得了对数，
-// 且再往下已是浮点噪声（1e-7 % 合 0.03 s/年）。
-const U_FLOOR = 1e-7
+const targets = fields.main.filter(([key]) => ['rainAtten', 'totalAtten', 'dnd'].includes(key))
+const target = ref('rainAtten')
+const targetLabel = computed(() => {
+  const [, zh, en] = targets.find(([key]) => key === target.value)
+  return byLang(zh, en)
+})
+watch(() => props.result?.direction, direction => {
+  if (direction === 'up' && target.value === 'dnd') target.value = 'totalAtten'
+})
 
 // 横轴定义（dmin/dmax 为默认取值范围，可在界面改；log:true = 按不可用度取对数）
 const AXES = {
-  availability: { label: '可用度', unit: '%', dmin: 99, dmax: 99.999, log: true, cur: (p) => p.availability },
-  frequency: { label: '频率', unit: 'GHz', dmin: 1, dmax: 50, cur: (p) => p.freq },
-  rainRate: { label: '降雨率 R0.01%', unit: 'mm/h', dmin: 0, dmax: 150, cur: (p) => p.rainRate },
-  elevation: { label: '仰角', unit: '°', dmin: 5, dmax: 90, cur: (p) => p.elevation }
+  availability: { label: byLang('年可用度', 'Annual availability'), unit: '%', dmin: 99, dmax: 99.999, log: true, cur: (p) => p.availability },
+  frequency: { label: byLang('频率', 'Frequency'), unit: 'GHz', dmin: 1, dmax: 50, cur: (p) => p.freq },
+  rainRate: { label: byLang('降雨率 R₀.₀₁', 'Rain rate R₀.₀₁'), unit: 'mm/h', dmin: 0, dmax: 150, cur: (p) => p.rainRate },
+  elevation: { label: byLang('仰角', 'Elevation'), unit: '°', dmin: 5, dmax: 90, cur: (p) => p.elevation }
 }
 const axis = ref('availability')
 const range = reactive({ min: AXES.availability.dmin, max: AXES.availability.dmax, steps: 120 })
@@ -51,14 +59,17 @@ const PAD = { mL: 52, mR: 14, mT: 12, mB: 40 }
 
 const curAxis = computed(() => AXES[axis.value])
 const curX = computed(() => (props.params && curAxis.value) ? curAxis.value.cur(props.params) : null)
-const curY = computed(() => (props.result && Number.isFinite(+props.result.rainAtten)) ? +props.result.rainAtten : null)
+const curY = computed(() => Number.isFinite(props.result?.[target.value]) ? props.result[target.value] : null)
 
-// 实际入算的取值范围：对数轴上把可用度收进 [·, 100−U_FLOOR]，保证 u > 0
+// 不将越界输入静默替换为模型端点。
 const xr = computed(() => {
   const A = curAxis.value
   let mn = parseFloat(halfStr(range.min)), mx = parseFloat(halfStr(range.max))
   if (!Number.isFinite(mn) || !Number.isFinite(mx)) return null
-  if (A.log) { mx = Math.min(mx, 100 - U_FLOOR); mn = Math.min(mn, 100 - U_FLOOR * 10) }
+  if (A.log && (mx > 99.999 || mn < (target.value === 'rainAtten' ? 95 : 50))) return null
+  if (axis.value === 'frequency' && (mn < 1 || mx > 55)) return null
+  if (axis.value === 'rainRate' && mn < 0) return null
+  if (axis.value === 'elevation' && (mn <= 0 || mx > 90)) return null
   if (!(mx > mn)) return null
   return { mn, mx }
 })
@@ -92,24 +103,25 @@ function fmtX(x) {
   return A.log ? fmtAvail(x) : fmtLin(x, r ? (r.mx - r.mn) : 1)
 }
 
-let _sweepT = null
-function scheduleSweep() { clearTimeout(_sweepT); _sweepT = setTimeout(runSweep, 180) }
+let _sweepT = null, revision = 0
+function scheduleSweep() { ++revision; hover.value = null; clearTimeout(_sweepT); _sweepT = setTimeout(runSweep, 180) }
 async function runSweep() {
-  const r = xr.value
-  if (!api || !props.params || !r) { points.value = []; draw(); return }
+  const r = xr.value, token = revision
+  if (!api || !props.params || !r) { points.value = []; loading.value = false; draw(); return }
   loading.value = true
   try {
     const res = await api.sweep(props.params, axis.value, {
-      min: r.mn, max: r.mx,
+      min: r.mn, max: r.mx, target: target.value,
       steps: Math.max(2, Math.min(400, parseInt(range.steps, 10) || 120)),
       spacing: curAxis.value.log ? 'log-unavail' : 'linear'
     })
+    if (token !== revision) return
     points.value = (res && Array.isArray(res.points)) ? res.points : []
-  } catch (e) { points.value = [] }
-  finally { loading.value = false; draw() }
+  } catch (e) { if (token === revision) points.value = [] }
+  finally { if (token === revision) { loading.value = false; draw() } }
 }
 watch(() => props.params, scheduleSweep, { deep: true })
-watch([axis, () => range.min, () => range.max, () => range.steps], scheduleSweep)
+watch([axis, target, () => range.min, () => range.max, () => range.steps], scheduleSweep)
 
 // —— 绘制 ——
 // 当前算例标记（点 + 竖线 + 读数）：token --rp-mark（见样式 .rp），lbPlotTheme 分类第二槽（赭）同色相——
@@ -212,6 +224,7 @@ function drawTo(ctx, W, H, forExport) {
   const pw = W - mL - mR, ph = H - mT - mB
   const A = curAxis.value
   const r = xr.value
+  if (!r) return
   const pts = points.value.filter((p) => p && p.y != null && Number.isFinite(p.y))
   const ymax = niceYMax(Math.max(curY.value || 0, ...pts.map((p) => p.y), 0.001))
   const X = (x) => { const t = posOf(x, r, A); return t == null ? null : mL + t * pw }
@@ -219,7 +232,7 @@ function drawTo(ctx, W, H, forExport) {
 
   if (forExport) {
     ctx.fillStyle = pal.text; ctx.font = font(FST, '600'); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'
-    ctx.fillText('雨衰 vs ' + A.label + (props.station ? ('  ·  ' + props.station) : ''), mL, 30)
+    ctx.fillText(targetLabel.value + ' vs ' + A.label + (props.station ? ('  ·  ' + props.station) : ''), mL, 30)
   }
 
   // 网格 + 刻度
@@ -230,7 +243,7 @@ function drawTo(ctx, W, H, forExport) {
   for (let i = 0; i <= yTicks; i++) {
     const yv = ymax * i / yTicks, yy = Y(yv)
     ctx.beginPath(); ctx.moveTo(mL, yy); ctx.lineTo(W - mR, yy); ctx.stroke()
-    ctx.fillText(yv.toFixed(yv < 10 ? 1 : 0), mL - (forExport ? 9 : 6), yy)
+    ctx.fillText(yv.toFixed(Math.min(4, Math.max(0, Math.ceil(-Math.log10(ymax / yTicks)) + 1))), mL - (forExport ? 9 : 6), yy)
   }
   ctx.textAlign = 'center'; ctx.textBaseline = 'top'
   for (const t of xTicksFor(r, A, ctx, pw, forExport)) {
@@ -256,7 +269,7 @@ function drawTo(ctx, W, H, forExport) {
   ctx.fillStyle = pal.text; ctx.font = font(FS)
   ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'
   ctx.fillText(A.label + ' (' + A.unit + ')', mL + pw / 2, H - (forExport ? 8 : 4))
-  ctx.save(); ctx.translate(forExport ? 22 : 12, mT + ph / 2); ctx.rotate(-Math.PI / 2); ctx.textBaseline = 'middle'; ctx.fillText('雨衰 (dB)', 0, 0); ctx.restore()
+  ctx.save(); ctx.translate(forExport ? 22 : 12, mT + ph / 2); ctx.rotate(-Math.PI / 2); ctx.textBaseline = 'middle'; ctx.fillText(targetLabel.value + ' (dB)', 0, 0, ph - 8); ctx.restore()
 
   // 曲线
   if (pts.length > 1) {
@@ -279,7 +292,7 @@ function drawTo(ctx, W, H, forExport) {
     ctx.beginPath(); ctx.moveTo(mx, mT + ph); ctx.lineTo(mx, my); ctx.lineTo(mL, my); ctx.stroke(); ctx.setLineDash([])
     ctx.fillStyle = pal.marker; ctx.beginPath(); ctx.arc(mx, my, forExport ? 5 : 3.5, 0, Math.PI * 2); ctx.fill()
     ctx.textAlign = 'left'; ctx.textBaseline = 'bottom'; ctx.font = font(FSM, '600')
-    ctx.fillText(curY.value.toFixed(2) + ' dB', Math.min(mx + (forExport ? 9 : 6), W - mR - (forExport ? 66 : 46)), my - (forExport ? 7 : 5))
+    ctx.fillText(curY.value.toFixed(3) + ' dB', Math.min(mx + (forExport ? 9 : 6), W - mR - (forExport ? 82 : 65)), my - (forExport ? 7 : 5))
   }
 
   // 悬停十字
@@ -345,7 +358,7 @@ async function exportPng() {
     drawTo(ctx, W, H, true)
     const blob = await new Promise((res, rej) => cv.toBlob((b) => b ? res(b) : rej(new Error('toBlob 失败')), 'image/png'))
     const bytes = new Uint8Array(await blob.arrayBuffer())
-    const nm = '雨衰曲线_' + (AXES[axis.value].label) + (props.station ? ('_' + props.station) : '') + '.png'
+    const nm = targetLabel.value + '_' + AXES[axis.value].label + (props.station ? ('_' + props.station) : '') + '.png'
     const r = await exportFile({ defaultName: nm, data: bytes, filters: [{ name: 'PNG 图片', extensions: ['png'] }] })
     if (r && !r.ok && !r.canceled) expErr.value = '导出失败：' + (r.error || '')
     else if (r && r.ok) emit('exported', r.path || (Array.isArray(r.paths) && r.paths[0]) || r.filePath || '')
@@ -361,16 +374,19 @@ onMounted(() => {
 onBeforeUnmount(() => { if (_ro) _ro.disconnect(); else window.removeEventListener('resize', resize); clearTimeout(_sweepT) })
 
 const hoverText = computed(() => hover.value
-  ? (`${curAxis.value.label} ${fmtX(hover.value.x)} ${curAxis.value.unit} → 雨衰 ${hover.value.y.toFixed(2)} dB`)
+  ? (`${curAxis.value.label} ${fmtX(hover.value.x)} ${curAxis.value.unit} → ${targetLabel.value} ${hover.value.y.toFixed(3)} dB`)
   : '')
 </script>
 
 <template>
   <div class="rp">
     <div class="rp-bar">
-      <span class="rp-lb">雨衰 vs</span>
+      <select v-model="target" class="rp-sel" :title="targetLabel">
+        <option v-for="[key, zh, en] in targets" :key="key" :value="key" :disabled="key === 'dnd' && result?.direction === 'up'">{{ byLang(zh, en) }}</option>
+      </select>
+      <span class="rp-lb">vs</span>
       <select v-model="axis" class="rp-sel">
-        <option value="availability">可用度</option>
+        <option value="availability">年可用度</option>
         <option value="frequency">频率</option>
         <option value="rainRate">降雨率</option>
         <option value="elevation">仰角</option>
@@ -382,7 +398,8 @@ const hoverText = computed(() => hover.value
         <span class="rp-unit">{{ curAxis.unit }}</span>
       </span>
       <span class="rp-flex"></span>
-      <span v-if="expErr" class="rp-err" :title="expErr">{{ expErr }}</span>
+      <span v-if="!xr" class="rp-err">{{ byLang('扫描范围无效', 'Invalid sweep range') }}</span>
+      <span v-if="expErr"  class="rp-err" :title="expErr">{{ expErr }}</span>
       <button class="rp-png" :disabled="!points.length" title="导出曲线为 PNG（用于报告）" @click="exportPng">导出 PNG</button>
     </div>
     <div ref="wrap" class="rp-canvas-wrap">
@@ -398,9 +415,9 @@ const hoverText = computed(() => hover.value
 <style scoped>
 .rp { --rp-mark: #b05318; border: 1px solid var(--border); border-radius: var(--r-box, 3px); overflow: hidden; background: var(--surface); }
 :global(html[data-theme='dark']) .rp { --rp-mark: #d2792f; }
-.rp-bar { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.rp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
 .rp-lb { font-size: var(--fs-3); color: var(--text-muted); }
-.rp-sel { font: inherit; font-size: var(--fs-3); padding: 2px 5px; border: 1px solid var(--field-border); border-radius: var(--r-ctl, 2px); background-color: var(--surface); color: var(--text); }
+.rp-sel { max-width: 160px; font: inherit; font-size: var(--fs-3); padding: 2px 5px; border: 1px solid var(--field-border); border-radius: var(--r-ctl, 2px); background-color: var(--surface); color: var(--text); }
 .rp-rng { display: inline-flex; align-items: center; gap: 3px; }
 .rp-inp { width: 58px; font: inherit; font-size: var(--fs-3); padding: 2px 4px; border: 1px solid var(--field-border); border-radius: var(--r-ctl, 2px); background: var(--surface); color: var(--text); }
 /* 可用度轴要放得下 99.99999（8 字符）+ 数字输入框自带的步进箭头 */

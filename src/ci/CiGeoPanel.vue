@@ -4,8 +4,8 @@
 // 两张图问的是两个不同的问题，谁也替不了谁：
 //   下行  干扰星朝我发，我这面接收天线在那个角度上给多少增益 → 鉴别度 → C/ASI
 //         画本站接收天线的方向图切面（CiPatternPlot）。
-//   上行  邻网的站朝它自己的星发，旁瓣泼进本星，那座站在那个角度上泼多少 EIRP 密度
-//         画离轴 EIRP 密度切面 + S.524 掩模（CiUplinkPlot）。
+//   上行  邻网的站朝它自己的星发，旁瓣泼进本星，那座站在那个角度上泼多少 EIRP 谱密度
+//         画离轴 EIRP 谱密度切面 + S.524 掩模（CiUplinkPlot）。
 //
 // 曾有「极坐标」与「全天」两个视图，2026-07-26 删除：环图与半球图都只能表达角度、
 // 表达不了增益，而 C/ASI 的物理全在增益上；全天半球上这几颗星还与期望星重合成一点。
@@ -45,7 +45,7 @@ async function exportPng() {
   <div class="ci-geo">
     <div class="ci-geo-tabs">
       <button class="gt" :class="{ on: view === 'down' }" :aria-pressed="(view === 'down') ? 'true' : 'false'" title="本站接收天线的方向图切面：干扰星落在曲线上，右轴直接读鉴别度" @click="view = 'down'">下行</button>
-      <button class="gt" :class="{ on: view === 'up' }" :aria-pressed="(view === 'up') ? 'true' : 'false'" title="干扰站的离轴 EIRP 密度切面 + S.524 掩模：右轴直接读 C/I" @click="view = 'up'">上行</button>
+      <button class="gt" :class="{ on: view === 'up' }" :aria-pressed="(view === 'up') ? 'true' : 'false'" title="干扰站的离轴 EIRP 谱密度切面 + S.524 掩模：右轴直接读 C/I" @click="view = 'up'">上行</button>
       <span class="gt-sp" />
       <NoticeLine :n="N" />
       <button v-if="canExportPng" class="gt" :disabled="busy || !(view === 'down' ? down : up)"

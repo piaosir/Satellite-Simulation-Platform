@@ -47,9 +47,9 @@ const ff = (v) => capFx(v, CAP_DEC.fee)
 const fu = (v) => capFx(v, CAP_DEC.unitCost)
 
 // 口径进悬停（界面不写说明文字）
-const tipPbw = computed(() => (sumPw.value ? '功率占用 × 转发器带宽 × 载波数' : '各链路最差时刻的功率带宽，组内不求和'))
-const tipPwUse = computed(() => (sumPw.value ? '功率带宽 / 可用功率' : '功率带宽 / 转发器带宽'))
-const tipBill = computed(() => (sumPw.value ? 'max(Σ载波带宽, Σ功率带宽)' : 'Σ载波带宽'))
+const tipPbw = computed(() => (sumPw.value ? '单载波功率占用率 × 转发器带宽 × 载波数' : '各链路最差时刻的功率等效带宽，组内不求和'))
+const tipPwUse = computed(() => (sumPw.value ? '功率等效带宽 / 可用功率等效带宽' : '功率等效带宽 / 转发器带宽'))
+const tipBill = computed(() => (sumPw.value ? 'max(Σ分配带宽, Σ功率等效带宽)' : 'Σ分配带宽'))
 </script>
 
 <template>
@@ -69,11 +69,11 @@ const tipBill = computed(() => (sumPw.value ? 'max(Σ载波带宽, Σ功率带�
               <th class="c-n">链路</th>
               <th class="c-c"><LbResourceIcon kind="carrier" />载波</th>
               <th class="c-x" title="一行代表几路同型载波，容量与带宽按倍数计">载波数</th>
-              <th class="c-v" title="频谱效率 × 载波带宽 × 载波数">容量<i>{{ u.cap.unit }}</i></th>
-              <th class="c-v">载波带宽<i>{{ u.bw.unit }}</i></th>
-              <th v-if="hasPw" class="c-v" :title="tipPbw">功率带宽<i>{{ u.bw.unit }}</i></th>
-              <th class="c-v" title="载波带宽 / 可用带宽">带宽占用<i>%</i></th>
-              <th v-if="hasPw" class="c-v" :title="tipPwUse">功率占用<i>%</i></th>
+              <th class="c-v" title="频谱效率 × 分配带宽 × 载波数">容量<i>{{ u.cap.unit }}</i></th>
+              <th class="c-v">分配带宽<i>{{ u.bw.unit }}</i></th>
+              <th v-if="hasPw" class="c-v" :title="tipPbw">功率等效带宽<i>{{ u.bw.unit }}</i></th>
+              <th class="c-v" title="分配带宽 / 可用带宽">带宽占用率<i>%</i></th>
+              <th v-if="hasPw" class="c-v" :title="tipPwUse">功率占用率<i>%</i></th>
             </tr>
           </thead>
           <tbody v-for="g in groups" :key="g.key">
@@ -109,20 +109,20 @@ const tipBill = computed(() => (sumPw.value ? 'max(Σ载波带宽, Σ功率带�
             </tr>
             <tr class="cd-f">
               <td :colspan="ncol">
-                <span class="cf-i" title="Σ容量 / Σ载波带宽"><span>频谱效率</span><b>{{ fe(g.effBpsHz) }}</b><i>bps/Hz</i></span>
+                <span class="cf-i" title="Σ容量 / Σ分配带宽"><span>频谱效率</span><b>{{ fe(g.effBpsHz) }}</b><i>bit/s/Hz</i></span>
                 <span class="cf-i" :title="tipBill"><span>结算带宽</span><b>{{ fb(g.billKHz) }}</b><i>{{ u.bw.unit }}</i></span>
                 <span class="cf-i"><span>单价</span><NumBox class="cd-in pr" :model-value="g.price" allow-empty :min="0"
                   @commit="(v) => emit('param', { key: g.key, field: 'price', value: v })" /><i>万元/MHz/年</i></span>
                 <template v-if="g.price != null">
                   <span class="cf-i" title="单价 × 结算带宽"><span>年费</span><b>{{ ff(g.feeWan) }}</b><i>万元/年</i></span>
-                  <span class="cf-i" title="年费 / 容量"><span>单位容量成本</span><b>{{ fu(g.unitCostWan) }}</b><i>万元/Mbps/年</i></span>
+                  <span class="cf-i" title="年费 / 容量"><span>单位容量成本</span><b>{{ fu(g.unitCostWan) }}</b><i>万元/(Mbit/s)/年</i></span>
                 </template>
               </td>
             </tr>
           </tbody>
           <tfoot v-if="total">
             <tr class="cd-t1">
-              <td></td><td></td><td class="c-l" :title="sumPw ? '功率带宽不跨转发器相加' : null">合计</td><td></td>
+              <td></td><td></td><td class="c-l" :title="sumPw ? '功率等效带宽按转发器分别统计' : null">合计</td><td></td>
               <td class="c-x c-v">{{ total.n }}</td>
               <td class="c-v">{{ fc(total.capKbps) }}</td>
               <td class="c-v">{{ fb(total.bwKHz) }}</td>
@@ -130,11 +130,11 @@ const tipBill = computed(() => (sumPw.value ? 'max(Σ载波带宽, Σ功率带�
             </tr>
             <tr class="cd-f">
               <td :colspan="ncol">
-                <span class="cf-i" title="Σ容量 / Σ载波带宽"><span>频谱效率</span><b>{{ fe(total.effBpsHz) }}</b><i>bps/Hz</i></span>
+                <span class="cf-i" title="Σ容量 / Σ分配带宽"><span>频谱效率</span><b>{{ fe(total.effBpsHz) }}</b><i>bit/s/Hz</i></span>
                 <span class="cf-i"><span>结算带宽</span><b>{{ fb(total.billKHz) }}</b><i>{{ u.bw.unit }}</i></span>
                 <template v-if="total.feeWan != null">
                   <span class="cf-i"><span>年费</span><b>{{ ff(total.feeWan) }}</b><i>万元/年</i></span>
-                  <span class="cf-i" title="年费 / 容量"><span>单位容量成本</span><b>{{ fu(total.unitCostWan) }}</b><i>万元/Mbps/年</i></span>
+                  <span class="cf-i" title="年费 / 容量"><span>单位容量成本</span><b>{{ fu(total.unitCostWan) }}</b><i>万元/(Mbit/s)/年</i></span>
                 </template>
               </td>
             </tr>

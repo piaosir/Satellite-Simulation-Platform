@@ -1,18 +1,10 @@
-// 多站总可用度 —— 纯概率论核（2026-08-10 按最初设计重做，相关档/ITU 二元内核已整体移除）。
-//
-// 口径：
-//   · 输入：各站不可用度 p_i（表内直接给可用度，或由「可承受衰减」经 A(p) 反解 ——
-//     反解在 rainAttenuation.js，本文件不认识传播模型）+ 最少可用站数 nMin。
-//   · 系统不可用 = P(同时中断的站数 S ≥ L)，L = 参与站数 − 最少可用站数 + 1。
-//     S 服从 Poisson–binomial（各站 p_i 可不同），DP 卷积精确计算，禁用 2^M 枚举。
-//   · 【绝不连乘】系统不可用 ≠ Π p_i。连乘只是 L=M（nMin=1，全部站同时中断）那一格；
-//     nMin > 1 时两者差几个数量级（7 站各 1e−3 连乘出 1e−21，物理上不存在的数）。
-//   · 各站中断按相互独立计（用户定的口径）。独立假设的偏向随 L 变：L=1（全主用，一站倒
-//     即系统倒）时偏保守，L≥2（有备份）时偏乐观 —— 只作口径记录，不进结果修正。
-//   · 切换不进概率模型（静态联合概率没有时间轴），只作独立可加项
-//     U_sw = N_sw × T_sw / 全年分钟数，与聚合值相加成合计（见 switchBudget）。
-//
-// 纯 JS、无 Vue/DOM，在 Electron 主进程（Node）以 CommonJS 加载。
+// 多站独立中断概率模型。与 P.618-14 §2.2.4 相关性站点分集方法区分。
+// 输入为各站不可用度 (%) 和最少可用站数。S 为同时中断的站数，
+// 系统不可用度为 P(S ≥ M − nMin + 1)，仅 nMin = 1 时等于全部站不可用度之积。
+// 切换中断按照次数和每次时长单独计算。
+
+const parseOptional = value => value == null || (typeof value === 'string' && !value.trim())
+  ? null : Number(value);
 
 /**
  * 中断站数分布 P(S = j)，j = 0..M。DP 卷积 O(M²)。
@@ -20,6 +12,9 @@
  * @param {number[]} ps 各站不可用概率（0~1 的分数，不是百分数）
  */
 function poissonBinomialPmf(ps) {
+  if (!Array.isArray(ps) || ps.some(p => !Number.isFinite(p) || p < 0 || p > 1)) {
+    throw new RangeError('站点中断概率无效');
+  }
   const q = ps.slice().sort((a, b) => a - b);
   let f = [1];
   for (const p of q) {
@@ -47,11 +42,18 @@ function tailAtLeast(pmf, L) {
  * @param {number}   nMin       最少可用站数
  */
 function aggregate(outagePcts, nMin) {
-  const ps = outagePcts.map((v) => Math.min(1, Math.max(0, Number(v) / 100 || 0)));
-  const M = ps.length;
-  const L = M - Math.round(nMin) + 1;
+  if (!Array.isArray(outagePcts) || !outagePcts.length) throw new RangeError('缺少站点不可用度');
+  const M = outagePcts.length;
+  const minimum = parseOptional(nMin);
+  if (!Number.isInteger(minimum) || minimum < 1 || minimum > M) throw new RangeError('最少可用站数超出参与站数范围');
+  const ps = outagePcts.map(value => {
+    const p = parseOptional(value);
+    if (!Number.isFinite(p) || p < 0 || p > 100) throw new RangeError('站点不可用度超出范围');
+    return p / 100;
+  });
+  const L = M - minimum + 1;
   const pmf = poissonBinomialPmf(ps);
-  return { unavail: tailAtLeast(pmf, L), pmf, L, M, nMin: Math.round(nMin) };
+  return { unavail: tailAtLeast(pmf, L), pmf, L, M, nMin: minimum, assumption: 'independent' };
 }
 
 // ============================================================================
@@ -67,15 +69,17 @@ const MIN_PER_YEAR = 525960;   // 365.25 d × 24 h × 60 min
  */
 function switchBudget(o) {
   o = o || {};
-  const tSw = Number(o.tSwMin);
-  const uB = Number(o.uBudgetPct);
+  const tSw = parseOptional(o.tSwMin);
+  const uB = parseOptional(o.uBudgetPct);
+  const n = parseOptional(o.nSwPerYear);
   const out = { tSwMin: tSw, uBudgetPct: uB };
-  if (tSw > 0 && Number.isFinite(uB) && uB >= 0) {
-    out.maxSwitchesPerYear = (uB / 100) * MIN_PER_YEAR / tSw;
+  if ([tSw, uB, n].some(x => x !== null && (!Number.isFinite(x) || x < 0)) || uB > 100 ||
+      (n != null && tSw != null && n * tSw > MIN_PER_YEAR)) {
+    return { error: true, message: '切换预算超出范围' };
   }
-  const n = Number(o.nSwPerYear);
-  if (Number.isFinite(n) && n >= 0) out.nSwPerYear = n;   // 回显：结果页/报表的「切换次数」行取这里
-  if (tSw > 0 && Number.isFinite(n) && n >= 0) {
+  if (tSw > 0 && uB !== null) out.maxSwitchesPerYear = uB / 100 * MIN_PER_YEAR / tSw;
+  if (n !== null) out.nSwPerYear = n;
+  if (tSw !== null && n !== null) {
     out.switchUnavailPct = 100 * n * tSw / MIN_PER_YEAR;
     out.switchDowntimeH = n * tSw / 60;
   }

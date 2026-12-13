@@ -18,6 +18,8 @@
 
 const DEG = Math.PI / 180;
 const RAD = 180 / Math.PI;
+const { altitudeAt, freeSpaceLoss } = require('../itu/propagation.js');
+const { geoidUndulation } = require('../elevation.js');
 
 // WGS84
 const A_KM = 6378.137;                 // 长半轴
@@ -95,7 +97,7 @@ function upVector(lonDeg, latDeg) {
  */
 function lookAngles(st, satEcef) {
   const lon = Number(st.lon) || 0, lat = Number(st.lat) || 0;
-  const P = geodeticToEcef(lon, lat, (Number(st.alt) || 0) / 1000);
+  const P = stationEcef(st);
   const los = sub(satEcef, P);
   const rangeKm = norm(los);
   if (!(rangeKm > 0)) return { elevDeg: 0, azDeg: 0, rangeKm: 0 };
@@ -112,12 +114,23 @@ function lookAngles(st, satEcef) {
   return { elevDeg, azDeg, rangeKm };
 }
 
+// 旧 API 的显式 alt 沿用 WGS84 椭球高。表单和 P.1511 输入均为海拔，
+// 仅在进入 ECEF 前加上 EGM2008 大地水准面高，传播模型仍使用海拔。
+function stationEcef(st) {
+  const lon = Number(st.lon), lat = Number(st.lat);
+  const auto = st.alt == null || String(st.alt).trim() === '';
+  const h = auto ? altitudeAt(null, lat, lon) : Number(st.alt);
+  const offset = auto || st.heightReference === 'msl' ? geoidUndulation(lat, lon) : 0;
+  if (![lon, lat, h, offset].every(Number.isFinite) || Math.abs(lat) > 90) throw new Error('站址坐标或高度无效');
+  return geodeticToEcef(lon, lat, (h + offset) / 1000);
+}
+
 /**
- * 拓扑角：站点视角下两颗星的真实夹角（度）。
+ * 站心夹角：站点视角下两颗星的真实夹角（度）。
  * 这就是地球站离轴方向图该吃的那个 φ——不是经度差。
  */
 function topocentricAngle(st, satEcefA, satEcefB) {
-  const P = geodeticToEcef(Number(st.lon) || 0, Number(st.lat) || 0, (Number(st.alt) || 0) / 1000);
+  const P = stationEcef(st);
   const a = unit(sub(satEcefA, P));
   const b = unit(sub(satEcefB, P));
   const c = Math.max(-1, Math.min(1, dot(a, b)));
@@ -190,13 +203,12 @@ function gsoClosestApproach(lonADeg, lonBDeg, tolADeg, tolBDeg) {
 function fsl(rangeKm, freqGHz) {
   const d = Number(rangeKm), f = Number(freqGHz);
   if (!(d > 0) || !(f > 0)) return 0;
-  // 32.44778 = 20·lg(4π/c) 以 km·GHz 为单位时的常数（c = 299792.458 km/s）
-  return 20 * Math.log10(d) + 20 * Math.log10(f) + 92.44778322;
+  return freeSpaceLoss(f, d);
 }
 
 module.exports = {
   DEG, RAD, A_KM, B_KM, E2, GSO_RADIUS_KM, C_KM_S,
   sub, dot, norm, unit,
-  geodeticToEcef, gsoEcef, satEcefFromSubPoint, upVector,
+  geodeticToEcef, stationEcef, gsoEcef, satEcefFromSubPoint, upVector,
   lookAngles, topocentricAngle, gsoSeparation, gsoClosestApproach, fsl
 };

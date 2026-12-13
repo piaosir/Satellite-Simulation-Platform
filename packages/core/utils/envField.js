@@ -1,7 +1,7 @@
 // envField.js — ITU 环境场取数（主窗口「环境场」图层的数据源）
 //
 // 五个实测场 + 一个派生量，取值一律走**链路预算引擎在用的同一套查询函数**（queryRainRate /
-// getIsothermHeight / queryElevation / getRhoWs / cloudLWCFromLognormal），不另写插值：
+// getIsothermHeight / queryElevation / getRhoWs / getLiquidWater），不另写插值：
 // 图上那个颜色和预算表里那个数字必须是同一个数，否则这张图对工程没有意义。
 //
 // 逐点取值做整张图不可行（百万次 IPC 往返），故这里一次生成一张等经纬栅格交给渲染端：
@@ -9,24 +9,17 @@
 // 行 0 = 北（latMax），与位图/等经纬贴图的约定一致，渲染端直接 drawImage / 贴球，不必翻转。
 // 取样点用**格心**而非格点：这张栅格是要被当作像素画出去的，格心才是那个像素代表的位置。
 //
-// 数据未就绪（全精度 bin 缺失）时不静默糊弄：值给 NaN、ready=false、precision 如实标注回退档，
-// 由界面把「0.5° 回退」写在图例上——图不能看起来比数据准。
-//
 // 纯 JS、无 Vue/DOM，在 Electron 主进程（Node）以 CommonJS 加载，可离线单测。
 
 const rainRate = require('./rainRate.js');
 const elevation = require('./elevation.js');
 const { getIsothermHeight } = require('./isothermHeight.js');
 const vapor = require('../data/waterVaporGrid.js');
-const cloudGrid = require('../data/cloudParamsGrid.js');
-const lc = require('./linkCalculator.js');
+const { CLOUD_PROBABILITIES, getLiquidWater, isCloudReady } = require('./itu/p840.js');
+const { getMap } = require('../data/ituMaps.js');
 
 // P.618-14 §2.2.1.1：雨高 hR = h0 + 0.36 km
 const HR_OFFSET = 0.36;
-
-// 云衰口径（与 linkCalculator.calculateCloudAttenuation 一致）：p<1% 一律封顶在 1% 值。
-// 故界面只放 p≥1 的档位，避免图上出现引擎不会用到的数。
-const CLOUD_P_MIN = 1;
 
 // ==================== 字段注册表 ====================
 // key      渲染端与 IPC 的标识
@@ -37,21 +30,21 @@ const CLOUD_P_MIN = 1;
 // step     等值线默认级差（null = 按值域自动定级）
 const FIELD_DEFS = [
   {
-    key: 'rain', label: 'R0.01% 降雨率', short: 'R₀.₀₁', unit: 'mm/h',
-    rec: 'ITU-R P.837-7', native: 0.125, dec: 1, seaHint: true, scheme: 'turbo', step: 10
+    key: 'rain', label: '降雨率 R₀.₀₁', short: 'R₀.₀₁', unit: 'mm/h',
+    rec: 'ITU-R P.837-8', native: 0.125, dec: 1, seaHint: true, scheme: 'turbo', step: 10
   },
   {
-    key: 'h0', label: '0°C 等温线高度', short: 'h₀', unit: 'km',
+    key: 'h0', label: '零度等温线高度', short: 'h₀', unit: 'km',
     rec: 'ITU-R P.839-4', native: 1.5, dec: 2, seaHint: true, scheme: 'viridis', step: 0.5
   },
   {
-    key: 'hr', label: '雨高 hR（h₀＋0.36）', short: 'h_R', unit: 'km',
+    key: 'hr', label: '年平均雨高', short: 'h_R', unit: 'km',
     rec: 'ITU-R P.618-14 §2.2.1.1', native: 1.5, dec: 2, seaHint: true, scheme: 'viridis', step: 0.5,
     derived: true
   },
   {
     key: 'elev', label: '地面海拔', short: 'h_s', unit: 'm',
-    rec: 'ITU-R P.1511（Earth2014）', native: 1 / 12, dec: 0, seaHint: false, scheme: 'gray', step: 500
+    rec: 'ITU-R P.1511-3', native: 1 / 12, dec: 0, seaHint: false, scheme: 'gray', step: 500
   },
   {
     key: 'rho', label: '地面水汽密度 ρ', short: 'ρ', unit: 'g/m³',
@@ -61,13 +54,10 @@ const FIELD_DEFS = [
     ] }
   },
   {
-    key: 'cloud', label: '云液态水柱含量 L_red', short: 'L', unit: 'kg/m²',
+    key: 'cloud', label: '柱云液态水含量 L', short: 'L', unit: 'kg/m²',
     rec: 'ITU-R P.840-9', native: 0.25, dec: 2, seaHint: true, scheme: 'inferno', step: null,
-    opt: { name: 'p', label: '超越概率', kind: 'enum', values: [
-      { v: 1, label: 'p = 1%' }, { v: 2, label: 'p = 2%' }, { v: 3, label: 'p = 3%' },
-      { v: 5, label: 'p = 5%' }, { v: 10, label: 'p = 10%' }, { v: 20, label: 'p = 20%' },
-      { v: 30, label: 'p = 30%' }, { v: 50, label: 'p = 50%' }
-    ] }
+    opt: { name: 'p', label: '年超越概率', kind: 'enum',
+      values: CLOUD_PROBABILITIES.map(v => ({ v, label: 'p = ' + v + '%' })) }
   }
 ];
 
@@ -80,15 +70,18 @@ function makeSampler(key, opt) {
       const full = rainRate.isFullDataReady();
       return {
         fn: (lat, lon) => rainRate.queryRainRate(lat, lon).rainRate,
-        ready: true,
-        precision: full ? '0.125°' : '4°（内嵌回退）',
-        fallback: !full
+        ready: full,
+        precision: full ? '0.125°' : '数据未就绪',
+        fallback: false
       };
     }
     case 'h0':
-      return { fn: (lat, lon) => getIsothermHeight(lat, lon), ready: true, precision: '1.5°', fallback: false };
-    case 'hr':
-      return { fn: (lat, lon) => getIsothermHeight(lat, lon) + HR_OFFSET, ready: true, precision: '1.5°', fallback: false };
+    case 'hr': {
+      const ok = !!getMap('p839_h0.bin');
+      const delta = key === 'hr' ? HR_OFFSET : 0;
+      return { fn: (lat, lon) => getIsothermHeight(lat, lon) + delta, ready: ok,
+        precision: ok ? '1.5°' : '数据未就绪', fallback: false };
+    }
     case 'elev': {
       const ok = elevation.isElevationReady();
       return {
@@ -109,16 +102,11 @@ function makeSampler(key, opt) {
       };
     }
     case 'cloud': {
-      const ok = cloudGrid.isReady();
-      const p = Math.max(CLOUD_P_MIN, Number(opt && opt.p) || CLOUD_P_MIN);
+      const p = Number(opt?.p ?? 1);
+      const ok = isCloudReady() && p >= 0.01 && p <= 100;
       return {
-        fn: ok
-          ? ((lat, lon) => { const pr = cloudGrid.getParams(lat, lon); return pr ? lc.cloudLWCFromLognormal(p, pr) : NaN; })
-          : (() => NaN),
-        ready: ok,
-        precision: ok ? '0.25°' : '数据未就绪',
-        fallback: false,
-        note: 'p<1% 按 P.840 旧版口径封顶在 1% 值（与链路预算一致）'
+        fn: (lat, lon) => getLiquidWater(lat, lon, p),
+        ready: ok, precision: ok ? '0.25°' : '数据未就绪', fallback: false
       };
     }
     default:

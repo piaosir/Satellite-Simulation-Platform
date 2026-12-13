@@ -1,0 +1,275 @@
+{
+  "recommendation": "ITU-R P.836-6 (12/2017)",
+  "version": 3,
+  "source": {
+    "name": "R-REC-P.836-6-201712-I!!ZIP-E.zip",
+    "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.836-6-201712-I!!ZIP-E.zip",
+    "sha256": "beb4631ee2832db19803d319c0a9d76384f4f4695dd1d04105e469d385a6fc4e"
+  },
+  "sha256": "b6abc5f17ab03a485283a2cd1c33c19fd685eb0bd700186b519c94bfc8c66979",
+  "shape": [
+    161,
+    321
+  ],
+  "lat": [
+    90,
+    -90,
+    -1.125
+  ],
+  "lon": [
+    0,
+    360,
+    1.125
+  ],
+  "probabilityPct": [
+    0.1,
+    0.2,
+    0.3,
+    0.5,
+    1,
+    2,
+    3,
+    5,
+    10,
+    20,
+    30,
+    50,
+    60,
+    70,
+    80,
+    90,
+    95,
+    99
+  ],
+  "units": {
+    "RHO": "g/m³",
+    "V": "kg/m²",
+    "VSCH": "km",
+    "TOPO": "km"
+  },
+  "missing": "NaN",
+  "interpolation": "bilinear then linear vs log(p)",
+  "height": "TOPO_0DOT5 bicubic to 1.125° nodes; exp(-Δh / VSCH) per node (1), (2)",
+  "grids": [
+    {
+      "name": "RHO_01_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_01_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_01_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_02_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_02_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_02_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_03_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_03_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_03_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_05_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_05_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_05_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_1_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_1_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_1_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_2_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_2_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_2_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_3_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_3_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_3_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_5_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_5_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_5_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_10_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_10_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_10_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_20_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_20_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_20_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_30_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_30_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_30_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_50_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_50_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_50_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_60_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_60_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_60_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_70_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_70_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_70_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_80_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_80_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_80_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_90_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_90_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_90_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_95_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_95_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_95_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "RHO_99_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "V_99_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "VSCH_99_v4.txt",
+      "missing": 287
+    },
+    {
+      "name": "TOPO_0DOT5.txt",
+      "missing": 0
+    }
+  ]
+}

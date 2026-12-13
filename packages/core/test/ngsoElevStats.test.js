@@ -162,14 +162,14 @@ for (const c of S8CASES) {
 console.log('\n-- ③ 雨衰计算器 NGSO 统计口径接线 --');
 const NG = {
   lat: 23.1291, lon: 113.2644, altitude: 0, freq: 14.25, pol: 'V', diameter: 1.2, efficiency: 60,
-  availability: 99.9, rainRate: 0, systemNoiseTemp: 150, feederLoss: 0.2, direction: 'down',
+  availability: 99.9, systemNoiseTemp: 150, feederLoss: 0.2, direction: 'down',
   ngsoStat: true, orbitAltKm: 8000, inclDeg: 45, minElevDeg: 10
 };
 const rn = core.calculateRainAttenuation(NG);
 ok('NGSO 统计口径计算无错误', !rn.error, rn.message || '');
 ok('返回 s8 诊断块', !!(rn.s8 && Number.isFinite(rn.s8.elevEq)));
 approx('elevation == §8 等效仰角', rn.elevation, rn.s8.elevEq, 1e-9);
-approx('rainAtten == §8 雨衰', rn.rainAtten, rn.s8.atten, 1e-3);
+approx('totalAtten == §8 总大气衰减', rn.totalAtten, rn.s8.atten, 1e-3);
 ok('高估量记录正确', Math.abs(rn.s8.overestimateAtMinElev - (rn.s8.attenAtMinElev - rn.s8.atten)) < 1e-9);
 ok('可见时间占比合理 (0,1]', rn.s8.visFrac > 0 && rn.s8.visFrac <= 1, `(${(rn.s8.visFrac * 100).toFixed(2)}%)`);
 
@@ -181,7 +181,7 @@ ok('旧口径（最低仰角）雨衰更大', old.rainAtten > rn.rainAtten, `(${
 // 单调（本例 10° 3.73 dB、§8 3.87 dB）。随仰角单调的是雨天天空亮温本身。
 {
   const itu = require('../utils/itu/index.js');
-  const Tmr = itu.meanRadiatingTemp(itu.surfaceTemperature(NG.lat, 0));
+  const Tmr = itu.meanRadiatingTemp(rn.propagation.gas.T);
   const tsky = (r) => itu.skyNoiseTemp(r.gasAtten, Tmr) + r.rainNoiseTemp;   // = T_sky(A_G + A_C + A_R)
   ok('派生量同向：雨天天空亮温更低（式 69）', tsky(rn) < tsky(old), `(${tsky(old).toFixed(1)} → ${tsky(rn).toFixed(1)} K)`);
 }
@@ -192,13 +192,13 @@ ok('派生量同向：气体吸收更小（仰角抬高）', rn.gasAtten < old.g
 // 退化情形
 {
   const noRain = core.calculateRainAttenuation(Object.assign({}, NG, { rainRate: 0, rainRateExact: true }));
-  ok('R0.01%=0 → 退化标记 norain + 仰角取最低仰角', !noRain.error && noRain.s8.degenerate === 'norain' && Math.abs(noRain.elevation - 10) < 1e-9);
+  ok('R0.01%=0 时继续积分云、气、闪烁', !noRain.error && noRain.rainAtten === 0 && noRain.totalAtten > 0 && noRain.elevation > 10);
   // 极小但非零的降雨率：正常走求解分支，得到近零雨衰（不应报错、也不该被当成退化）
   const tiny = core.calculateRainAttenuation(Object.assign({}, NG, { rainRate: 1e-7, rainRateExact: true }));
   ok('R0.01%≈0（极小非零）→ 正常求解、雨衰近零', !tiny.error && tiny.s8.degenerate == null && tiny.rainAtten < 1e-4, tiny.message || '');
   // 站址高于雨高（P.618-14 Step 2 判 A=0）：各仰角衰减恒 0 → 优雅退化 noatten，不报错
   const aloft = core.calculateRainAttenuation(Object.assign({}, NG, { altitude: 9000 }));
-  ok('站址高于雨高 → 优雅退化 noatten，不报错', !aloft.error && aloft.s8.degenerate === 'noatten' && aloft.rainAtten === 0, aloft.message || '');
+  ok('站址高于雨高仍有大气衰减', !aloft.error && aloft.totalAtten > 0 && aloft.rainAtten === 0, aloft.message || '');
   const clear = core.calculateRainAttenuation(Object.assign({}, NG, { availability: 100 }));
   ok('可用度 100% → 退化标记 clearsky + 雨衰 0', !clear.error && clear.s8.degenerate === 'clearsky' && clear.rainAtten === 0);
 }
@@ -223,7 +223,7 @@ ok('派生量同向：气体吸收更小（仰角抬高）', rn.gasAtten < old.g
 {
   const g = core.calculateRainAttenuation({
     lat: 11, lon: 111, satLon: 125, freq: 14.5, pol: 'C', diameter: 13, efficiency: 60,
-    availability: 99, rainRate: 0, systemNoiseTemp: 121, direction: 'down', altitude: 0, feederLoss: 0
+    availability: 99, systemNoiseTemp: 121, direction: 'down', altitude: 0, feederLoss: 0
   });
   ok('GEO 锚点不受影响（s8 = null）', !g.error && g.s8 === null);
   approx('GEO 锚点仰角 ≈ 69.19°', g.elevation, 69.19, 0.2);

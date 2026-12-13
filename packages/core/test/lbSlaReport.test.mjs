@@ -113,7 +113,7 @@ ok('免责事件的三条合同惯例条款只列名（不编数）',
 
 // —— ③ 引用标准 ——
 const ids = (mm) => mm.refs.map((r) => r.id)
-ok('传播那几项恒有', ['ITU-R P.618-14', 'ITU-R P.837-7', 'ITU-R P.838-3'].every((x) => ids(m).indexOf(x) > -1))
+ok('传播那几项恒有', ['ITU-R P.618-14', 'ITU-R P.837-8', 'ITU-R P.838-3'].every((x) => ids(m).indexOf(x) > -1))
 ok('可用度与差错性能的口径基准恒有（S.579 / S.1062）',
   ids(m).some((x) => /S\.579/.test(x)) && ids(m).some((x) => /S\.1062/.test(x)))
 ok('月口径才列 P.841',

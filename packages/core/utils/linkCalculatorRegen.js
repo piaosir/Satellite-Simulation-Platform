@@ -118,6 +118,32 @@ function _art21RegenDownlink(d) {
 }
 
 // 把结果对象重标为再生式上行专属（合计 C/N = 直接合并的上行 C/(N+I)）。就地改写并返回。
+function _groundResult(data) {
+  const d = { ...data, ...data.exact };
+  Object.defineProperty(d, 'original', { value: data });
+  return d;
+}
+
+// A regenerative hop has its own carrier, noise bandwidth and interference budget.
+function _finishGround(d, side) {
+  const cn = _num(d.carrierTotalCN);
+  const hz = _num(d.RXnoiseBW);
+  if (cn != null && hz != null) {
+    d.carrierTotalCN0 = d['actual' + side + 'CN0'] = cn + hz;
+    d.carrierTotalCT = d['actual' + side + 'CT'] = cn + hz - 228.6;
+  }
+  const exact = {};
+  for (const [key, x] of Object.entries(d)) {
+    if (typeof x !== 'number') continue;
+    if (!Number.isFinite(x)) { d[key] = null; continue; }
+    exact[key] = x;
+    if (d.original.exact?.[key] === x) d[key] = d.original[key];
+    else d[key] = x.toFixed(3 + FX);
+  }
+  Object.defineProperty(d, 'exact', { value: exact, enumerable: true });
+  return d;
+}
+
 function _reframeUplinkOnly(d, sat) {
   _art21Clear(d);
   const thr = _num(d.thresholdCN);
@@ -125,24 +151,24 @@ function _reframeUplinkOnly(d, sat) {
   let upCN = _regenUplinkCN(d, sat);
   if (upCN == null) upCN = _num(d.uplinkCN);
   if (upCN != null) {
-    d.uplinkCN = upCN.toFixed(2 + FX);
-    d.uplinkWithIslCN = upCN.toFixed(2 + FX);   // 再生无 ISL：含 ISL 值退化为 uplinkCN
-    d.carrierTotalCN = upCN.toFixed(2 + FX);
+    d.uplinkCN = upCN;
+    d.uplinkWithIslCN = upCN;   // 再生无 ISL：含 ISL 值退化为 uplinkCN
+    d.carrierTotalCN = upCN;
     // 上行干扰等效 C/I（= 直接合并总 C/I），供瀑布「干扰损失」与详情展示
     const intfLin = _regenIntfLinear(d, sat);
-    d.uplinkInterferenceCN = intfLin > 0 ? (-10 * Math.log10(intfLin)).toFixed(2 + FX) : '';
+    d.uplinkInterferenceCN = intfLin > 0 ? (-10 * Math.log10(intfLin)) : '';
     if (thr != null) {
       const m = upCN - thr;
-      d.linkmargin = m.toFixed(2 + FX);
-      d.marginResult = m.toFixed(2 + FX);
+      d.linkmargin = m;
+      d.marginResult = m;
       // Eb/N₀·Es/N₀ 实际值 = 门限值 + 再生单侧余量（覆盖引擎按弯管合成余量算出的陈旧字段，
       // 否则表内出现 Eb/N₀ ≠ 门限 Eb/N₀ + 系统余量 的自相矛盾）
       const ebnoThr = _num(d.ebnoResult), esnoThr = _num(d.esnoResult);
-      if (ebnoThr != null) d.ebnoActualResult = (ebnoThr + m).toFixed(2 + FX);
-      if (esnoThr != null) d.esnoActualResult = (esnoThr + m).toFixed(2 + FX);
+      if (ebnoThr != null) d.ebnoActualResult = (ebnoThr + m);
+      if (esnoThr != null) d.esnoActualResult = (esnoThr + m);
       // 3GPP NTN 的 snr 行同理（DVB 行 snrThresholdEffResult 是空串，_num 给 null，这一行不动）
       const snrThr = _num(d.snrThresholdEffResult);
-      if (snrThr != null) d.snrActualResult = (snrThr + m).toFixed(2 + FX);
+      if (snrThr != null) d.snrActualResult = (snrThr + m);
     }
   }
   // 再生式：上行与下行彻底解耦，系统可用度就是上行可用度——弯管的「上行×下行」联合可用度
@@ -152,8 +178,8 @@ function _reframeUplinkOnly(d, sat) {
     d.systemAvailabilityResult = upAvail.toFixed(5 + FX);
     const unavail = (100 - upAvail) / 100;
     const interruptionMinutes = unavail * 365.25 * 24 * 60;
-    d.interruptionMinutes = interruptionMinutes.toFixed(2 + FX);
-    d.interruptionHours = (interruptionMinutes / 60).toFixed(2 + FX);
+    d.interruptionMinutes = interruptionMinutes;
+    d.interruptionHours = (interruptionMinutes / 60);
   }
   // 单程时延：引擎按弯管口径给的是「上行段 + 下行段」，再生上行只有上行这一跳 → 取上行段，下行段清空。
   // 窗口侧 regenModeScope.regenHopDelay 同口径（幂等）；参数扫描 / 地理场图直取引擎出参，也靠这里才对。
@@ -163,7 +189,7 @@ function _reframeUplinkOnly(d, sat) {
   d.downlinkCN = '';
   d.regenerative = true;
   d.linkType = 'uplink';
-  return d;
+  return _finishGround(d, 'Uplink');
 }
 
 // 计算方式求解（再生式上行）。opt: { mode:'margin'|'power', powerW }
@@ -179,8 +205,8 @@ function computeRegenUplinkMode(satParams, inputs, opt) {
     if (!(w > 0)) return { success: false, message: '功放功率(W) 无效' };
     const r = modeSolver.computeLinkModeNGSO(sp, inp, { mode: 'power', powerW: w, captureInputs: opt.captureInputs });
     if (!r || !r.success) return r;
-    const d = _reframeUplinkOnly(r.data, sp);
-    return { success: true, data: d, mode: 'power', resolvedMargin: _num(d.linkmargin), ..._capturedInputs(r, sp) };
+    const d = _reframeUplinkOnly(_groundResult(r.data), sp);
+    return { success: true, data: d, mode: 'power', resolvedMargin: _num(d.exact?.linkmargin ?? d.linkmargin), ..._capturedInputs(r, sp) };
   }
 
   // margin：目标上行余量 M → 反解所需热噪声 C/N → 求所需功放 W → 以 power 模式重算得到自洽结果
@@ -188,14 +214,14 @@ function computeRegenUplinkMode(satParams, inputs, opt) {
   const targetMargin = isNaN(M) ? 3 : M;
   const base = modeSolver.computeLinkModeNGSO(sp, inp, { mode: 'margin', captureInputs: opt.captureInputs });
   if (!base || !base.success) return base;
-  const d0 = base.data;
+  const d0 = _groundResult(base.data);
   const thermal0 = _num(d0.uplinkThermalCN);         // 基准热噪声 C/N（随功放 1:1 平移）
   const thr0 = _num(d0.thresholdCN);
   const paDb0 = _num(d0.paRecommendationdBResult);   // 基准功放建议功率(dBW)
   if (thermal0 == null || thr0 == null || paDb0 == null) {
     // 兜底：基准量无法解析 → 直接把基准结果按再生口径重标（几何/参数异常时不致崩）
     const dd = _reframeUplinkOnly(d0, sp);
-    return { success: true, data: dd, mode: 'margin', resolvedMargin: _num(dd.linkmargin), ..._capturedInputs(base, sp, targetMargin) };
+    return { success: true, data: dd, mode: 'margin', resolvedMargin: _num(dd.exact?.linkmargin ?? dd.linkmargin), ..._capturedInputs(base, sp, targetMargin) };
   }
   // 直接合并反解：目标 C/(N+I) = 门限 + 余量 → 所需热噪声线性份额 = 目标线性 − 干扰线性
   const intfLin = _regenIntfLinear(d0, sp);
@@ -204,19 +230,19 @@ function computeRegenUplinkMode(satParams, inputs, opt) {
   if (!(thermalLinNeeded > 0)) {
     // 目标 C/(N+I) 高于干扰底噪 C/I（增益再大也够不到）——回退到基准并如实反标可达余量
     const dd = _reframeUplinkOnly(d0, sp);
-    return { success: true, data: dd, mode: 'margin', resolvedMargin: _num(dd.linkmargin), ..._capturedInputs(base, sp, targetMargin) };
+    return { success: true, data: dd, mode: 'margin', resolvedMargin: _num(dd.exact?.linkmargin ?? dd.linkmargin), ..._capturedInputs(base, sp, targetMargin) };
   }
   const thermalCNNeeded = -10 * Math.log10(thermalLinNeeded);
   const deltaDb = thermalCNNeeded - thermal0;        // 热噪声需平移量 = 功放需平移量(dB，1:1)
   const reqW = Math.pow(10, (paDb0 + deltaDb) / 10);
   if (!(reqW > 0) || !isFinite(reqW)) {
     const dd = _reframeUplinkOnly(d0, sp);
-    return { success: true, data: dd, mode: 'margin', resolvedMargin: _num(dd.linkmargin), ..._capturedInputs(base, sp, targetMargin) };
+    return { success: true, data: dd, mode: 'margin', resolvedMargin: _num(dd.exact?.linkmargin ?? dd.linkmargin), ..._capturedInputs(base, sp, targetMargin) };
   }
   const r = modeSolver.computeLinkModeNGSO(sp, inp, { mode: 'power', powerW: reqW, captureInputs: opt.captureInputs });
   if (!r || !r.success) return r;
-  const d = _reframeUplinkOnly(r.data, sp);
-  return { success: true, data: d, mode: 'margin', resolvedMargin: _num(d.linkmargin), ..._capturedInputs(r, sp, targetMargin) };
+  const d = _reframeUplinkOnly(_groundResult(r.data), sp);
+  return { success: true, data: d, mode: 'margin', resolvedMargin: _num(d.exact?.linkmargin ?? d.linkmargin), ..._capturedInputs(r, sp, targetMargin) };
 }
 
 // ==================== 再生式下行（广播）====================
@@ -226,7 +252,7 @@ function computeRegenUplinkMode(satParams, inputs, opt) {
 //
 // 实现：复用 NGSO 引擎跑一次拿「下行功率链」全部损耗与几何中间量（EIRPs/下行FSL/大气/雨/云/综合损耗/
 // 引擎 gOverTe/雨致 G/T 劣化/载波噪声带宽），再按再生口径自行重算下行热噪声 C/N：
-//   downlinkThermalCN = 卫星下行 EIRP − 下行FSL − 大气 − 雨衰 − 云衰 − 综合损耗 + G/T − 雨致G/T劣化 + 228.6 − 10lgB
+//   downlinkThermalCN = 卫星下行 EIRP − 下行FSL − 总大气衰减 − 综合损耗 + G/T − 雨致G/T劣化 + 228.6 − 10lgB
 // 与 NGSO 弯管的下行热噪声相比有两处关键差异（再生式必须的）：
 //   · 用卫星 EIRP（EIRPs）直发，去掉转发器 OBO/容量回退（弯管 cLevelAtGround 用 transponderOutputEIRP——
 //     再生无转发器，卫星下行 EIRP 就是单载波直发电平）；
@@ -257,12 +283,10 @@ function _regenDownlinkThermalCN(d, gtEff) {
   const fsl = _num(d.downlinkFSLResult);
   const noiseBW = _num(d.RXnoiseBW);
   if (eirp == null || fsl == null || noiseBW == null || gtEff == null || !isFinite(gtEff)) return null;
-  const atm = _num(d.downlinkAtmosphericAttenuationResult) || 0;
-  const rain = _num(d.downlinkRainAttenuationResult) || 0;
-  const cloud = _num(d.downlinkCloudAttenuation) || 0;
+  const atm = _num(d.downlinkTotalAttenuationResult);
   const misc = _num(d.downlinkMiscLossResult) || 0;
   const gtDeg = _num(d.gOverTdegradationResult) || 0;             // 雨致 G/T 劣化（噪温模式恒计入）
-  const cLevelAtGround = eirp - fsl - atm - rain - cloud - misc;  // 卫星下行 EIRP 到地面载波电平
+  const cLevelAtGround = eirp - fsl - atm - misc;  // 卫星下行 EIRP 到地面载波电平
   return cLevelAtGround + gtEff - gtDeg + 228.6 - noiseBW;        // −k = +228.6 (dBW/K/Hz)
 }
 
@@ -285,11 +309,9 @@ function _regenDownlinkPsdPfd(d) {
   const fsl = _num(d.downlinkFSLResult);
   const lambda = _num(d.rxWavelengthResult);
   if (eirp != null && fsl != null && lambda != null && lambda > 0) {
-    const atm = _num(d.downlinkAtmosphericAttenuationResult) || 0;
-    const rain = _num(d.downlinkRainAttenuationResult) || 0;   // 再生下行永远计下行雨衰
-    const cloud = _num(d.downlinkCloudAttenuation) || 0;
+    const atm = _num(d.downlinkTotalAttenuationResult);
     const misc = _num(d.downlinkMiscLossResult) || 0;
-    const cLevelAtGround = eirp - fsl - atm - rain - cloud - misc;
+    const cLevelAtGround = eirp - fsl - atm - misc;
     const unitAreaGain = 10 * Math.log10(4 * Math.PI / (lambda * lambda));
     out.pfd = cLevelAtGround + unitAreaGain;
   }
@@ -298,38 +320,42 @@ function _regenDownlinkPsdPfd(d) {
 
 // 把结果对象重标为再生式下行专属（合计 C/N = 直接合并的下行 C/(N+I)）。就地改写并返回。
 function _reframeDownlinkOnly(d, sat, gtEff) {
+  d.downlinkAppliedAttenuationResult = d.downlinkTotalAttenuationResult;
+  d.downlinkCarrierLevel = d.EIRPsResult - d.downlinkTotalPathLossResult;
   const thr = _num(d.thresholdCN);
   // 有效 G/T：引擎 gOverTe（由天线/噪温/馈线算得；gtEff 缺失时兜底用引擎值）
   const gt = (gtEff != null && isFinite(gtEff)) ? gtEff : _num(d.gOverTeResult);
-  if (gt != null) d.gOverTeResult = gt.toFixed(2 + FX);   // 回填「实际所用 G/T」，供瀑布/详情展示
+  d.appliedGtLossResult = d.gOverTdegradationResult;
+  if (gt != null) d.wetGTResult = gt - d.appliedGtLossResult;
+  if (gt != null) d.gOverTeResult = gt;   // 回填「实际所用 G/T」，供瀑布/详情展示
   // 下行热噪声 C/N（再生口径重算）。缺关键量时兜底用引擎值。
   let thermal = _regenDownlinkThermalCN(d, gt);
   if (thermal == null) thermal = _num(d.downlinkThermalCN);
   if (thermal != null) {
     const intfLin = _regenDnIntfLinear(d, sat);
     const dnCN = -10 * Math.log10(Math.pow(10, -thermal / 10) + intfLin);
-    d.downlinkThermalCN = thermal.toFixed(2 + FX);
-    d.downlinkInterferenceCN = intfLin > 0 ? (-10 * Math.log10(intfLin)).toFixed(2 + FX) : '';
-    d.downlinkCN = dnCN.toFixed(2 + FX);
-    d.carrierTotalCN = dnCN.toFixed(2 + FX);
-    d.uplinkWithIslCN = dnCN.toFixed(2 + FX);   // 再生无上行/ISL：退化字段对齐下行合计
+    d.downlinkThermalCN = thermal;
+    d.downlinkInterferenceCN = intfLin > 0 ? (-10 * Math.log10(intfLin)) : '';
+    d.downlinkCN = dnCN;
+    d.carrierTotalCN = dnCN;
+    d.uplinkWithIslCN = dnCN;   // 再生无上行/ISL：退化字段对齐下行合计
     if (thr != null) {
       const m = dnCN - thr;
-      d.linkmargin = m.toFixed(2 + FX);
-      d.marginResult = m.toFixed(2 + FX);
+      d.linkmargin = m;
+      d.marginResult = m;
       // Eb/N₀·Es/N₀ 实际值 = 门限值 + 再生单侧余量（覆盖引擎弯管口径的陈旧字段，保表内自洽）
       const ebnoThr = _num(d.ebnoResult), esnoThr = _num(d.esnoResult);
-      if (ebnoThr != null) d.ebnoActualResult = (ebnoThr + m).toFixed(2 + FX);
-      if (esnoThr != null) d.esnoActualResult = (esnoThr + m).toFixed(2 + FX);
+      if (ebnoThr != null) d.ebnoActualResult = (ebnoThr + m);
+      if (esnoThr != null) d.esnoActualResult = (esnoThr + m);
       // 3GPP NTN 的 snr 行同理（DVB 行 snrThresholdEffResult 是空串，_num 给 null，这一行不动）
       const snrThr = _num(d.snrThresholdEffResult);
-      if (snrThr != null) d.snrActualResult = (snrThr + m).toFixed(2 + FX);
+      if (snrThr != null) d.snrActualResult = (snrThr + m);
     }
   }
   // 卫星功率谱密度 / 到达地面 PFD（再生口径：卫星下行 EIRP 直发）——就地覆盖引擎弯管值（用转发器输出 EIRP 算得，再生不适用）
   const pp = _regenDownlinkPsdPfd(d);
-  if (pp.psd != null && isFinite(pp.psd)) d.satellitePSDResult = pp.psd.toFixed(2 + FX);
-  if (pp.pfd != null && isFinite(pp.pfd)) d.arrivalPFDAtGroundResult = pp.pfd.toFixed(2 + FX);
+  if (pp.psd != null && isFinite(pp.psd)) d.satellitePSDResult = pp.psd;
+  if (pp.pfd != null && isFinite(pp.pfd)) d.arrivalPFDAtGroundResult = pp.pfd;
   _art21RegenDownlink(d);   // RR Art.21 自由空间 PFD 与余量同样换成卫星下行 EIRP 直发
   // 再生式：上行与下行彻底解耦，系统可用度就是下行可用度（弯管的「上行×下行」联合可用度不成立）。
   const dnAvail = _num(d.downlinkAvailabilityResult);
@@ -337,8 +363,8 @@ function _reframeDownlinkOnly(d, sat, gtEff) {
     d.systemAvailabilityResult = dnAvail.toFixed(5 + FX);
     const unavail = (100 - dnAvail) / 100;
     const interruptionMinutes = unavail * 365.25 * 24 * 60;
-    d.interruptionMinutes = interruptionMinutes.toFixed(2 + FX);
-    d.interruptionHours = (interruptionMinutes / 60).toFixed(2 + FX);
+    d.interruptionMinutes = interruptionMinutes;
+    d.interruptionHours = (interruptionMinutes / 60);
   }
   // 单程时延：同上行，再生下行只有下行这一跳 → 取下行段，上行段清空
   if (d.linkDelayDownResult != null && d.linkDelayDownResult !== '') d.linkDelayResult = d.linkDelayDownResult;
@@ -347,7 +373,7 @@ function _reframeDownlinkOnly(d, sat, gtEff) {
   d.uplinkCN = '';
   d.regenerative = true;
   d.linkType = 'downlink';
-  return d;
+  return _finishGround(d, 'Downlink');
 }
 
 // 计算方式求解（再生式下行）。opt: { mode:'power'|'margin' }
@@ -363,7 +389,7 @@ function computeRegenDownlinkMode(satParams, inputs, opt) {
   // 跑一次 NGSO 引擎拿下行损耗/几何中间量（上行 PA 自动解，不参与）
   const base = modeSolver.computeLinkModeNGSO(sp, inp, { mode: 'margin', captureInputs: opt.captureInputs });
   if (!base || !base.success) return base;
-  const d0 = base.data;
+  const d0 = _groundResult(base.data);
   const gtEff = _num(d0.gOverTeResult);          // 噪温模式：引擎 gOverTe（天线/噪温/馈线算得）
 
   const mode = opt.mode === 'margin' ? 'margin' : 'power';
@@ -377,7 +403,7 @@ function computeRegenDownlinkMode(satParams, inputs, opt) {
     const gtPin = _num(opt.gtDb);
     const gt = (gtPin != null && isFinite(gtPin)) ? gtPin : gtEff;
     const d = _reframeDownlinkOnly(d0, sp, gt);
-    return { success: true, data: d, mode: 'power', resolvedMargin: _num(d.linkmargin), resolvedGT: gt, ..._capturedInputs(base, sp) };
+    return { success: true, data: d, mode: 'power', resolvedMargin: _num(d.exact?.linkmargin ?? d.linkmargin), resolvedGT: gt, ..._capturedInputs(base, sp) };
   }
 
   // margin：目标下行余量 M → 反解所需有效 G/T
@@ -387,7 +413,7 @@ function computeRegenDownlinkMode(satParams, inputs, opt) {
   const thermal0 = _regenDownlinkThermalCN(d0, gtEff);
   if (thr0 == null || thermal0 == null || gtEff == null) {
     const dd = _reframeDownlinkOnly(d0, sp, gtEff);
-    return { success: true, data: dd, mode: 'margin', resolvedMargin: _num(dd.linkmargin), resolvedGT: gtEff, ..._capturedInputs(base, sp, targetMargin) };
+    return { success: true, data: dd, mode: 'margin', resolvedMargin: _num(dd.exact?.linkmargin ?? dd.linkmargin), resolvedGT: gtEff, ..._capturedInputs(base, sp, targetMargin) };
   }
   // 直接合并反解：目标 C/(N+I) = 门限 + 余量 → 所需热噪声线性份额 = 目标线性 − 干扰线性
   const intfLin = _regenDnIntfLinear(d0, sp);
@@ -396,12 +422,12 @@ function computeRegenDownlinkMode(satParams, inputs, opt) {
   if (!(thermalLinNeeded > 0)) {
     // 目标高于干扰底噪 C/I（G/T 再大也够不到）——回退基准并如实反标可达余量
     const dd = _reframeDownlinkOnly(d0, sp, gtEff);
-    return { success: true, data: dd, mode: 'margin', resolvedMargin: _num(dd.linkmargin), resolvedGT: gtEff, ..._capturedInputs(base, sp, targetMargin) };
+    return { success: true, data: dd, mode: 'margin', resolvedMargin: _num(dd.exact?.linkmargin ?? dd.linkmargin), resolvedGT: gtEff, ..._capturedInputs(base, sp, targetMargin) };
   }
   const thermalNeeded = -10 * Math.log10(thermalLinNeeded);
   const gtNeeded = gtEff + (thermalNeeded - thermal0);   // 热噪声需平移量 = G/T 需平移量（dB，1:1）
   const d = _reframeDownlinkOnly(d0, sp, gtNeeded);
-  return { success: true, data: d, mode: 'margin', resolvedMargin: _num(d.linkmargin), resolvedGT: gtNeeded, ..._capturedInputs(base, sp, targetMargin) };
+  return { success: true, data: d, mode: 'margin', resolvedMargin: _num(d.exact?.linkmargin ?? d.linkmargin), resolvedGT: gtNeeded, ..._capturedInputs(base, sp, targetMargin) };
 }
 
 // ==================== 再生式星间链路（微波 ISL）====================
@@ -448,7 +474,7 @@ function _reframeIslOnly(d, availPct) {
     d.uplinkWithIslCN = islCN.toFixed(2 + FX);
     if (thr != null) {
       const m = islCN - thr;
-      d.linkmargin = m.toFixed(2 + FX);
+      d.linkmargin = m;
       d.marginResult = m.toFixed(2 + FX);
       // Eb/N₀·Es/N₀ 实际值 = 门限值 + ISL 单跳余量（覆盖引擎弯管口径的陈旧字段，保表内自洽）
       const ebnoThr = _num(d.ebnoResult), esnoThr = _num(d.esnoResult);

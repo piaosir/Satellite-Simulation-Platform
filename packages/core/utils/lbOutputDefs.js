@@ -43,24 +43,24 @@ const OUTPUT_GROUPS = [
     key: 'quality', title: '链路质量', titleEn: 'Link Quality',
     items: [
       { key: 'linkmargin', label: '链路余量', labelEn: 'Link Margin', unit: 'dB', crit: 0, good: 'above', geoSide: 'both', geoField: true },
-      { key: 'carrierTotalCN', label: '合计 C/N', labelEn: 'Combined C/N', unit: 'dB', geoSide: 'both', geoField: true },
+      { key: 'carrierTotalCN', label: '合计 C/(N+I)', labelEn: 'Combined C/(N+I)', unit: 'dB', geoSide: 'both', geoField: true },
       { key: 'thresholdCN', label: '门限 C/N', labelEn: 'Threshold C/N', unit: 'dB' },
-      { key: 'uplinkCN', label: '上行 C/N', labelEn: 'Uplink C/N', unit: 'dB', geoSide: 'both', geoField: true },
-      { key: 'downlinkCN', label: '下行 C/N', labelEn: 'Downlink C/N', unit: 'dB', geoSide: 'both', geoField: true },
+      { key: 'uplinkCN', label: '上行 C/(N+I)', labelEn: 'Uplink C/(N+I)', unit: 'dB', geoSide: 'both', geoField: true },
+      { key: 'downlinkCN', label: '下行 C/(N+I)', labelEn: 'Downlink C/(N+I)', unit: 'dB', geoSide: 'both', geoField: true },
       { key: 'uplinkThermalCN', label: '上行 C/N（热噪声）', labelEn: 'Uplink C/N (Thermal)', unit: 'dB', geoSide: 'both' },
       { key: 'downlinkThermalCN', label: '下行 C/N（热噪声）', labelEn: 'Downlink C/N (Thermal)', unit: 'dB', geoSide: 'both' },
       { key: 'uplinkInterferenceCN', label: '上行 C/I', labelEn: 'Uplink C/I', unit: 'dB', geoSide: 'both' },
       { key: 'downlinkInterferenceCN', label: '下行 C/I', labelEn: 'Downlink C/I', unit: 'dB', geoSide: 'both' },
-      { key: 'ebnoActualResult', label: 'Eb/N₀（实际）', labelEn: 'Eb/N₀ (Actual)', unit: 'dB', geoSide: 'both', geoField: true },
-      { key: 'esnoActualResult', label: 'Es/N₀（实际）', labelEn: 'Es/N₀ (Actual)', unit: 'dB', geoSide: 'both' },
+      { key: 'ebnoActualResult', label: 'Eb/(N₀+I₀)（实际）', labelEn: 'Eb/(N₀+I₀) (Actual)', unit: 'dB', geoSide: 'both', geoField: true },
+      { key: 'esnoActualResult', label: 'Es/(N₀+I₀)（实际）', labelEn: 'Es/(N₀+I₀) (Actual)', unit: 'dB', geoSide: 'both' },
       // 3GPP NTN（snr 口径）三列：与上面那两行是同一个物理量，只是按体制换了名字与噪声带宽的取法
       // ——每 RE SNR ≡ Es/N₀ ≡ 占用带宽内的 C/N。DVB 各体制这三列恒为空，故都不默认勾选。
       { key: 'snrThresholdEffResult', label: '门限 SNR', labelEn: 'Threshold SNR', unit: 'dB' },
       // 门限那一列的目标 BLER：3GPP 各表恒 10% 首传。DVB 行为空（那条链谈的是误码率）。
       { key: 'phyBlerResult', label: '目标 BLER', labelEn: 'Target BLER', unit: '%' },
       { key: 'snrActualResult', label: 'SNR（实际）', labelEn: 'SNR (Actual)', unit: 'dB', geoSide: 'both' },
-      { key: 'carrierTotalCN0', label: '合计 C/N₀', labelEn: 'Combined C/N₀', unit: 'dBHz', geoSide: 'both' },
-      { key: 'totalCN0Result', label: '总 C/N₀（含干扰）', labelEn: 'Total C/N₀ (incl. Interference)', unit: 'dBHz', geoSide: 'both' }
+      { key: 'carrierTotalCN0', label: '合计 C/(N₀+I₀)', labelEn: 'Combined C/(N₀+I₀)', unit: 'dB·Hz', geoSide: 'both' },
+      { key: 'totalCN0Result', label: '总 C/(N₀+I₀)（含干扰）', labelEn: 'Total C/(N₀+I₀) (incl. Interference)', unit: 'dB·Hz', geoSide: 'both' }
     ]
   },
   {
@@ -70,12 +70,12 @@ const OUTPUT_GROUPS = [
     // 表里照常逐行给，只是不列进「场」下拉。
     key: 'resource', title: '资源占用', titleEn: 'Resource Usage',
     items: [
-      { key: 'powerUsageRatio', label: '功率占用', labelEn: 'Power Usage', unit: '%', crit: 100, good: 'below', geoSide: 'both' },
-      { key: 'bandwidthUsageRatio', label: '带宽占用', labelEn: 'Bandwidth Usage', unit: '%', crit: 100, good: 'below' },
+      { key: 'powerUsageRatio', label: '功率占用率', labelEn: 'Power Usage', unit: '%', crit: 100, good: 'below', geoSide: 'both' },
+      { key: 'bandwidthUsageRatio', label: '带宽占用率', labelEn: 'Bandwidth Usage', unit: '%', crit: 100, good: 'below' },
       { key: 'allocBandwidthResult', label: '分配带宽', labelEn: 'Allocated Bandwidth', unit: 'kHz' },
-      { key: 'PowerBWResult', label: '功率带宽', labelEn: 'Power Bandwidth', unit: 'kHz', geoSide: 'both' },
+      { key: 'PowerBWResult', label: '功率等效带宽', labelEn: 'Power-equivalent bandwidth', unit: 'kHz', geoSide: 'both' },
       { key: 'maxCarrierCount', label: '最大载波数', labelEn: 'Max Carrier Count', unit: '', geoSide: 'both' },
-      { key: 'spectralEfficiencyResult', label: '频谱效率', labelEn: 'Spectral Efficiency', unit: 'bps/Hz' },
+      { key: 'spectralEfficiencyResult', label: '频谱效率', labelEn: 'Spectral Efficiency', unit: 'bit/s/Hz' },
       { key: 'symbolRateResult', label: '符号速率', labelEn: 'Symbol Rate', unit: 'kBaud' },
       // 3GPP NTN：占用带宽 B_occ = N_RB×12×SCS，它同时【就是】这条链路的噪声带宽。
       // 与通用列 noiseBW（DVB 行 = 符号率）刻意分成两列：那一列对所有体制都有值、叫「噪声带宽」；
@@ -100,8 +100,8 @@ const OUTPUT_GROUPS = [
       // 就是它——铺成平面看得见哪片站址会顶到门限。上行那条在固定带宽下是发信站 EIRP 平移
       // 一个常数（同形），照列不误：合不合规看的是这条线本身落在哪，不是它的形状。
       { key: 'stationPSDResult', label: '发信站功率谱密度', labelEn: 'Tx Station PSD', unit: 'dBW/Hz', geoSide: 'both', geoField: true },
-      { key: 'arrivalPFDAtSatelliteResult', label: '到达卫星通量密度', labelEn: 'PFD at Satellite', unit: 'dBW/m²', geoSide: 'both', geoField: true },
-      { key: 'arrivalPFDAtGroundResult', label: '到达地面通量密度', labelEn: 'PFD at Ground', unit: 'dBW/m²', geoSide: 'both', geoField: true },
+      { key: 'arrivalPFDAtSatelliteResult', label: '到达卫星功率通量密度', labelEn: 'PFD at Satellite', unit: 'dBW/m²', geoSide: 'both', geoField: true },
+      { key: 'arrivalPFDAtGroundResult', label: '到达地面功率通量密度', labelEn: 'PFD at Ground', unit: 'dBW/m²', geoSide: 'both', geoField: true },
       // RR Art.21 Table 21-4（RR 2024）：自由空间口径、参考带宽内的到达 PFD 与其限值 / 余量（itu/art21.js；RR 在该频段
       // 无限值时为空）。限值只随收信站变（到达角 = 收信站仰角，区域限定按收信站位置）；余量跨 0 即超出 RR 限值——
       // 客观门限（crit 0），铺成地理场图就是「收信站搬到哪儿会超 Art.21」的全覆盖校核。
@@ -111,40 +111,46 @@ const OUTPUT_GROUPS = [
       { key: 'transponderOutputEIRP', label: '转发器输出 EIRP', labelEn: 'Transponder Output EIRP', unit: 'dBW', geoSide: 'both' },
       // 「旁瓣 EIRP」已随邻星离轴口径整组移除（2026-08-07）：它由 deltaTheta 派生，而平台三窗
       // 从来没有那个输入框，引擎只能靠空值回退硬造角度 —— 详见 linkCalculator.js 同日注释。
-      { key: 'satellitePSDResult', label: '卫星功率谱密度', labelEn: 'Satellite PSD', unit: 'dBW/Hz', geoSide: 'both', geoField: true }
+      { key: 'satellitePSDResult', label: '下行 EIRP 谱密度', labelEn: 'Satellite PSD', unit: 'dBW/Hz', geoSide: 'both', geoField: true }
     ]
   },
   {
     key: 'propagation', title: '传播', titleEn: 'Propagation',
     items: [
+      ...require('./itu/pathFields.json').slice(0, 5).flatMap(([suffix, zh, en, unit]) =>
+        ['uplink', 'downlink'].map(side => ({
+          key: side + suffix + 'Result', unit, geoField: true, geoSide: side === 'uplink' ? 'tx' : 'rx',
+          label: (side === 'uplink' ? '上行' : '下行') + zh,
+          labelEn: (side === 'uplink' ? 'Uplink ' : 'Downlink ') + en.toLowerCase()
+        }))),
       { key: 'uplinkFSLResult', label: '上行自由空间损耗', labelEn: 'Uplink Free Space Loss', unit: 'dB', geoSide: 'tx', geoField: true },
       { key: 'downlinkFSLResult', label: '下行自由空间损耗', labelEn: 'Downlink Free Space Loss', unit: 'dB', geoSide: 'rx', geoField: true },
-      { key: 'uplinkRainAttenuation', label: '上行雨衰 P.618', labelEn: 'Uplink Rain Attenuation P.618', unit: 'dB', geoSide: 'tx', geoField: true },
-      { key: 'downlinkRainAttenuationResult', label: '下行雨衰 P.618', labelEn: 'Downlink Rain Attenuation P.618', unit: 'dB', geoSide: 'rx', geoField: true },
+      { key: 'uplinkRainAttenuation', label: '上行降雨衰减', labelEn: 'Uplink Rain attenuation', unit: 'dB', geoSide: 'tx', geoField: true },
+      { key: 'downlinkRainAttenuationResult', label: '下行降雨衰减', labelEn: 'Downlink Rain attenuation', unit: 'dB', geoSide: 'rx', geoField: true },
       { key: 'uplinkRainHeightResult', label: '上行雨高', labelEn: 'Uplink Rain Height', unit: 'km', geoSide: 'tx', geoField: true },
       { key: 'downlinkRainHeightResult', label: '下行雨高', labelEn: 'Downlink Rain Height', unit: 'km', geoSide: 'rx', geoField: true },
-      { key: 'uplinkCloudAttenuation', label: '上行云衰 P.840', labelEn: 'Uplink Cloud Attenuation P.840', unit: 'dB', geoSide: 'tx', geoField: true },
-      { key: 'downlinkCloudAttenuation', label: '下行云衰 P.840', labelEn: 'Downlink Cloud Attenuation P.840', unit: 'dB', geoSide: 'rx', geoField: true },
-      { key: 'uplinkAtmosphericAttenuationResult', label: '上行大气衰减 P.676', labelEn: 'Uplink Atmospheric Attenuation P.676', unit: 'dB', geoSide: 'tx', geoField: true },
-      { key: 'downlinkAtmosphericAttenuationResult', label: '下行大气衰减 P.676', labelEn: 'Downlink Atmospheric Attenuation P.676', unit: 'dB', geoSide: 'rx', geoField: true },
-      { key: 'uplinkScintillationResult', label: '上行闪烁 P.618', labelEn: 'Uplink Scintillation P.618', unit: 'dB', geoSide: 'tx', geoField: true },
-      { key: 'downlinkScintillationResult', label: '下行闪烁 P.618', labelEn: 'Downlink Scintillation P.618', unit: 'dB', geoSide: 'rx', geoField: true },
+      { key: 'uplinkCloudAttenuation', label: '上行云雾衰减', labelEn: 'Uplink Cloud and fog attenuation', unit: 'dB', geoSide: 'tx', geoField: true },
+      { key: 'downlinkCloudAttenuation', label: '下行云雾衰减', labelEn: 'Downlink Cloud and fog attenuation', unit: 'dB', geoSide: 'rx', geoField: true },
+      { key: 'uplinkAtmosphericAttenuationResult', label: '上行大气气体吸收衰减', labelEn: 'Uplink Gaseous attenuation', unit: 'dB', geoSide: 'tx', geoField: true },
+      { key: 'downlinkAtmosphericAttenuationResult', label: '下行大气气体吸收衰减', labelEn: 'Downlink Gaseous attenuation', unit: 'dB', geoSide: 'rx', geoField: true },
+      { key: 'uplinkScintillationResult', label: '上行对流层闪烁衰落深度', labelEn: 'Uplink Tropospheric scintillation fade depth', unit: 'dB', geoSide: 'tx', geoField: true },
+      { key: 'downlinkScintillationResult', label: '下行对流层闪烁衰落深度', labelEn: 'Downlink Tropospheric scintillation fade depth', unit: 'dB', geoSide: 'rx', geoField: true },
       // 「总衰减 AT(p)」= ITU-R P.618-14 §2.5 式(65)：AG + √((AR+AC)² + AS²)，含雨衰在内。
       // 曾标作「晴空总衰减」是错的——雨衰常是其中最大的一项（Ku 频段 99.9% 可用度下可占九成）。
-      { key: 'uplinkTotalAttenuationResult', label: '上行总衰减 AT(p)', labelEn: 'Uplink Total Attenuation AT(p)', unit: 'dB', geoSide: 'tx', geoField: true },
-      { key: 'downlinkTotalAttenuationResult', label: '下行总衰减 AT(p)', labelEn: 'Downlink Total Attenuation AT(p)', unit: 'dB', geoSide: 'rx', geoField: true }
+      { key: 'uplinkTotalAttenuationResult', label: '上行总大气衰减', labelEn: 'Uplink Total atmospheric attenuation', unit: 'dB', geoSide: 'tx', geoField: true },
+      { key: 'downlinkTotalAttenuationResult', label: '下行总大气衰减', labelEn: 'Downlink Total atmospheric attenuation', unit: 'dB', geoSide: 'rx', geoField: true }
     ]
   },
   {
     // 噪声与 G/T 全在收信站一端：系统噪温、天线噪温、雨致劣化算的都是接收系统。
     key: 'noise', title: '噪声与天线', titleEn: 'Noise & Antenna',
     items: [
-      { key: 'systemNoiseTempKResult', label: '收信站系统噪温', labelEn: 'Rx System Noise Temperature', unit: 'K', geoSide: 'rx', geoField: true },
-      { key: 'antennaNoiseTempResult', label: '收信站天线噪温', labelEn: 'Rx Antenna Noise Temperature', unit: 'K', geoSide: 'rx', geoField: true },
-      { key: 'cloudNoiseTempResult', label: '云噪声温度', labelEn: 'Cloud Noise Temperature', unit: 'K', geoSide: 'rx' },
-      { key: 'rainNoiseTempResult', label: '雨噪声温度', labelEn: 'Rain Noise Temperature', unit: 'K', geoSide: 'rx' },
+      { key: 'systemNoiseTempKResult', label: '收信站系统噪声温度', labelEn: 'Rx System Noise Temperature', unit: 'K', geoSide: 'rx', geoField: true },
+      { key: 'antennaNoiseTempResult', label: '收信站天线噪声温度', labelEn: 'Rx Antenna Noise Temperature', unit: 'K', geoSide: 'rx', geoField: true },
+      { key: 'cloudNoiseTempResult', label: '云雾噪声温度增量', labelEn: 'Cloud noise temperature increment', unit: 'K', geoSide: 'rx' },
+      { key: 'rainNoiseTempResult', label: '降雨噪声温度增量', labelEn: 'Rain noise temperature increment', unit: 'K', geoSide: 'rx' },
       { key: 'gOverTeResult', label: '收信站 G/T', labelEn: 'Rx Station G/T', unit: 'dB/K', geoSide: 'rx', geoField: true },
-      { key: 'gOverTdegradationResult', label: 'G/T 劣化（降雨）', labelEn: 'G/T Degradation (Rain)', unit: 'dB', geoSide: 'rx', geoField: true },
+      { key: 'gOverTdegradationResult', label: '接收系统 G/T 劣化量', labelEn: 'Receiving system G/T degradation', unit: 'dB', geoSide: 'rx', geoField: true },
       { key: 'txAntennaGainResult', label: '发信站天线增益', labelEn: 'Tx Station Antenna Gain', unit: 'dBi' },
       { key: 'rxAntennaGainResult', label: '收信站天线增益', labelEn: 'Rx Station Antenna Gain', unit: 'dBi' },
       { key: 'beamWidthResult', label: '发信站天线波束宽度', labelEn: 'Tx Station Antenna Beamwidth', unit: '°' }
@@ -168,7 +174,7 @@ const OUTPUT_GROUPS = [
     // 计算结果都直观（降雨率场就是一张雨区分布图），也便于核对联动到底取到了什么值。
     key: 'site', title: '站址地理量', titleEn: 'Site Geography',
     items: [
-      { key: 'siteRainRate', label: '降雨率 R0.01%', labelEn: 'Rain Rate R0.01%', unit: 'mm/h', geoSide: 'either', geoField: true },
+      { key: 'siteRainRate', label: '降雨率 R₀.₀₁%', labelEn: 'Rain Rate R0.01%', unit: 'mm/h', geoSide: 'either', geoField: true },
       { key: 'siteAltitude', label: '站点海拔', labelEn: 'Site Altitude', unit: 'm', geoSide: 'either', geoField: true }
     ]
   },

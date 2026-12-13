@@ -14,6 +14,8 @@ import { isUnitAdaptive } from './lbUnitMode.js'
 const on = (adaptive) => (adaptive === undefined ? isUnitAdaptive() : !!adaptive)
 
 const FAMILIES = {
+  bitRate: [['bit/s', 1], ['kbit/s', 1e3], ['Mbit/s', 1e6], ['Gbit/s', 1e9]],
+  baud: [['Bd', 1], ['kBd', 1e3], ['MBd', 1e6], ['GBd', 1e9]],
   Hz: [['Hz', 1], ['kHz', 1e3], ['MHz', 1e6], ['GHz', 1e9]],
   bps: [['bps', 1], ['kbps', 1e3], ['Mbps', 1e6], ['Gbps', 1e9]],
   sps: [['sps', 1], ['ksps', 1e3], ['Msps', 1e6], ['Gsps', 1e9]],
@@ -61,8 +63,9 @@ export function convertUnit(v, from, to) {
   if (from === to) return v
   if (from === 'dBW' && to === 'dBm') return v + 30
   if (from === 'dBm' && to === 'dBW') return v - 30
-  const a = UNIT_INDEX[from]
-  const b = UNIT_INDEX[to]
+  const aliases = { bps: 'bit/s', kbps: 'kbit/s', Mbps: 'Mbit/s', Gbps: 'Gbit/s', sps: 'Bd', ksps: 'kBd', Msps: 'MBd', Gsps: 'GBd' }
+  const a = UNIT_INDEX[aliases[from] || from]
+  const b = UNIT_INDEX[aliases[to] || to]
   if (!a || !b || a.fam !== b.fam) return null
   return v * a.f / b.f
 }

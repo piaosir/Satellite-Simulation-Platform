@@ -34,9 +34,8 @@ for (const mod of ['./linkCalculator.js', './linkCalculatorNGSO.js', './linkCalc
   } catch (e) { /* 该引擎不可用 */ }
 }
 
-let rainRate = null, elevation = null;
-try { rainRate = require('./rainRate.js'); } catch (e) { /* autoGeo 降级为不填 */ }
-try { elevation = require('./elevation.js'); } catch (e) { /* 同上 */ }
+const { rainRateAt, altitudeAt } = require('./itu/propagation.js');
+const { DEFAULT_SITE } = require('./defaultSite.js');
 
 const MAX_STEPS = 400;   // 与雨衰扫描同一上限：再密对着屏幕像素也分辨不出，纯浪费
 
@@ -71,26 +70,26 @@ function _solver(engine) {
 
 // 经纬度轴的联动重取（autoGeo）：改了站址就顺带把该站的降雨率与海拔按新坐标重查，
 // 与界面上经纬度失焦自动填值同一口径。哪一侧的站由自变量键名决定。
-function _applyAutoGeo(link, xKey) {
-  const rx = xKey === 'rxLatitude' || xKey === 'rxLongitude';
-  const lat = _num(rx ? link.rxLatitude : link.latitude);
-  const lon = _num(rx ? link.rxLongitude : link.longitude);
-  if (lat === null || lon === null) return;
-  try {
-    if (rainRate) {
-      const r = rainRate.queryRainRate(lat, lon);
-      if (r && Number.isFinite(r.rainRate)) link[rx ? 'rxRainRate' : 'rainRate'] = String(r.rainRate);
+function _autoGeo(enabled, axes) {
+  if (!enabled) return null;
+  const sides = new Set(axes.filter(a => a.geoKey).map(a => a.geoKey.startsWith('rx')));
+  if (!sides.size) return null;
+  const swept = new Set(axes.filter(a => a.target !== 'sat').flatMap(a => a.keys));
+  const coordinate = (x, fallback) => x == null || String(x).trim() === '' ? fallback : Number(x);
+  return function applyAutoGeo(link) {
+    for (const rx of sides) {
+      const lat = coordinate(rx ? link.rxLatitude : link.latitude, DEFAULT_SITE.lat);
+      const lon = coordinate(rx ? link.rxLongitude : link.longitude, DEFAULT_SITE.lon);
+      const rate = rx ? 'rxRainRate' : 'rainRate';
+      const height = rx ? 'rxAltitude' : 'altitude';
+      // 显式扫描的雨强、海拔是自变量，即使为 0 也不得被另一轴的地理联动覆盖。
+      if (!swept.has(rate)) link[rate] = String(rainRateAt(null, lat, lon));
+      if (!swept.has(height)) link[height] = String(altitudeAt(null, lat, lon));
     }
-  } catch (e) { /* 查不到就保持原值 */ }
-  try {
-    if (elevation) {
-      const el = elevation.queryElevation(lat, lon);
-      if (el && el.success && Number.isFinite(el.altitude)) link[rx ? 'rxAltitude' : 'altitude'] = String(el.altitude);
-    }
-  } catch (e) { /* 同上 */ }
+  };
 }
 
-// 经纬度轴：改了要顺带重取雨/海拔的那几个键（见 _applyAutoGeo）
+// 经纬度轴：改了要顺带重取雨/海拔的那几个键（见 _autoGeo）
 const GEO_KEYS = new Set(['latitude', 'longitude', 'rxLatitude', 'rxLongitude']);
 
 // —— 地理场的「卫星关联」（spec.geo）：覆盖门 + 方向图联动 ——
@@ -257,7 +256,7 @@ function _pinnedOpt(engine, solve, sat, link, opt) {
     if (gt === null) return { opt: Object.assign({}, opt, { mode: 'power' }), pin: { kind: 'gt' } };
     return { opt: Object.assign({}, opt, { mode: 'power', gtDb: gt }), pin: { kind: 'gt', gtDb: gt } };
   }
-  const w = okr ? _num(r.data.paRecommendation) : null;
+  const w = okr ? _num(r.data.exact?.paRecommendation ?? r.data.paRecommendation) : null;
   if (!(w > 0)) {
     // 基准链路都算不出来（参数不全/卫星不可见）→ 退回逐格重解，并如实说明，
     // 免得图上明明是另一种口径却不吭声
@@ -317,6 +316,7 @@ function sweepLink(spec) {
   for (const k of keys) series[k] = [];
 
   let ok = 0, fail = 0, firstMsg = '';
+  const applyAutoGeo = _autoGeo(spec.autoGeo, [ax]);
   _quiet(() => _precise(() => {
     for (let i = 0; i < steps; i++) {
       const xv = min + (max - min) * i / (steps - 1);
@@ -325,16 +325,17 @@ function sweepLink(spec) {
       const sat = Object.assign({}, baseSat);
       const link = Object.assign({}, baseLink);
       ax.write(sat, link, xv);
-      if (spec.autoGeo && ax.geoKey) _applyAutoGeo(link, ax.geoKey);
-
       let r = null;
-      try { r = solve(sat, link, baseOpt); } catch (e) { r = { success: false, message: e && e.message }; }
+      try {
+        if (applyAutoGeo) applyAutoGeo(link);
+        r = solve(sat, link, baseOpt);
+      } catch (e) { r = { success: false, message: e && e.message }; }
       // 卫星不可见的点断掉，不出数字（同链路表口径）——引擎在负仰角下照样能算完一整份预算，
       // 但那是把星地距离当成穿过地球的弦长算出来的，画进曲线就是一段假的
       if (r && r.success && r.data && _invisible(r.data)) r = { success: false, message: '卫星不可见（仰角为负）' };
       if (r && r.success && r.data) {
         ok++;
-        for (const k of keys) series[k].push(_num(r.data[k]));
+        for (const k of keys) series[k].push(_num(r.data.exact?.[k] ?? r.data[k]));
       } else {
         fail++;
         if (!firstMsg) firstMsg = (r && r.message) || '计算失败';
@@ -479,6 +480,7 @@ function sweepLink2D(spec, hooks) {
   }
 
   let ok = 0, fail = 0, masked = 0, firstMsg = '';
+  const applyAutoGeo = _autoGeo(spec.autoGeo, [axX, axY]);
   _quiet(() => _precise(() => {
     for (let j = 0; j < ny; j++) {
       for (let i = 0; i < nx; i++) {
@@ -486,14 +488,16 @@ function sweepLink2D(spec, hooks) {
         const link = Object.assign({}, baseLink);
         axX.write(sat, link, xs[i]);
         axY.write(sat, link, ys[j]);
-        // 两轴都写完再联动，故一格最多查一次雨/海拔（两轴同为收/发同一站的经纬度时也只查一次）
-        if (spec.autoGeo && (axX.geoKey || axY.geoKey)) _applyAutoGeo(link, axX.geoKey || axY.geoKey);
-
         const idx = j * nx + i;
         // 站址联动查得的入参也留一份：降雨率与海拔本身就是随经纬度变的地理场，
         // 画在地图上比任何计算结果都直观，也便于核对联动到底取到了什么值。
         // 哪一侧的站由轴键决定（rx* 即收信站）；没开联动时保持 NaN，图上自然留空。
-        if (spec.autoGeo && (axX.geoKey || axY.geoKey)) {
+        if (applyAutoGeo) {
+          try { applyAutoGeo(link); } catch (e) {
+            fail++;
+            if (!firstMsg) firstMsg = e.message;
+            continue;
+          }
           const rxSide = String(axX.geoKey || axY.geoKey).startsWith('rx');
           if (series.siteRainRate) {
             const v = _num(rxSide ? link.rxRainRate : link.rainRate);
@@ -515,15 +519,15 @@ function sweepLink2D(spec, hooks) {
         try { r = solve(sat, link, baseOpt); } catch (e) { r = { success: false, message: e && e.message }; }
         // 引擎自报「卫星不可见」（GEO 按轨位算出负仰角）→ 与链路表同口径拦下，按不在覆盖内留白。
         // 这一重与上面的几何门互为兜底：没给 spec.geo 的旧调用点也不会再画出穿地球的 C/N。
-        if (r && r.success && r.data && _invisible(r.data)) { masked++; maskGeom++; continue; }
+        if (r && (r.message === '链路仰角超出范围' || (r.success && r.data && _invisible(r.data)))) { masked++; maskGeom++; continue; }
         if (r && r.success && r.data) {
           ok++;
           for (const k of keys) {
             if (k === 'siteRainRate' || k === 'siteAltitude') continue;   // 已按联动结果写入，引擎出参里没有这两个键
-            const v = _num(r.data[k]);
+            const v = _num(r.data.exact?.[k] ?? r.data[k]);
             series[k][idx] = (v === null) ? NaN : v;
           }
-          const fm = _feasMargin(r.data, baseOpt.mode);
+          const fm = _feasMargin(r.data.exact || r.data, baseOpt.mode);
           feas[idx] = (fm === null) ? NaN : fm;
         } else {
           fail++;

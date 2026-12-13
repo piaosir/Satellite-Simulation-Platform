@@ -413,7 +413,7 @@ function createNgsoCiRun(o) {
     return { tSysK, n0DbWPerHz: -228.6 + 10 * LOG10(tSysK), from };
   })();
   if (!noise && (opt.criteria || opt.rain)) {
-    warnings.push('已设定干扰门限或雨衰分布，但未给出系统噪声温度：I/N、C/(N+I)、ΔT/T 与可用度均无法计算，本次仅输出 C/I');
+    warnings.push('已设定干扰门限或总大气衰减分布，但未给出系统噪声温度：I/N、C/(N+I)、ΔT/T 与可用度均无法计算，本次仅输出 C/I');
   }
 
   // in-line 规避角（B4）。默认取半功率半角 bw3/2 —— 此时穿越时长与首版逐位一致。
@@ -440,13 +440,13 @@ function createNgsoCiRun(o) {
 
   // 站址常量：站是不动的，ECEF 与当地天顶只算一次
   const stLon = Number(st.lon) || 0, stLat = Number(st.lat) || 0;
-  const stP = G.geodeticToEcef(stLon, stLat, (Number(st.alt) || 0) / 1000);
+  const stP = G.stationEcef(st);
   const SPX = stP[0], SPY = stP[1], SPZ = stP[2];
   const stUp = G.upVector(stLon, stLat);
   const UPX = stUp[0], UPY = stUp[1], UPZ = stUp[2];
   const sinMinElev = Math.sin(minElev * G.DEG);
   // FSL 里与频率有关的部分是常数，别每次重算两个 log10
-  const FSL_C = 20 * LOG10(fGHz) + 92.44778322;
+  const FSL_C = G.fsl(1, fGHz);
 
   // ---- 可见性粗筛：不可见的星连传播都免了 ----
   //
@@ -496,7 +496,7 @@ function createNgsoCiRun(o) {
   const screenHas = (screen, satIdx, slot) => !screen || screen[satIdx * NC + slot] === 1;
 
   // 站址在 ECEF 里是不动的，其地心方向一次算好
-  const _stEcef = G.geodeticToEcef(Number(st.lon) || 0, Number(st.lat) || 0, (Number(st.alt) || 0) / 1000);
+  const _stEcef = stP;
   const _stN = Math.hypot(_stEcef[0], _stEcef[1], _stEcef[2]) || 1;
   const PHX = _stEcef[0] / _stN, PHY = _stEcef[1] / _stN, PHZ = _stEcef[2] / _stN;
 
@@ -1198,12 +1198,12 @@ const DEFAULT_PCTS = [0.001, 0.01, 0.1, 1, 5, 10, 50];
 function availabilityWithRain(o) {
   const cDb = o.cDb, iDb = o.iDb, n0 = Number(o.n0Db), thr = Number(o.thresholdDb);
   if (!cDb || !cDb.length || !Number.isFinite(n0) || !Number.isFinite(thr)) return null;
-  const raw = (o.rainCdf || []).filter((d) => d && Number.isFinite(Number(d.pct)) && Number.isFinite(Number(d.attenDb)));
-  if (!raw.length) return null;
+  const raw = (o.rainCdf || []).slice();
+  if (!raw.length || raw.some(d => !d || !(num(d.pct, null) > 0) || d.pct > 100 || num(d.attenDb, null) == null)) return null;
   raw.sort((a, b) => Number(a.pct) - Number(b.pct));
 
   // 雨衰 CDF → 离散概率块：pct 是「≥ 该衰减的时间百分比」，相邻两档之差就是落在这一档的概率。
-  // 最后补一块「不下雨」（其余时间，衰减取最小档之下，按 0 计）。
+  // 其余时间使用调用方指定的晴空背景。旧式纯降雨衰减表的晴空背景为零。
   //
   // ★ 每一档必须再细分，否则中断概率被系统性低估。
   //   CDF 给的只是若干个 (pct, A) 点，相邻两点之间衰减是**连续变化**的：(0.001%, 20 dB) 与
@@ -1228,7 +1228,7 @@ function availabilityWithRain(o) {
     const wTot = p1 - p0;
     if (!(wTot > 0)) continue;
     const a1 = Number(raw[i].attenDb);
-    const tk1 = Number(raw[i].noiseTempK);
+    const tk1 = num(raw[i].noiseTempK, null);
     acc += wTot;
     if (i === 0) {
       // (0, p₀]：无从插值，按表列最大衰减计（见上）
@@ -1236,7 +1236,7 @@ function availabilityWithRain(o) {
       continue;
     }
     const a0 = Number(raw[i - 1].attenDb);
-    const tk0 = Number(raw[i - 1].noiseTempK);
+    const tk0 = num(raw[i - 1].noiseTempK, null);
     const lg0 = LOG10(p0), lg1 = LOG10(p1), dLg = lg1 - lg0;
     const bothTk = Number.isFinite(tk0) && Number.isFinite(tk1);
     for (let s = 0; s < SUB; s++) {
@@ -1250,10 +1250,8 @@ function availabilityWithRain(o) {
       });
     }
   }
-  // 其余时间无雨：tk 留 null 而不是 0 —— 写 0 会让「分布里有没有带噪温」这一判断永远为真，
-  // 于是没带噪温的分布也被当成带了，噪声抬升就被静默地按 0 计而不是如实报「未计入」。
-  // 无雨档的雨致噪温本来就是 0（tRainOf 两条路都给 0），不必也不能靠这里去表达。
-  if (acc < 100) bins.push({ w: (100 - acc) / 100, a: 0, tk: null });
+  const clearAttenDb = num(o.clearAttenDb, 0);
+  if (acc < 100) bins.push({ w: (100 - acc) / 100, a: clearAttenDb, tk: null, clear: true });
 
   const tm = Number(o.mediumTempK);
   const hasTm = Number.isFinite(tm) && tm > 0;
@@ -1262,7 +1260,7 @@ function availabilityWithRain(o) {
   const tSys = Math.pow(10, (n0 + 228.6) / 10);                   // 反推 T_sys（与 n0 同源）
   const n0Lin0 = Math.pow(10, n0 / 10);                           // 不计雨致噪温抬升时的 N₀（线性）
   const applyI = o.applyToInterference === 'same';
-  const tRainOf = (b) => (b.tk != null ? b.tk : (hasTm ? tm * (1 - Math.pow(10, -b.a / 10)) : 0));
+  const tRainOf = (b) => b.clear ? 0 : (b.tk != null ? b.tk : (hasTm ? tm * (1 - Math.pow(10, -b.a / 10)) : 0));
 
   // ---- 预解算：把内层的 pow / log10 全部提到循环外 ----
   //
@@ -1347,6 +1345,7 @@ function availabilityWithRain(o) {
     lossPct: outWith - outNo,
     extraMarginDb: extra,
     noiseRiseIncluded: noiseRise,
+    clearAttenDb, clearTailPct: 100 - acc,
     applyToInterference: applyI ? 'same' : 'none',
     rainBins: bins.length,
     // 细分参数与它带来的量化上界：门限落在档内时，中断概率的残余误差 ≤ 一个子档宽
@@ -1450,12 +1449,12 @@ function summarize(s) {
     if (s.rain && s.rain.cdf && s.rain.cdf.length && num(s.rain.thresholdDb, null) != null) {
       availability = availabilityWithRain({
         cDb: s.cDbArr, iDb: s.iDbArr, n0Db: n0,
-        rainCdf: s.rain.cdf, thresholdDb: num(s.rain.thresholdDb, null),
+        rainCdf: s.rain.cdf, thresholdDb: num(s.rain.thresholdDb, null), clearAttenDb: s.rain.clearAttenDb,
         applyToInterference: s.rain.applyToInterference,
         mediumTempK: s.rain.mediumTempK
       });
       if (availability && !availability.noiseRiseIncluded) {
-        s.warnings.push('可用度合成未计入雨致噪温抬升（下行链路中该项常与衰减本身同量级）；如需计入，请提供介质温度 Tm');
+        s.warnings.push('可用度合成未计入天空噪声温度增量');
       }
     }
   }

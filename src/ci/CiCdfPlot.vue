@@ -97,7 +97,7 @@ const marks = computed(() => {
 
 // 门限交点：曲线上第一个 C/I ≥ 门限处的百分比 = 低于门限的时间占比
 const breach = computed(() => {
-  const th = Number(props.thresholdDb)
+  const th = props.thresholdDb
   if (!Number.isFinite(th)) return null
   const p = pts.value
   if (p.length < 2) return null
@@ -165,7 +165,7 @@ defineExpose({ svg: svgEl, exportPng })
       </g>
 
       <!-- 门限竖线 + 越限占比 -->
-      <template v-if="Number.isFinite(Number(thresholdDb))">
+      <template v-if="Number.isFinite(thresholdDb)">
         <line :x1="xOf(thresholdDb)" :y1="M.t" :x2="xOf(thresholdDb)" :y2="M.t + PH" class="pl-thr" />
         <text :x="xOf(thresholdDb) + thrDx" :y="M.t + FS + 2" :text-anchor="thrAnchor" class="pl-thr-lab">门限 {{ thresholdDb }} dB</text>
         <template v-if="breach">
@@ -186,14 +186,14 @@ defineExpose({ svg: svgEl, exportPng })
       </g>
 
       <!-- 中位线 -->
-      <template v-if="Number.isFinite(Number(medianCiDb))">
+      <template v-if="Number.isFinite(medianCiDb)">
         <line :x1="xOf(medianCiDb)" :y1="yOf(50)" :x2="xOf(medianCiDb)" :y2="M.t + PH" class="pl-median" />
       </template>
 
       <!-- 轴名 -->
       <text :x="M.l + PW / 2" :y="H - 6" class="pl-axis" text-anchor="middle">{{ xLabel }}</text>
       <text :x="14" :y="M.t + PH / 2" class="pl-axis" text-anchor="middle"
-        :transform="`rotate(-90 14 ${M.t + PH / 2})`">超越时间 (%)</text>
+        :transform="`rotate(-90 14 ${M.t + PH / 2})`">不超过给定值的时间百分比 (%)</text>
     </svg>
     <p v-if="pts.length < 2" class="ci-cdf-empty">尚无扫描结果。</p>
   </div>

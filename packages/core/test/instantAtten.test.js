@@ -4,10 +4,9 @@
 //   metSnapshot.js  —— P.453 派生量。锚点取教科书上可独立核对的值（20 °C 饱和水汽压 / 饱和绝对
 //                      湿度 / 标准大气 1000 m 气压），不自己跟自己对。
 //   instantAtten.js —— 瞬时衰减。重点验四件事：雪/冰闸真的拦住了、路径四档关系正确、
-//                      field 档在均匀雨场下必须与 uniform 逐位相等、实测 N_wet 真的替掉了写死的 42。
+//                      field 档在均匀雨场下必须与 uniform 逐位相等、实测 Nwet 进入闪烁模型。
 //   metFetchPlan.js —— 取数计划。重点验粗细两级网格**嵌套**（不嵌套则粗扫白花钱）与省量。
 
-const fs = require('fs');
 const path = require('path');
 const core = require('../index.js');
 const met = require('../utils/metSnapshot.js');
@@ -15,13 +14,8 @@ const inst = require('../utils/instantAtten.js');
 const plan = require('../utils/metFetchPlan.js');
 const lc = require('../utils/linkCalculator.js');
 
-// 与 electron/main.js 一致地注入全精度 ITU 数据（云衰 P.840 要用；缺了会走保守回退表）
-const ituDir = path.join(__dirname, '..', '..', '..', 'resources', 'itu');
-const rd = (f) => { try { return fs.readFileSync(path.join(ituDir, f)); } catch (e) { return null; } };
-core.loadFullPrecisionData({
-  rain: rd('p837_r001_v2.bin'), elev: rd('topo_v1.bin'),
-  vapor: rd('p836_rho_v1.bin'), cloud: rd('p840_logn_v1.bin')
-});
+// 直接读取 P.839-4、P.840-9 年度数字地图。
+core.loadFullPrecisionData({ mapDir: path.join(__dirname, '..', '..', '..', 'resources', 'itu') });
 
 let pass = 0, fail = 0;
 function ok(name, cond, extra) {
@@ -29,7 +23,7 @@ function ok(name, cond, extra) {
   cond ? pass++ : fail++;
 }
 function approx(name, got, want, tol) {
-  const g = Number(got);
+  const g = got;
   const c = Number.isFinite(g) && Math.abs(g - want) <= tol;
   console.log((c ? 'PASS' : 'FAIL') + '  ' + name + `  (got=${Number.isFinite(g) ? g.toFixed(4) : got}, want≈${want} ±${tol})`);
   c ? pass++ : fail++;
@@ -49,7 +43,15 @@ approx('露点路径与 rh=1 路径等价',
 approx('站点气压 (1013.25 hPa, 1 km) = 898.7 hPa', met.stationPressure(1013.25, 1), 898.75, 0.3);
 ok('站点气压在海拔 0 时等于输入', Math.abs(met.stationPressure(1004.2, 0) - 1004.2) < 1e-9);
 
-// N_wet：湿热 ≫ 干冷，且引擎里写死的 42 落在两者之间 —— 这正是「全球一个 42」要被替掉的理由
+// P.835-7 式 (1a)、(3a)，P.453-14 式 (4)、(8)、(9)，站高 2 km。
+const elevated = met.derive({ tC: 20, rh: 0.5, pMslHpa: 1013.25, rainMmH: 10 }, 2);
+approx('站址总气压', elevated.psHpa, 795.014216705297, 1e-9);
+approx('增强因子取站址总气压', elevated.e, 11.732055768555346, 1e-10);
+approx('折射率湿分量', elevated.nWet, 54.07625654623598, 1e-10);
+ok('相对湿度越界不静默截断', Number.isNaN(met.vapourPressure({ rh: 50, tC: 20, pMslHpa: 1013.25 })));
+const blank = met.manualSnapshot({ tC: '', tdC: null, rainMmH: ' ' });
+ok('空白观测值不作为零', [blank.tC, blank.tdC, blank.rainMmH].every(v => v === undefined));
+
 const nwWet = met.nWet(met.vapourPressure({ tC: 28, rh: 0.85, pMslHpa: 1005 }), 28);
 const nwDry = met.nWet(met.vapourPressure({ tC: -5, rh: 0.4, pMslHpa: 1020 }), -5);
 ok('N_wet 湿热 > 42 > 干冷（写死的 42 确实不该全球通用）',
@@ -87,6 +89,37 @@ ok('合计 = 气体 + 云 + 雨（闪烁不并入，它是起伏不是台阶）'
   Math.abs(rRain.totalDb - (rRain.gasDb + rRain.cloudDb + rRain.rainDb)) < 1e-9);
 ok('闪烁给 σ 与 1% 深度两个数，且 A(1%) = 3σ',
   Math.abs(rRain.scintDb1pct - 3 * rRain.scintSigmaDb) < 1e-9);
+
+const instant = (opts) => inst.computeInstant({ ...BASE, met: M_RAIN, ...opts });
+ok('海拔留空查图', instant({ altKm: '' }).altKm === core.geoAutoFill(BASE.lat, BASE.lon).altitude / 1000);
+ok('海拔显式零优先', instant({ altKm: 0 }).altKm === 0);
+ok('P.676 附件二频率超域不返回伪值', instant({ freq: 351 }).gasDb === null);
+const rawCloud = instant({ cloudP: 0.1 });
+approx('P.840-9 直接查询 0.1% 档', rawCloud.cloudDb, 0.20199361590170248, 1e-10);
+ok('P.840 0.1% 不封顶到 1%', rawCloud.cloudDb > rRain.cloudDb);
+for (const opts of [{ cloudP: 0.005 }, { cloudMode: 'measured' }, { cloudMode: 'manual', cloudLKgM2: -1 }]) {
+  const r = instant(opts);
+  ok('云衰输入缺失或超域 ' + JSON.stringify(opts), r.cloudDb === null && r.totalDb === null);
+}
+const clearCloud = instant({ cloudMode: 'measured', cloudLKgM2: 0 });
+ok('实测无云', clearCloud.cloudDb === 0 && clearCloud.totalDb === clearCloud.gasDb + clearCloud.rainDb);
+const low = instant({ elevation: 3 });
+ok('低仰角缺参不返回虚假 σ、云衰或合计', low.gasDb > 0 && low.scintDb1pct === null &&
+  low.scintSigmaDb === null && low.cloudDb === null && low.totalDb === null);
+const shallow = instant({ elevation: 3, pL: 3, waterFraction: 0 });
+ok('低仰角闪烁没有高仰角 σ', shallow.scintDb1pct > 0 && shallow.scintSigmaDb === null);
+const noHumidity = instant({ met: { ...M_RAIN, rh: null } });
+ok('气象数据缺失不替入气候值', noHumidity.gasDb === null && noHumidity.scintSigmaDb === null && noHumidity.totalDb === null);
+const zeroHumidity = instant({ met: { ...M_RAIN, rh: 0 } });
+ok('湿度为零仍有干空气吸收', zeroHumidity.gasDb > 0 && zeroHumidity.nWet === 0);
+for (const opts of [{ pathModel: 'field', rainAt: () => NaN }, { pathModel: 'manual' }, { met: { ...M_RAIN, rainMmH: null } }]) {
+  const r = instant(opts);
+  ok('缺少雨量或路径长度 ' + (opts.pathModel || 'uniform'), r.rainDb === null && r.totalDb === null);
+}
+const linear = instant({ pol: 'H' });
+ok('GEO 线极化倾角取站址偏转角', linear.tau === lc.calculatePolarizationAngle(BASE.lon, BASE.lat, BASE.satLon));
+ok('手填当地线极化倾角 0° 优先', instant({ pol: 'V', tau: 0 }).tau === 0);
+ok('圆极化采用 45°', instant({ pol: 'RHCP', tau: 0 }).tau === 45);
 
 // ★ 雪 / 冰闸：P.838 的 k/α 是雨滴谱拟合，对雪不成立 —— 必须给 null 而不是一个看着正常的数
 const rSnow = inst.computeInstant({ ...BASE, met: { ...M_RAIN, precipType: 'snow' } });
@@ -152,11 +185,11 @@ const rHumid = inst.computeInstant({ ...BASE, met: { ...M_DRY, rh: 0.95 } });
 ok('湿度 0.45 → 0.95：气体吸收单调增', rHumid.gasDb > rDry.gasDb,
   `${rDry.gasDb.toFixed(3)} → ${rHumid.gasDb.toFixed(3)} dB`);
 
-// ★ 实测 N_wet 真的进了闪烁：与引擎默认的 42 对比必须不同
+// 实测 Nwet 与固定对照值的差异
 const scint42 = lc.calculateScintillationFading(BASE.freq, rRain.elevation, BASE.diameter, 99, 0.6, 42);
 ok('闪烁用实测 N_wet 而非写死的 42',
   Math.abs(rRain.scintDb1pct - scint42) > 1e-6,
-  `实测 N_wet=${rRain.nWet.toFixed(1)} → ${rRain.scintDb1pct.toFixed(4)} dB；默认 42 → ${scint42.toFixed(4)} dB`);
+  `实测 N_wet=${rRain.nWet.toFixed(1)} → ${rRain.scintDb1pct.toFixed(4)} dB；对照 42 → ${scint42.toFixed(4)} dB`);
 
 // 仰角 ≤ 0：该点对这颗星没有链路，必须报错而不是画成 0 dB
 const rBelow = inst.computeInstant({ ...BASE, lat: -60, lon: -60, met: M_RAIN });

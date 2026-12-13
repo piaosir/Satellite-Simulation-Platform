@@ -83,7 +83,7 @@ function toggleEbno() {
 const rsEditing = ref(null)     // 频谱效率模式下正在输入的原文；null = 不在编辑
 const spectralEffMax = computed(() => modFactor.value * fecV.value / (bwV.value * mV.value))
 // 人读文案：滚降系数或扩频增益填 0 时 η 与上限都发散，不印 Infinity
-const qty = (v) => (isFinite(v) ? v.toFixed(4) + ' bps/Hz' : '无解（滚降系数或扩频增益为 0）')
+const qty = (v) => (isFinite(v) ? v.toFixed(4) + ' bit/s/Hz' : '带宽系数或扩频因子无效')
 const capText = computed(() => qty(spectralEffMax.value))
 
 function toggleRsCode() {
@@ -478,20 +478,20 @@ function onBwInput(e) { setAnchor('bw', e.target.value) }
         </span>
         <input v-model="form.ebno" class="bb-i mono" :title="thrTip" placeholder="5.50" />
       </div>
-      <label class="bb-f"><span class="bb-l">误码率 <i>(1×10⁻ⁿ)</i></span>
+      <label class="bb-f"><span class="bb-l">误比特率 <i>(1×10⁻ⁿ)</i></span>
         <input v-model="form.ber" class="bb-i mono" placeholder="7" />
       </label>
-      <label v-if="!phyOn" class="bb-f"><span class="bb-l">滚降系数 <i>(1+α)</i></span>
+      <label v-if="!phyOn" class="bb-f"><span class="bb-l">带宽系数 <i>(1+α)</i></span>
         <input v-model="form.bandwidthFactor" class="bb-i mono" placeholder="1.20" />
       </label>
       <div v-if="!phyOn" class="bb-f bb-f-tg"><span class="bb-l">
           <button type="button" class="bb-tg" :title="`当前按${form.rsCodeMode === 'spectral' ? '频谱效率' : '帧效率'}填，点击切换为${form.rsCodeMode === 'spectral' ? '帧效率' : '频谱效率'}`"
-                  @click.prevent="toggleRsCode">{{ form.rsCodeMode === 'spectral' ? '频谱效率' : '帧效率' }}<Icon name="arrow-left-right" :size="12" /></button><i v-if="form.rsCodeMode === 'spectral'">(bps/Hz)</i>
+                  @click.prevent="toggleRsCode">{{ form.rsCodeMode === 'spectral' ? '频谱效率' : '帧效率' }}<Icon name="arrow-left-right" :size="12" /></button><i v-if="form.rsCodeMode === 'spectral'">(bit/s/Hz)</i>
         </span>
         <input :value="rsCodeDisplay" class="bb-i mono" :class="{ 'bb-over': rsAlert && rsAlert.level === 'over' }"
                :placeholder="form.rsCodeMode === 'spectral' ? '1.1520' : '188/204'" @input="onRsInput" @change="onRsChange" />
       </div>
-      <label v-if="!phyOn" class="bb-f" :title="form.noiseRatioMode === 'esno' ? '码片率 ÷ 载波速率，无扩频为 1。Es/N₀ 口径下门限与它成对：套用 MODCOD 时随表取值；单独改它须同步改门限（每 ×2 门限低 3.01 dB）' : '码片率 ÷ 载波速率，无扩频为 1。Eb/N₀ 口径下门限与它无关，仅改变符号率 / 带宽与门限 C/N'"><span class="bb-l">扩频增益</span>
+      <label v-if="!phyOn" class="bb-f" title="码片速率与编码后比特率之比"><span class="bb-l">扩频因子</span>
         <input v-model="form.m" class="bb-i mono" placeholder="1.00" />
       </label>
     </div>
@@ -557,7 +557,7 @@ function onBwInput(e) { setAnchor('bw', e.target.value) }
           <option v-for="(n, i) in NB_SF_COUNT" :key="i" :value="String(i)" :disabled="nbSfMax >= 0 && i > nbSfMax">{{ n }}</option>
         </select>
       </label>
-      <label class="bb-f" title="重复次数 N_rep：有效门限 = 表值 − 10·lg(N_rep) + 合并损失，信息速率同时除以 N_rep"><span class="bb-l">重复次数</span>
+      <label class="bb-f" title="有效门限 = 表列门限 − 10 lg(N_rep) + 合并损耗"><span class="bb-l">重复次数</span>
         <input :value="pv('nRep', phy.nRep)" class="bb-i mono" :class="{ 'bb-bad': pb('nRep') }" @change="setPhyNum('nRep', $event)" />
       </label>
       <label class="bb-f" title="非理想信道估计下的合并损失，理想合并为 0；实测通常 0.5~1.5 dB"><span class="bb-l">合并损失 <i>(dB)</i></span>
@@ -597,13 +597,13 @@ function onBwInput(e) { setAnchor('bw', e.target.value) }
       <label class="bb-f" title="含保护带的信道带宽；仅用于档位核对与转发器占用比，不当噪声带宽"><span class="bb-l">信道带宽 <i>(kHz)</i></span>
         <input :value="fmtRo(phyOut.bCh)" class="bb-i mono" readonly />
       </label>
-      <label class="bb-f" title="由 TBS 与时隙/RU 时长计算得出，已除以重复次数"><span class="bb-l">信息速率 <i>(kbps)</i></span>
+      <label class="bb-f" title="由 TBS 与时隙/RU 时长计算得出，已除以重复次数"><span class="bb-l">信息比特率 <i>(kbit/s)</i></span>
         <input :value="fmtRo(phyOut.rate)" class="bb-i mono" readonly />
       </label>
       <label class="bb-f" :title="phyIsNr ? '每时隙传输块大小（TS 38.214 §5.1.3.2）' : '每传输块大小（TS 36.213）'"><span class="bb-l">TBS <i>(bit)</i></span>
         <input :value="phyOut.tbs == null ? '' : String(phyOut.tbs)" class="bb-i mono" :class="{ 'bb-over': phyOut.tbs == null }" readonly />
       </label>
-      <label class="bb-f" title="信息速率 ÷ 信道带宽——与计算结果里的「频谱效率」同口径。门限换 Eb/N₀ 用的是信息速率 ÷ 占用带宽，那是另一个数，由引擎内部算"><span class="bb-l">频谱效率 <i>(bps/Hz)</i></span>
+      <label class="bb-f" title="信息比特率与信道带宽之比"><span class="bb-l">频谱效率 <i>(bit/s/Hz)</i></span>
         <input :value="phyOut.se == null ? '' : phyOut.se.toFixed(4)" class="bb-i mono" readonly />
       </label>
     </div>
@@ -616,16 +616,16 @@ function onBwInput(e) { setAnchor('bw', e.target.value) }
          即把它设为锚点、其余三个跟着算；正常色的那个＝当前锚点，退一档的＝由它算出来的。
          系统余量不在此处：它是批量计算的目标值，不随载波信号配置走，在 LinkBudgetApp 底部「计算方式」栏统一设置 -->
     <div v-if="!phyOn" class="bb-rt">
-      <label class="bb-f"><span class="bb-l">信息速率 <i>(kbps)</i></span>
+      <label class="bb-f"><span class="bb-l">信息比特率 <i>(kbit/s)</i></span>
         <input v-model="form.infoRate" class="bb-i mono" :class="{ 'bb-anch': rateAnchor === 'info' && !rateLocked }" :readonly="rateLocked" placeholder="2048" @input="onInfoInput" />
       </label>
-      <label class="bb-f"><span class="bb-l">码片速率 <i>(kcps)</i></span>
+      <label class="bb-f"><span class="bb-l">码片速率 <i>(kchip/s)</i></span>
         <input :value="disp.chip" class="bb-i mono" :class="{ 'bb-anch': rateAnchor === 'chip' && !rateLocked }" :readonly="rateLocked" @change="onChipInput" />
       </label>
-      <label class="bb-f"><span class="bb-l">符号率 <i>(ksps)</i></span>
+      <label class="bb-f"><span class="bb-l">符号速率 <i>(kBd)</i></span>
         <input :value="disp.symbol" class="bb-i mono" :class="{ 'bb-anch': rateAnchor === 'symbol' && !rateLocked }" :readonly="rateLocked" @change="onSymbolInput" />
       </label>
-      <label class="bb-f"><span class="bb-l">载波带宽 <i>(kHz)</i></span>
+      <label class="bb-f"><span class="bb-l">分配带宽 <i>(kHz)</i></span>
         <input :value="disp.bw" class="bb-i mono" :class="{ 'bb-anch': rateAnchor === 'bw' && !rateLocked, 'bb-over': ntnBw && ntnBw.level === 'over' }" :readonly="rateLocked" @change="onBwInput" />
       </label>
     </div>
@@ -644,7 +644,7 @@ function onBwInput(e) { setAnchor('bw', e.target.value) }
           <option v-for="m in calcModes" :key="m.key" :value="m.key">{{ m.label }}</option>
         </select>
       </label>
-      <label v-if="form.calcMode === 'margin'" class="bb-f"><span class="bb-l">系统余量 <i>(dB)</i></span>
+      <label v-if="form.calcMode === 'margin'" class="bb-f"><span class="bb-l">目标链路余量 <i>(dB)</i></span>
         <input v-model="form.margin" class="bb-i mono" placeholder="3.00" />
       </label>
       <label v-else-if="form.calcMode === 'overbalance'" class="bb-f"><span class="bb-l">超发量 <i>(dB)</i></span>

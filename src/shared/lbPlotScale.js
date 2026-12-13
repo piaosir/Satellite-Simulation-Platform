@@ -71,9 +71,9 @@ export function padRange(min, max, frac) {
 // 兜底的 1e-6 相对项留给过求解器的量：二分/反解会在数学上恒定的量上留下末位噪声
 // （实测「设置功放功率」方式下功放建议功率跨全图起伏 1e-6 W），照画就是满屏假纹路。
 const FLAT_EPS = {
-  dB: 0.005, dBW: 0.005, dBi: 0.005, dBHz: 0.005, 'dBW/Hz': 0.005, 'dBW/m²': 0.005, 'dB/K': 0.005,
+  dB: 0.005, dBW: 0.005, dBi: 0.005, dBHz: 0.005, 'dB·Hz': 0.005, 'dBW/Hz': 0.005, 'dBW/m²': 0.005, 'dB/K': 0.005,
   K: 0.005, '°': 0.005, km: 0.005, ms: 0.05, '%': 0.0005, 'mm/h': 0.005, m: 0.5, min: 0.005,
-  kHz: 0.0005, kBaud: 0.005, 'bps/Hz': 0.0005
+  kHz: 0.0005, kBaud: 0.005, kBd: 0.005, 'bit/s/Hz': 0.0005, 'bps/Hz': 0.0005
 }
 export function isFlatSpan(lo, hi, unit) {
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) return false

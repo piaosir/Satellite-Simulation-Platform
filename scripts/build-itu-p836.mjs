@@ -20,15 +20,9 @@
 //   按 P.1144-13 §2 双三次插值求格点海拔 alt_i，故这里在打包时就把 161×321 个格点的 alt_i 算好存下
 //   （运行时与逐点做双三次逐位相同，且不必随包带 0.5° 地形全图）。
 //
-// 输出格式（小端）：
-//   0  'P836'  4 B 魔数          4  u16 版本 = 2        6  u16 概率档数 nP = 18
-//   8  u16 行数 161              10 u16 列数 321        12 f32 首行纬度 90      16 f32 首列经度 0
-//   20 f32 格距 1.125            24 f32 ρ 比例 1000     28 f32 V 比例 500       32 f32 VSCH 比例 5000
-//   36 f32 海拔比例 5000         40 f32×18 概率档（%）  112..127 保留
-//   128 起：每个概率档依次 ρ（u16，g/m³×1000）、V（u16，kg/m²×500）、VSCH（u16，km×5000），各 161×321；
-//           最后一张格点海拔 alt_i（i16，km×5000）。缺测 = 0xFFFF（u16）/ −32768（i16）。
-//   量化：ρ 0.0005 g/m³、V 0.001 kg/m²、VSCH 0.0001 km、海拔 0.1 m（半个最小单位）。
-//
+// 兼容资源文件名 p836_v2.bin，内部格式 v3：128 B 小端头，原有 (ρ,V,VSCH)×18 档
+// 及地形顺序不变，各格点均用 IEEE 754 Float64，源 NaN 保留。
+
 // 用法  node scripts/build-itu-p836.mjs <R-REC-P.836-6-201712-I!!ZIP-E.zip> [输出路径]
 //   缺省输出 resources/itu/p836_v2.bin；末尾打印输出文件的 SHA-256。
 
@@ -47,7 +41,6 @@ const SRC_SHA256 = 'beb4631ee2832db19803d319c0a9d76384f4f4695dd1d04105e469d385a6
 const PS = [0.1, 0.2, 0.3, 0.5, 1, 2, 3, 5, 10, 20, 30, 50, 60, 70, 80, 90, 95, 99]
 const TAG = { 0.1: '01', 0.2: '02', 0.3: '03', 0.5: '05' }
 const ROWS = 161, COLS = 321, STEP = 1.125
-const SC = { rho: 1000, v: 500, vsch: 5000, alt: 5000 }
 const HDR = 128
 
 const zipPath = process.argv[2]
@@ -86,7 +79,7 @@ const zVs = await JSZip.loadAsync(await (await inner(annual, 'Total Columnar Wat
 for (const [z, tag] of [[zRho, 'RHO'], [zV, 'V'], [zVs, 'VSCH']]) {
   const lat = parseGrid(await (await inner(z, 'LAT1dot125.txt')).async('string'), ROWS, COLS, tag + ' LAT')
   const lon = parseGrid(await (await inner(z, 'LON1dot125.txt')).async('string'), ROWS, COLS, tag + ' LON')
-  for (let r = 0; r < ROWS; r += 40) for (let c = 0; c < COLS; c += 80) {
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     if (Math.abs(lat[r * COLS + c] - (90 - STEP * r)) > 1e-6 || Math.abs(lon[r * COLS + c] - STEP * c) > 1e-6) {
       throw new Error(`${tag} 网格坐标与约定不符：r=${r} c=${c} lat=${lat[r * COLS + c]} lon=${lon[r * COLS + c]}`)
     }
@@ -113,48 +106,42 @@ for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) alt[r * COLS + c] 
 
 // —— 打包 ——
 const N = ROWS * COLS
-const buf = Buffer.alloc(HDR + (PS.length * 3 * N + N) * 2)
+const buf = Buffer.alloc(HDR + (PS.length * 3 + 1) * N * 8)
 buf.write('P836', 0, 'ascii')
-buf.writeUInt16LE(2, 4); buf.writeUInt16LE(PS.length, 6); buf.writeUInt16LE(ROWS, 8); buf.writeUInt16LE(COLS, 10)
+buf.writeUInt16LE(3, 4); buf.writeUInt16LE(PS.length, 6); buf.writeUInt16LE(ROWS, 8); buf.writeUInt16LE(COLS, 10)
 buf.writeFloatLE(90, 12); buf.writeFloatLE(0, 16); buf.writeFloatLE(STEP, 20)
-buf.writeFloatLE(SC.rho, 24); buf.writeFloatLE(SC.v, 28); buf.writeFloatLE(SC.vsch, 32); buf.writeFloatLE(SC.alt, 36)
 PS.forEach((p, i) => buf.writeFloatLE(p, 40 + 4 * i))
 let off = HDR
-const stats = {}
-function putU16(arr, scale, name) {
-  let maxQ = 0, nan = 0
-  for (let i = 0; i < N; i++) {
-    const v = arr[i]
-    if (!Number.isFinite(v)) { buf.writeUInt16LE(0xFFFF, off); nan++ } else {
-      const q = Math.round(v * scale)
-      if (q < 0 || q >= 0xFFFF) throw new Error(`${name} 超出 u16 量程：${v}`)
-      buf.writeUInt16LE(q, off); maxQ = Math.max(maxQ, Math.abs(q / scale - v))
-    }
-    off += 2
+const grids = []
+function put(arr, name) {
+  let missing = 0
+  for (const value of arr) {
+    buf.writeDoubleLE(value, off)
+    if (!Object.is(buf.readDoubleLE(off), value)) throw new Error(name + ' 精度损失')
+    if (Number.isNaN(value)) missing++
+    off += 8
   }
-  stats[name] = { maxQuantErr: maxQ, nan }
+  grids.push({ name, missing })
 }
 for (const p of PS) {
   const t = TAG[p] || String(p)
-  putU16(parseGrid(await (await inner(zRho, `RHO_${t}_v4.txt`)).async('string'), ROWS, COLS, 'RHO_' + t), SC.rho, 'RHO_' + t)
-  putU16(parseGrid(await (await inner(zV, `V_${t}_v4.txt`)).async('string'), ROWS, COLS, 'V_' + t), SC.v, 'V_' + t)
-  putU16(parseGrid(await (await inner(zVs, `VSCH_${t}_v4.txt`)).async('string'), ROWS, COLS, 'VSCH_' + t), SC.vsch, 'VSCH_' + t)
-}
-{
-  let maxQ = 0
-  for (let i = 0; i < N; i++) {
-    const q = Math.round(alt[i] * SC.alt)
-    if (q <= -32768 || q > 32767) throw new Error('格点海拔超出 i16 量程：' + alt[i])
-    buf.writeInt16LE(q, off); off += 2; maxQ = Math.max(maxQ, Math.abs(q / SC.alt - alt[i]))
+  for (const [archive, key] of [[zRho, 'RHO'], [zV, 'V'], [zVs, 'VSCH']]) {
+    const name = `${key}_${t}_v4.txt`
+    put(parseGrid(await (await inner(archive, name)).async('string'), ROWS, COLS, name), name)
   }
-  stats.ALT = { maxQuantErr: maxQ, nan: 0 }
 }
+put(alt, 'TOPO_0DOT5.txt')
 if (off !== buf.length) throw new Error('长度核对失败')
-
 fs.mkdirSync(path.dirname(outPath), { recursive: true })
 fs.writeFileSync(outPath, buf)
-const worst = Object.entries(stats).reduce((m, [k, s]) => (s.maxQuantErr > m.v ? { k, v: s.maxQuantErr } : m), { k: '', v: 0 })
-console.log(`P.836-6 年统计 ${PS.length} 档 × (ρ, V, VSCH) + 格点海拔 → ${outPath}`)
-console.log(`  ${buf.length} B，SHA-256 ${crypto.createHash('sha256').update(buf).digest('hex')}`)
-console.log(`  源 ZIP SHA-256 ${sha}（已核对）`)
-console.log(`  量化误差最大：${worst.k} ${worst.v.toExponential(2)}；缺测格：${stats.RHO_50.nan}（官方原件行 1）`)
+const manifest = {
+  recommendation: 'ITU-R P.836-6 (12/2017)', version: 3,
+  source: { name: SRC_URL.split('/').pop(), url: SRC_URL, sha256: SRC_SHA256 },
+  sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+  shape: [ROWS, COLS], lat: [90, -90, -STEP], lon: [0, 360, STEP], probabilityPct: PS,
+  units: { RHO: 'g/m³', V: 'kg/m²', VSCH: 'km', TOPO: 'km' },
+  missing: 'NaN', interpolation: 'bilinear then linear vs log(p)',
+  height: 'TOPO_0DOT5 bicubic to 1.125° nodes; exp(-Δh / VSCH) per node (1), (2)', grids
+}
+fs.writeFileSync(outPath.replace(/\.bin$/, '.manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
+console.log('P.836-6 Float64', grids.length * N, manifest.sha256)

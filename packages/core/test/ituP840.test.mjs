@@ -4,8 +4,8 @@
 //   「P.840-9 A_Clouds」对数正态段 32 例（Lat/Lon/p/f/θ/K_L/m_L/s_L/P_L → A_c）。
 // 关键不变式：
 //   ① K_L(f) = K_l(f, 273.75 K) × 式(14) 修正因子，与 ValEx 的 4 个 K_L 值逐位一致；旧口径 K_l(f, 273.15 K) 偏高 7.7~9.1%。
-//   ② 对数正态 L_red 与 A_c 公式（给定 m/s/P_L）32 例与 ValEx 差 < 1e-6 dB（erfinv 为 Giles 近似）。
-//   ③ 链路预算 / 雨衰页的云衰 = K_L·L_red(max(p,1%))/sinθ —— p<1% 封顶是用户 2026-07-23 拍板保留的口径。
+//   ② 对数正态 L_red 与 A_c 公式（给定 m/s/P_L）32 例与 ValEx 差 < 1e-10 dB（Giles 初值 + Newton 修正）。
+//   ③ P.840-9 §3.2 年统计 L(p)，使用原始概率。
 //   ④ 实时分支手填柱液态水与统计分支用同一 K_L。
 //   ⑤ 注入全精度参数图时，ValEx 8 个节点的 m/s/P_L 与图值一致。
 import { createRequire } from 'node:module'
@@ -48,20 +48,18 @@ console.log('=== ITU-R P.840-9 云衰（ValEx Rev 8.3.0）===\n')
     const L = p840.cloudLWCFromLognormal(p, { m, sigma: s, Pclw: PL })
     maxD = Math.max(maxD, Math.abs(p840.cloudMassAbsorptionKL(f) * L / Math.sin(el * Math.PI / 180) - Ac))
   }
-  ok('对数正态 A_c 32 例 |Δ| < 1e-6 dB', maxD < 1e-6, `max ${maxD.toExponential(2)} dB`)
+  ok('对数正态 A_c 32 例 |Δ| < 1e-10 dB', maxD < 1e-10, `max ${maxD.toExponential(2)} dB`)
 }
 
-// ③ 云衰函数口径：K_L × L_red(max(p,1)) / sinθ；lFactor 削减（机载 P.2041-1 §4.3）
+// ③ P.840-9 §3.2：不含 P.618 的合成概率限制。
 {
-  const pr = { m: -2.481, sigma: 0.886, Pclw: 59.072 }
-  // 回退表路径（不给经纬度）：L = getCloudLWC(max(p,1))
-  const a = lc.calculateCloudAttenuation(30, 30, 0.1, undefined, undefined)
-  const want = p840.cloudMassAbsorptionKL(30) * p840.getCloudLWC(1) / Math.sin(Math.PI / 6)
-  ok('p<1% 按 1% 封顶（回退表）', Math.abs(a - want) < 1e-12, `${a.toFixed(4)} dB`)
+  const a = lc.calculateCloudAttenuation(30, 30, 0.1, 45, 0)
+  const want = p840.cloudMassAbsorptionKL(30) * p840.getLiquidWater(45, 0, 0.1) / Math.sin(Math.PI / 6)
+  ok('p=0.1% 使用原始分位值', Math.abs(a - want) < 1e-12 && a > lc.calculateCloudAttenuation(30, 30, 1, 45, 0))
+  ok('经纬度缺失无统计云衰减', Number.isNaN(lc.calculateCloudAttenuation(30, 30, 0.1)))
   ok('可用度 100%（p=0）→ 0', lc.calculateCloudAttenuation(30, 30, 0, 45, 0) === 0)
-  ok('lFactor=0.4 → 线性削减', Math.abs(p840.calculateCloudAttenuation(30, 30, 2, undefined, undefined, 0.4) - 0.4 * p840.calculateCloudAttenuation(30, 30, 2)) < 1e-12)
-  ok('lFactor=0 → 0', p840.calculateCloudAttenuation(30, 30, 2, undefined, undefined, 0) === 0)
-  void pr
+  ok('lFactor=0.4 → 线性削减', Math.abs(p840.calculateCloudAttenuation(30, 30, 0.1, 45, 0, 0.4) - 0.4 * a) < 1e-12)
+  ok('lFactor=0 → 0', p840.calculateCloudAttenuation(30, 30, 2, 45, 0, 0) === 0)
 }
 
 // ④ 实时分支：手填柱液态水 → K_L·L/sinθ
@@ -83,12 +81,18 @@ console.log('=== ITU-R P.840-9 云衰（ValEx Rev 8.3.0）===\n')
       const pr = cloudGrid.getParams(lat, lon)
       if (!pr) continue
       n++
-      maxM = Math.max(maxM, Math.abs(pr.m - m)); maxS = Math.max(maxS, Math.abs(pr.sigma - s)); maxP = Math.max(maxP, Math.abs(pr.Pclw - PL))
+      if (PL <= 0.02) {
+        if (!pr.dry || !Number.isNaN(pr.m) || !Number.isNaN(pr.sigma)) maxM = Infinity
+      } else {
+        maxM = Math.max(maxM, Math.abs(pr.m - m))
+        maxS = Math.max(maxS, Math.abs(pr.sigma - s))
+      }
+      maxP = Math.max(maxP, Math.abs(pr.Pclw - PL))
     }
-    ok('参数图节点 m/s/P_L 与 ValEx 一致（≤ 打包精度）', n === VALEX.length && maxM < 2e-3 && maxS < 2e-3 && maxP < 2e-2,
+    ok('参数图节点 m/s/P_L 与 ValEx 一致（≤ 打包精度）', n === VALEX.length && maxM < 1e-12 && maxS < 1e-12 && maxP < 1e-12,
       `n=${n}, |Δm|≤${maxM.toFixed(4)}, |Δs|≤${maxS.toFixed(4)}, |ΔP|≤${maxP.toFixed(3)}`)
   } else {
-    ok('参数图 bin 缺失（跳过节点核对）', true)
+    ok('缺失 P.840-9 Part 14 参数图', false)
   }
 }
 

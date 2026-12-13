@@ -1,17 +1,9 @@
-// itu/p840.js — ITU-R P.840-9 云衰（K_l 介电模型 / K_L 质量吸收系数 / 对数正态 L_red / 斜路径云衰）
-//
-// 2026-10-17 由 linkCalculator.js / linkCalculatorNGSO.js 两份逐字相同的副本抽出（C-16），
-// 同日补上 P.840-9 式(12)/(14)/(16) 的 K_L 修正（C-04；2026-08 审计待修 #4）。
-//
-// 口径（如实）：
-//   · K_L(f) = K_l(f, 273.75 K) × [A1·e^(−(f−f1)²/σ1) + A2·e^(−(f−f2)²/σ2) + A3]——式(12)(14)(16) 三处同一式；
-//     原实现用 K_l(f, 273.15 K) 且不乘修正因子，6~45 GHz 偏高 7.7~9.1%。
-//   · 统计法用 §3.3 对数正态（L_red 参数图）。P.840-9 推荐条款 2 规定统计预测用 §3.2（§4 的 L(p) 年/月数字图，
-//     L 对 log p 线性插值），§3.3 是「供 P.1853 使用」的近似；两法本身差 30~40%。本平台暂只打包了 §3.3 参数图。
-//   · p < 1% 时 L 取 1% 值：这是 P.618-13 §2.5 的旧封顶口径（P.618-14 §2.5 式(67) 已改为 A_C(p)=A_C(5%)），
-//     用户 2026-07-23 拍板保留，故此处不动。
-
-const CLOUD_GRID = require('../../data/cloudParamsGrid.js'); // ITU-R P.840-9 Lred 对数正态参数地图
+// P.840-9 §3.2, §4.2.1. Annual integrated cloud liquid water from Part 01.
+const { getMap, bilinear } = require('../../data/ituMaps.js');
+const CLOUD_MAP = 'p840_annual.bin';
+const CLOUD_PROBABILITIES = Object.freeze([
+  0.01, 0.02, 0.03, 0.05, 0.1, 0.2, 0.3, 0.5, 1, 2, 3, 5, 10, 20, 30, 50, 60, 70, 80, 90, 95, 99, 100
+]);
 
 // P.840-9 式(12)(14)(16) 的修正因子系数
 const KL_A1 = 0.1522, KL_A2 = 11.51, KL_A3 = -10.4912;
@@ -48,17 +40,27 @@ function erfinv(x) {
     p = 1.00167406 + p * w;
     p = 2.83297682 + p * w;
   }
-  return p * x;
+  // Refine Giles's initial approximation by Newton's method. Evaluate erf as
+  // exp(-z²) times its positive-term series to avoid alternating cancellation.
+  const z = p * x;
+  const q = 2 * z * z;
+  let sum = 1, term = 1;
+  for (let n = 1; n <= 100; n++) {
+    term *= q / (2 * n + 1);
+    sum += term;
+    if (term < Number.EPSILON * sum) break;
+  }
+  return z + (x * Math.sqrt(Math.PI) / 2 * Math.exp(z * z) - z * sum);
 }
 function erfcinv(y) {
   return erfinv(1 - y);
 }
 
 /**
- * ITU-R P.840-9 比衰减系数 Kl（瑞利近似，双 Debye 水介电模型，<1000 GHz）
+ * ITU-R P.840-9 §2 式(2)–(10) 比衰减系数 Kl（双 Debye 模型，≤200 GHz）
  *   Kl = 0.819·f / [ε″·(1+η²)]，η=(2+ε′)/ε″，单位 (dB/km)/(g/m³)
  * @param {number} f 频率 GHz
- * @param {number} T 温度 K（云默认 273.15）
+ * @param {number} T 温度 K（式 14 采用 273.75）
  */
 function cloudSpecificAttenuation(f, T) {
   const theta = 300 / T;
@@ -93,7 +95,7 @@ function cloudMassAbsorptionKL(f) {
 }
 
 /**
- * 对数正态法求液态水柱含量 Lred(p)（完全符合 P.840-9）
+ * 对数正态法求液态水柱含量 Lred(p)（P.840-9 §3.3 式 15，仅对数正态近似）
  *   Lred = exp(m + σ·√2·erfcinv(2p/Pclw))，p<Pclw；否则 0
  * @param {number} pPercent 超越概率 %
  * @param {{m:number,sigma:number,Pclw:number}} params Pclw 单位 %
@@ -101,69 +103,39 @@ function cloudMassAbsorptionKL(f) {
  */
 function cloudLWCFromLognormal(pPercent, params) {
   const Pclw = params.Pclw;
-  if (!(Pclw > 0) || pPercent >= Pclw) return 0;  // 云出现概率不足 → 无云
+  if (params.dry || Pclw <= 0.02 || pPercent >= Pclw) return 0;  // 云出现概率不足 → 无云
   const arg = 2 * pPercent / Pclw;                 // ∈(0,2)
   return Math.exp(params.m + params.sigma * Math.SQRT2 * erfcinv(arg));
 }
 
-/**
- * 云液态水柱含量 L(p) - 工程保守回退表（官方 Lred 地图未导入时使用），kg/m²
- * - p ≤ 1%：封顶在 1% 值（保守取湿润端）；1%~50% 线性递减；≥50% 取下限
- * @param {number} p 超越概率 %
- */
-function getCloudLWC(p) {
-  const tbl = [
-    { p: 1,  L: 1.6 },   // 封顶值：所有 p<1% 都用它
-    { p: 5,  L: 1.0 },
-    { p: 10, L: 0.7 },
-    { p: 20, L: 0.45 },
-    { p: 30, L: 0.3 },
-    { p: 50, L: 0.2 },
-  ];
-  if (p <= 1)  return tbl[0].L;
-  if (p >= 50) return tbl[tbl.length - 1].L;
-  for (let i = 0; i < tbl.length - 1; i++) {
-    const a = tbl[i], b = tbl[i + 1];
-    if (p >= a.p && p <= b.p) {
-      return a.L + (b.L - a.L) * (p - a.p) / (b.p - a.p);
-    }
-  }
-  return tbl[0].L;
+function isCloudReady() {
+  return !!getMap(CLOUD_MAP);
 }
 
-/**
- * 斜路径云衰减 —— ITU-R P.840-9 §3.3 对数正态近似（式 15/16），A_C = K_L(f)·L_red(p) / sinθ
- *   L_red(p) 优先取官方对数正态参数图（站点 lat/lon），图未导入时回退工程保守表 getCloudLWC。
- *   p < 1% 时 L 取 1% 值（P.618-13 旧封顶口径，用户 2026-07-23 拍板保留，见文件头）。
- * @param {number} frequency 频率 GHz
- * @param {number} elevation 仰角 度
- * @param {number} p 超越概率 %，= 100 - 可用度
- * @param {number} lat 地球站纬度（用于查 Lred 地图，可选）
- * @param {number} lon 地球站经度（用于查 Lred 地图，可选）
- * @param {number} [lFactor] 柱液态水保留比例 0~1（机载终端按 P.2041-1 §4.3 削减；缺省 1 = 地面站）
- */
-function calculateCloudAttenuation(frequency, elevation, p, lat, lon, lFactor) {
-  // 可用度 100% → p=0 → 视为晴天，不考虑云衰减
-  if (p === null || p === undefined || p <= 0) return 0;
-  if (!elevation || elevation <= 0) return 0;
+// P.840-9 §4.2.1 a–d. First interpolate in space, then linearly in L vs log p.
+// The raw CCDF has no data below 0.01%. The 5% rule belongs to P.618 §2.5.
+function getLiquidWater(lat, lon, p) {
+  if (!Number.isFinite(p) || p < 0.01 || p > 100) return NaN;
+  const map = getMap(CLOUD_MAP);
+  const i = CLOUD_PROBABILITIES.findIndex(v => v >= p);
+  const high = CLOUD_PROBABILITIES[i];
+  const upper = bilinear(map, lat, lon, i);
+  if (p === high) return upper;
+  const low = CLOUD_PROBABILITIES[i - 1];
+  const lower = bilinear(map, lat, lon, i - 1);
+  return lower + (upper - lower) * Math.log10(p / low) / Math.log10(high / low);
+}
 
-  const pEff = Math.max(p, 1);  // p<1% 封顶在 1% 值
-
-  // L：优先官方 Lred 对数正态地图，否则回退保守表
-  let L = null;
-  try {
-    const params = (lat !== undefined && lon !== undefined && CLOUD_GRID && CLOUD_GRID.getParams)
-      ? CLOUD_GRID.getParams(lat, lon) : null;
-    if (params) L = cloudLWCFromLognormal(pEff, params);
-  } catch (e) { /* 地图异常时静默回退 */ }
-  if (L === null || L === undefined || isNaN(L)) L = getCloudLWC(pEff);
-
-  const keep = (lFactor === undefined || lFactor === null || !isFinite(lFactor)) ? 1 : Math.max(0, Math.min(1, lFactor));
-  if (keep <= 0) return 0;
-  return cloudMassAbsorptionKL(frequency) * L * keep / Math.sin(elevation * Math.PI / 180);
+// P.840-9 §3.2 (13)–(14). p=0 is the explicit clear-sky engineering case.
+function calculateCloudAttenuation(frequency, elevation, p, lat, lon, lFactor = 1) {
+  if (p === 0) return 0;
+  if (!(frequency >= 1 && frequency <= 200 && elevation >= 5 && elevation <= 90 &&
+        lFactor >= 0 && lFactor <= 1)) return NaN;
+  return cloudMassAbsorptionKL(frequency) * getLiquidWater(lat, lon, p) * lFactor /
+    Math.sin(elevation * Math.PI / 180);
 }
 
 module.exports = {
-  erfinv, erfcinv, cloudSpecificAttenuation, cloudMassAbsorptionKL, cloudLWCFromLognormal, getCloudLWC,
-  calculateCloudAttenuation
+  erfinv, erfcinv, cloudSpecificAttenuation, cloudMassAbsorptionKL, cloudLWCFromLognormal,
+  getLiquidWater, isCloudReady, CLOUD_PROBABILITIES, calculateCloudAttenuation
 };

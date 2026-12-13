@@ -173,7 +173,7 @@ const span = (a, b, dp) => (a == null || !isFinite(a) || b == null || !isFinite(
             <input v-model="cur.alt" class="pt-in mono" :class="{ bad: bad.has('alt') }" inputmode="decimal" /><i class="pt-u">m</i></label>
           <label class="pt-f"><span class="pt-l">天线口径</span>
             <input v-model="cur.d" class="pt-in mono" :class="{ bad: bad.has('d') }" inputmode="decimal" /><i class="pt-u">m</i></label>
-          <label class="pt-f"><span class="pt-l">天线效率</span>
+          <label class="pt-f"><span class="pt-l">天线口径效率</span>
             <input v-model="cur.eff" class="pt-in mono" :class="{ bad: bad.has('eff') }" inputmode="decimal" /><i class="pt-u">%</i></label>
           <label class="pt-f"><span class="pt-l">{{ freqLabel }}</span>
             <input v-model="cur.f" class="pt-in mono" :class="{ bad: bad.has('f') }" inputmode="decimal" /><i class="pt-u">GHz</i></label>

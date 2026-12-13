@@ -87,8 +87,8 @@ function makeModel(lang = 'zh', sections = [{ key: 'uplink', regenMode: 'uplink'
   assert.deepEqual(m.sections.map((s) => s.count), [2, 1])
   assert.equal(m.scheme.subLabel, '上行（地球站 → 卫星） · 星间微波链路')
   const labels = (s) => s.summary.metrics.map((r) => r.label)
-  assert.ok(labels(m.sections[0]).includes('功放建议 (W)') && !labels(m.sections[0]).includes('星间距离 (km)'))
-  assert.ok(labels(m.sections[1]).includes('星间距离 (km)') && !labels(m.sections[1]).includes('功放建议 (W)'))
+  assert.ok(labels(m.sections[0]).includes('功放建议功率 (W)') && !labels(m.sections[0]).includes('星间距离 (km)'))
+  assert.ok(labels(m.sections[1]).includes('星间距离 (km)') && !labels(m.sections[1]).includes('功放建议功率 (W)'))
   assert.equal(m.sections[0].summary.metrics[0].values.length, 2)   // 上行那节两条链路
   assert.equal(m.sections[1].summary.metrics[0].values.length, 1)
   assert.ok(m.sections[0].summary.stats.length > 0 && m.summary.metrics.length > 0)

@@ -1,26 +1,12 @@
-// 链路预算 · 默认站址的降雨率 / 海拔（GSO / NGSO / 再生式三窗共用，纯函数，不碰 Vue）。
-//
-// 由来：站址经纬度两格都留空时，引擎按默认站址（packages/core/utils/defaultSite.js 的 DEFAULT_SITE，北京）
-// 算几何与传播，但 R0.01% / 海拔留空时引擎按 0 算——几何在北京、降雨率却是 0，把可用度改成 < 100 雨衰仍是 0。
-// 降雨率 / 海拔原本只在选址或改经纬度时由 fillGeoRow → geoFill 自动补，留空站址从不触发。
-//
-// 口径（与雨衰页「灰字 = 留空时实际入算的值」同一条，见 src/rain/rainParams.js 的 DEFAULTS / pick / effectiveRow）：
-//   · 某一侧（发 / 收）经纬度两格都留空、且该侧 R0.01% / 海拔格也留空 → 按默认站址的 ITU 取值入算，表内灰字照显这个值；
-//   · 其余一律不动：用户填过的格（含手填 0）原样入算；站址填了的行，R0.01% / 海拔留空仍按引擎原口径（0）——
-//     这些行的入参与计算结果逐位不变（withDefaultSite 原样返回同一个对象）。
-//   · 取值 geo 来自 IPC link:defaultSiteGeo（core.defaultSiteGeo）：查询点就是引擎的回退经纬度本身，二者同源。
-//     取不到（未激活 / 数据未就绪 / 老 preload）时为 null，一切照旧。
-//   · 出厂行（新建配置自带的那一行 / 新装模块的首行）站址本就写着默认站址：seedDefaultSite 把它的 R0.01% / 海拔
-//     按同一组取值写进去（相当于替用户选了一次北京）；isDefaultSiteSeed 让「没动过的出厂行」判据认得这两个值。
-// 不新增存档字段：留空就是留空，入算值在组参时现补。
-
+// 补值只作用于空格。历史配置里未记录来源的显式数值按手动输入处理。
+// 已指定坐标但参数留空时，计算内核直接在该站址查询，禁止补零。
 // 站址组：发 / 收两侧各一组（键名三窗一致；再生式发信站表只有发侧、收信站表只有收侧，调用方按表传 sides）
 export const TX_SITE = Object.freeze({ lon: 'longitude', lat: 'latitude', rain: 'rainRate', alt: 'altitude' })
 export const RX_SITE = Object.freeze({ lon: 'rxLongitude', lat: 'rxLatitude', rain: 'rxRainRate', alt: 'rxAltitude' })
 export const BOTH_SITES = Object.freeze([TX_SITE, RX_SITE])
 
 const blank = (v) => v == null || String(v).trim() === ''
-const num = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null)
+const num = (v) => (!blank(v) && Number.isFinite(Number(v)) ? Number(v) : null)
 
 // 默认站址的取值 → 存值字符串（与 fillGeoRow 写格的写法一致：String(数值)）；取不到为 null
 function geoStr(geo, which) {
@@ -66,8 +52,8 @@ export function seedDefaultSite(row, geo, sides) {
     if (!(s.lat in row) && !(s.lon in row)) continue
     if (!at(row[s.lat], geo.lat) || !at(row[s.lon], geo.lon)) continue
     const r = geoStr(geo, 'rainRate'), a = geoStr(geo, 'altitude')
-    if (r != null) row[s.rain] = r
-    if (a != null) row[s.alt] = a
+    writeAuto(row, s.rain, r)
+    writeAuto(row, s.alt, a)
   }
   return row
 }
@@ -91,4 +77,39 @@ export async function loadDefaultSiteGeo(api) {
   } catch (e) {
     return null
   }
+}
+
+// Persist the last automatic value. Immutable replacements keep undo snapshots
+// and rows cloned by the grid independent. A manual edit detaches just that cell.
+export function manualGeoValue(row, key) {
+  if (row._geoAuto?.[key] == null) return
+  const auto = { ...row._geoAuto }
+  delete auto[key]
+  if (Object.keys(auto).length) row._geoAuto = auto
+  else delete row._geoAuto
+}
+
+function writeAuto(row, key, value) {
+  if (value == null || !blank(row[key])) return
+  row[key] = value
+  row._geoAuto = { ...row._geoAuto, [key]: value }
+}
+
+export async function fillStationGeo(api, row, lonK, latK, rainK, elevK, skip) {
+  const keys = []
+  for (const key of [rainK, elevK]) {
+    const wasAuto = row._geoAuto?.[key] != null && row[key] === row._geoAuto[key]
+    manualGeoValue(row, key)
+    if (skip?.has(key)) continue
+    // Remove stale data before IPC so immediate calculations use the new site.
+    if (wasAuto) row[key] = ''
+    if (blank(row[key])) keys.push(key)
+  }
+  const lat = num(row[latK]), lon = num(row[lonK])
+  if (!keys.length || lat == null || lon == null || !api?.linkBudget?.geoFill) return
+  let geo
+  try { geo = await api.linkBudget.geoFill(lat, lon) } catch { return }
+  if (!geo || geo.locked || num(row[latK]) !== lat || num(row[lonK]) !== lon) return
+  // A manual value typed while waiting for IPC (including zero) wins.
+  for (const key of keys) writeAuto(row, key, geoStr(geo, key === rainK ? 'rainRate' : 'altitude'))
 }

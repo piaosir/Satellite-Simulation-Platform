@@ -61,12 +61,12 @@ const SCAN_COLS = [
   { key: 'comp', label: '综合', unit: '%', dec: 3, comp: true },
   { key: 'up', label: '上行', unit: '%', dec: 3 },
   { key: 'dn', label: '下行', unit: '%', dec: 3 },
-  { key: 'uplinkRainAttenuation', label: '上行雨衰', unit: 'dB', dec: 2, data: true },
-  { key: 'downlinkRainAttenuationResult', label: '下行雨衰', unit: 'dB', dec: 2, data: true },
+  { key: 'uplinkRainAttenuation', label: '上行降雨衰减', unit: 'dB', dec: 3, data: true },
+  { key: 'downlinkRainAttenuationResult', label: '下行降雨衰减', unit: 'dB', dec: 3, data: true },
   { key: 'linkmargin', label: '链路余量', unit: 'dB', dec: 2, data: true, margin: true },
-  { key: 'powerUsageRatio', label: '功率占用', unit: '%', dec: 2, data: true },
-  { key: 'bandwidthUsageRatio', label: '带宽占用', unit: '%', dec: 2, data: true },
-  { key: 'interruptionMinutes', label: '年中断', unit: 'min', dec: 0, data: true, outage: true }
+  { key: 'powerUsageRatio', label: '功率占用率', unit: '%', dec: 2, data: true },
+  { key: 'bandwidthUsageRatio', label: '带宽占用率', unit: '%', dec: 2, data: true },
+  { key: 'interruptionMinutes', label: '年不可用时间', unit: 'min', dec: 0, data: true, outage: true }
 ]
 // 考核周期：年 / 最坏月（P.841）。「档位」列恒是引擎的年口径（扫描能动的只有雨衰那一份），
 // 「综合」列与中断列跟着考核周期走 —— 同一行里不该并排摆两个口径的数。
@@ -113,11 +113,11 @@ const PARAMS = [
   { key: 'spaceAvail', avail: true, label: '卫星与载荷可用度', unit: '%', min: 0, max: 100, step: 0.01, tip: '卫星平台与转发器载荷的可用度，链上逐颗计入；100 = 不计入' },
   { key: 'groundAvail', avail: true, label: '基带/骨干网可用度', unit: '%', min: 0, max: 100, step: 0.01, gate: 'groundOn', tip: '调制解调 / 回传 / 骨干的可用度：仅销售空间段时不勾选，销售网络服务时勾选' },
   { key: 'pktBytes', needs: ['loss'], label: 'IP 包长', unit: 'B', min: 1, max: 65535, step: 1, tip: '丢包率换算用的 IP 包长：一个包跨几个 FEC 帧就有几次被丢掉的机会' },
-  { key: 'ferExp', needs: ['loss'], label: '帧差错率 10⁻ⁿ', unit: 'n', min: 1, max: 15, step: 1, tip: '门限所对应的 QEF 帧差错率指数，用于自建标准、DVB-RCS2 与 DVB-S；DVB-S2 / S2X 按 ETSI 原表判据取，本项不出现' },
-  { key: 'procMsPerEnd', needs: ['rtt'], label: '处理时延预留', unit: 'ms/单程', min: 0, max: 1000, step: 1, tip: '发端调制 + 收端解调的单程处理时延预留，计入往返时延上限（往返穿两趟）' },
+  { key: 'ferExp', needs: ['loss'], label: '误帧率 10⁻ⁿ', unit: 'n', min: 1, max: 15, step: 1, tip: '门限所对应的 QEF 帧差错率指数，用于自建标准、DVB-RCS2 与 DVB-S；DVB-S2 / S2X 按 ETSI 原表判据取，本项不出现' },
+  { key: 'procMsPerEnd', needs: ['rtt'], label: '单程处理时延预留', unit: 'ms', min: 0, max: 1000, step: 1, tip: '发端调制 + 收端解调的单程处理时延预留，计入往返时延上限（往返穿两趟）' },
   { key: 'jitterMs', needs: ['jitter'], label: '时延抖动', unit: 'ms', min: 0, max: 1000, step: 1, tip: '按运营商入网要求填；IP 业务惯用 ≤ 30–50 ms' },
   { key: 'eirpTolDb', needs: ['txEirp', 'txPsd'], label: 'EIRP 容差', unit: 'dB', min: 0, max: 20, step: 0.1, tip: '按运营商入网要求填' },
-  { key: 'xpdMinDb', needs: ['txXpd'], label: '极化隔离度', unit: 'dB', min: 0, max: 60, step: 1, tip: '按运营商入网要求填' }
+  { key: 'xpdMinDb', needs: ['txXpd'], label: '交叉极化隔离度', unit: 'dB', min: 0, max: 60, step: 1, tip: '按运营商入网要求填' }
 ]
 const paramVal = (k) => (props.params ? props.params[k] : null)
 // 隐含年故障次数上限：设备那几项一年总共只有 (1 − 连乘系数) × 525960 min 的中断额度，

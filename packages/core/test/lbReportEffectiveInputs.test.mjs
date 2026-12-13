@@ -30,17 +30,21 @@ assert.equal(JSON.stringify(params), before, 'Recording inputs never mutates the
 assert.deepEqual(result.data, computeLinkMode(params.satParams, params.linkParams, params.opt).data, 'Report metadata cannot change calculated readings')
 const effective = reportInputParams(params, result.effectiveInputs)
 assert.equal(reportInputParams(params, null), params, 'Legacy or failed calculations do not invent uncomputed defaults')
-const expected = [['carrier', '信息速率', '2048'], ['carrier', '系统余量', '3'],
-  ['downlink', '天线口径', '3.7'], ['downlink', '天线噪温', '30'],
-  ['downlink', '接收机噪温', '40'], ['downlink', '天线噪温模式', '自定义'],
-  ['sat', '下行极化', 'V'], ['sat', 'SFDref（有效）', '-84'], ['uplink', '功放回退', '0']]
+assert.notEqual(effective.linkParams.earthStationLocation, '上行站', 'A synthetic station name is not a site location')
+const explicitlyNamed = reportInputParams({ linkParams: { earthStationLocation: '上行站' } }, result.effectiveInputs)
+assert.equal(explicitlyNamed.linkParams.earthStationLocation, '上行站')
+const expected = [['carrier', '信息比特率', '2048'], ['carrier', '目标链路余量', '3'],
+  ['downlink', '天线口径', '3.7'], ['downlink', '天线噪声温度', '30'],
+  ['downlink', '接收机等效噪声温度', '40'], ['downlink', '天线噪声温度模式', '自定义'],
+  ['sat', '下行极化方式', 'V'], ['sat', '有效参考 SFD', '-84'], ['uplink', '功放输出回退', '0']]
 
 for (const lang of ['zh', 'en']) {
   const t = reportT(lang), inputs = buildInputDigest(G.FIELD_GROUPS, effective, lang)
   for (const [key, label, value] of expected) {
     const row = rowOf(inputs, key, t(label))
     assert.ok(row, `Missing defaulted input ${label}`)
-    assert.equal(row.value, label === '天线噪温模式' ? t(value) : value)
+    if (lang === 'en') assert.doesNotMatch(row.label, /[一-鿿]/)
+    assert.equal(row.value, label === '天线噪声温度模式' ? t(value) : value)
   }
   let exported, error = ''
   const link = { rowId: 'r1', txName: 'TX', rxName: 'RX', data: result.data, ok: true, effectiveInputs: result.effectiveInputs }
@@ -56,7 +60,7 @@ for (const lang of ['zh', 'en']) {
   assert.equal(error, '')
   assert.deepEqual(exported.formats, ['xlsx', 'docx', 'pdf'])
   const model = exported.model
-  assert.equal(rowOf(model.links[0].inputs, 'calc', t('目标系统余量')).value, '3')
+  assert.equal(rowOf(model.links[0].inputs, 'calc', t('目标链路余量')).value, '3')
   assert.equal(model.links[0].topology.edges[0].frequency, '14.25 GHz', 'Topology uses the same defaulted frequencies')
   assert.equal(model.links[0].topology.edges[1].frequency, '12.5 GHz')
   enrichReportModel(model)
@@ -78,7 +82,7 @@ const built = G.buildParams({ ...G.defaultsFor(G.SAT_FIELDS), sfdGtRef: '2' },
   G.defaultsFor(G.CARRIER_FIELDS), G.defaultsFor(G.TX_FIELDS), G.defaultsFor(G.RX_FIELDS))
 const compensated = computeLinkMode(built.satParams, built.linkParams, { mode: 'margin', captureInputs: true })
 assert.equal(compensated.effectiveInputs.satParams.sfdRef, -82)
-assert.equal(rowOf(buildInputDigest(G.FIELD_GROUPS, reportInputParams(built, compensated.effectiveInputs), 'zh'), 'sat', 'SFDref（有效）').value, '-82')
+assert.equal(rowOf(buildInputDigest(G.FIELD_GROUPS, reportInputParams(built, compensated.effectiveInputs), 'zh'), 'sat', '有效参考 SFD').value, '-82')
 const overdrive = computeLinkMode(built.satParams, built.linkParams, { mode: 'overbalance', overDb: '', captureInputs: true })
 const overdriveParams = reportInputParams({ ...built, opt: { mode: 'overbalance', overDb: '' } }, overdrive.effectiveInputs)
 assert.equal(overdriveParams.opt.overDb, 0)
@@ -98,7 +102,7 @@ assert.equal(regen.success, true)
 assert.equal(regen.effectiveInputs.targetMargin, 3)
 assert.notEqual(regen.effectiveInputs.linkParams.margin, 3, 'Regenerative solving uses a different internal bent-pipe margin')
 const regenInputs = buildInputDigest(REGEN_FIELDS, regenDigestParams('uplink', reportInputParams(null, regen.effectiveInputs)), 'zh')
-assert.equal(rowOf(regenInputs, 'carrier', '系统余量').value, '3', 'Report retains the actual target, including its blank-input default')
+assert.equal(rowOf(regenInputs, 'carrier', '目标链路余量').value, '3', 'Report retains the actual target, including its blank-input default')
 
 // Laser budgets have no RF sweep snapshot; their effective optical inputs still
 // reach the report, including explicit zero pointing loss and default wavelength.

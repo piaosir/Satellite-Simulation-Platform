@@ -49,19 +49,19 @@ const EQ4 = math('<mfrac><mrow>' + DT('') + '</mrow><mi>T</mi></mfrac>', true)
 // —— 参数格：side = 'own'（本网，施扰）| 'other'（邻网，受扰）| 'path'（路径）——
 const P = (key, name, unit, side, tip) => ({ key, sym: math(SYM[key]), name, unit, side, tip })
 const PARAMS1 = [
-  P('PeDb', '本网发端站最大功率密度', 'dB(W/Hz)', 'own', '本网发端地球站天线输入端的最大功率密度（15 GHz 以下取最坏 4 kHz、以上取最坏 1 MHz 平均）'),
-  P('G1Dbi', '本网发端站朝邻星的增益', 'dBi', 'own', '本网发端地球站天线朝邻星方向的增益（θt：地球站上看两星的拓扑角）'),
+  P('PeDb', '本网发端站最大功率谱密度', 'dBW/Hz', 'own', '本网发端地球站天线输入端的最大功率谱密度（15 GHz 以下取最坏 4 kHz、以上取最坏 1 MHz 平均）'),
+  P('G1Dbi', '本网发端站朝邻星的增益', 'dBi', 'own', '本网发端地球站天线朝邻星方向的增益（θt：地球站上看两星的站心夹角）'),
   P('G2Dbi', '邻星朝本网发端站的接收增益', 'dBi', 'other', '邻星接收天线朝本网发端地球站方向的增益'),
   P('LuDb', '上行自由空间损耗', 'dB', 'path', '本网发端地球站 → 邻星的上行自由空间损耗')
 ]
 const PARAMS2 = [
-  P('PsDb', '本星最大发射功率密度', 'dB(W/Hz)', 'own', '本星发射天线输入端的最大功率密度（15 GHz 以下取最坏 4 kHz、以上取最坏 1 MHz 平均）'),
+  P('PsDb', '本星最大发射功率谱密度', 'dBW/Hz', 'own', '本星发射天线输入端的最大功率谱密度（15 GHz 以下取最坏 4 kHz、以上取最坏 1 MHz 平均）'),
   P('G3Dbi', '本星朝邻网收端站的增益', 'dBi', 'own', '本星发射天线朝邻网收端地球站方向的增益'),
   P('G4Dbi', '邻网收端站朝本星的增益', 'dBi', 'other', '邻网收端地球站天线朝本星方向的增益'),
   P('LdDb', '下行自由空间损耗', 'dB', 'path', '本星 → 邻网收端地球站的下行自由空间损耗')
 ]
 const PARAMS3 = [P('gammaDb', '邻网卫星链路传输增益', 'dB', 'other', '邻网卫星链路的传输增益：邻星接收天线输出端 → 邻网收端地球站接收天线输出端')]
-const PARAMS4 = [P('TK', '邻网卫星链路等效噪温', 'K', 'other', '邻网卫星链路的等效噪温，折算到邻网收端地球站接收天线输出端')]
+const PARAMS4 = [P('TK', '邻网卫星链路等效噪声温度', 'K', 'other', '邻网卫星链路的等效噪声温度，折算到邻网收端地球站接收天线输出端')]
 const K_SYM = math(SYM.k)
 
 const ok = computed(() => !!(props.r && props.r.ok))
@@ -87,7 +87,7 @@ const gTxt = computed(() => term(props.p.gammaDb, false, true))
     <!-- (1) 上行：本网发端站旁瓣 → 邻星 -->
     <div class="af-blk">
       <div class="af-eq"><span class="af-no">(1)</span><span class="af-m" v-html="EQ1"></span>
-        <span class="af-v" title="邻星接收系统噪温增量（本网上行旁瓣造成）">= <b class="mono">{{ ok ? fx(r.deltaTsK, 2) : '—' }}</b> K</span></div>
+        <span class="af-v" title="邻星接收系统噪声温度增量（本网上行旁瓣造成）">= <b class="mono">{{ ok ? fx(r.deltaTsK, 2) : '—' }}</b> K</span></div>
       <div class="af-ps">
         <label v-for="x in PARAMS1" :key="x.key" class="af-p" :class="x.side" :title="x.tip">
           <span class="af-sym" v-html="x.sym"></span>
@@ -103,7 +103,7 @@ const gTxt = computed(() => term(props.p.gammaDb, false, true))
     <!-- (2) 下行：本星 → 邻网收端站旁瓣 -->
     <div class="af-blk">
       <div class="af-eq"><span class="af-no">(2)</span><span class="af-m" v-html="EQ2"></span>
-        <span class="af-v" title="邻网收端站接收系统噪温增量（本星下行造成）">= <b class="mono">{{ ok ? fx(r.deltaTeK, 2) : '—' }}</b> K</span></div>
+        <span class="af-v" title="邻网收端站接收系统噪声温度增量（本星下行造成）">= <b class="mono">{{ ok ? fx(r.deltaTeK, 2) : '—' }}</b> K</span></div>
       <div class="af-ps">
         <label v-for="x in PARAMS2" :key="x.key" class="af-p" :class="x.side" :title="x.tip">
           <span class="af-sym" v-html="x.sym"></span>
@@ -118,7 +118,7 @@ const gTxt = computed(() => term(props.p.gammaDb, false, true))
     <!-- (3) 合成：折算到邻网收端站 -->
     <div class="af-blk">
       <div class="af-eq"><span class="af-no">(3)</span><span class="af-m" v-html="EQ3"></span>
-        <span class="af-v" title="邻网卫星链路等效噪温增量，折算到邻网收端站">= <b class="mono">{{ ok ? fx(r.deltaTK, 2) : '—' }}</b> K</span></div>
+        <span class="af-v" title="邻网卫星链路等效噪声温度增量，折算到邻网收端站">= <b class="mono">{{ ok ? fx(r.deltaTK, 2) : '—' }}</b> K</span></div>
       <div class="af-ps">
         <label v-for="x in PARAMS3" :key="x.key" class="af-p" :class="x.side" :title="x.tip">
           <span class="af-sym" v-html="x.sym"></span>

@@ -36,10 +36,10 @@ const PTYPE = ['none', 'rain', 'snow', 'ice', 'mixed', 'unknown'];
 //   band        该字段属于哪一族（'met' 气象量 / 'link' 链路量），界面按族分组下拉
 const FIELD_DEFS = [
   // —— 链路量：本模块存在的理由。这几张图上的每一格都跑过一次 ITU 引擎 ——
-  { key: 'rainAtten', label: '雨衰', short: 'A_rain', unit: 'dB', rec: 'ITU-R P.838 · 瞬时雨强', dec: 2, scheme: 'atten', step: 1, sat: true, band: 'link', levels: [0, 0.1, 0.3, 0.6, 1, 2, 4, 8, 16, 32] },
-  { key: 'totalAtten', label: '合计衰减（气体+云+雨）', short: 'A_tot', unit: 'dB', rec: 'ITU-R P.676 + P.840 + P.838', dec: 2, scheme: 'atten', step: 1, sat: true, band: 'link', levels: [0, 0.2, 0.5, 1, 2, 4, 8, 16, 32] },
-  { key: 'cloudAtten', label: '云衰', short: 'A_cloud', unit: 'dB', rec: 'ITU-R P.840 · 柱液态水', dec: 3, scheme: 'atten', step: 0.1, sat: true, band: 'link', levels: [0, 0.02, 0.05, 0.1, 0.2, 0.4, 0.8, 1.6] },
-  { key: 'gasAtten', label: '气体吸收', short: 'A_gas', unit: 'dB', rec: 'ITU-R P.676 · 实测 T / P / ρ', dec: 3, scheme: 'viridis', step: 0.1, sat: true, band: 'link' },
+  { key: 'rainAtten', label: '降雨衰减', short: 'A_R', unit: 'dB', rec: 'ITU-R P.838 · 瞬时雨强', dec: 2, scheme: 'atten', step: 1, sat: true, band: 'link', levels: [0, 0.1, 0.3, 0.6, 1, 2, 4, 8, 16, 32] },
+  { key: 'totalAtten', label: '瞬时衰减（气体、云雾、降雨）', short: 'A_G + A_C + A_R', unit: 'dB', rec: 'ITU-R P.676 + P.840 + P.838', dec: 2, scheme: 'atten', step: 1, sat: true, band: 'link', levels: [0, 0.2, 0.5, 1, 2, 4, 8, 16, 32] },
+  { key: 'cloudAtten', label: '云雾衰减', short: 'A_C', unit: 'dB', rec: 'ITU-R P.840 · 柱液态水', dec: 3, scheme: 'atten', step: 0.1, sat: true, band: 'link', levels: [0, 0.02, 0.05, 0.1, 0.2, 0.4, 0.8, 1.6] },
+  { key: 'gasAtten', label: '大气气体吸收衰减', short: 'A_G', unit: 'dB', rec: 'ITU-R P.676 · 实测 T / P / ρ', dec: 3, scheme: 'viridis', step: 0.1, sat: true, band: 'link' },
   // —— 气象量：数据源直接给的，或由它按 P.453 派生的 ——
   { key: 'rain', label: '降水强度', short: 'R', unit: 'mm/h', dec: 2, scheme: 'precip', step: 2, raw: true, band: 'met', levels: [0, 0.1, 0.5, 1, 2, 4, 8, 16, 32, 64] },
   { key: 'cloud', label: '云量', short: 'CC', unit: '%', dec: 0, scheme: 'cloudy', step: 20, raw: true, band: 'met', levels: [0, 10, 25, 40, 55, 70, 85, 95, 100] },
@@ -47,7 +47,7 @@ const FIELD_DEFS = [
   { key: 'temp', label: '气温', short: 'T', unit: '°C', dec: 1, scheme: 'turbo', step: 5, raw: true, band: 'met' },
   { key: 'rh', label: '相对湿度', short: 'RH', unit: '%', dec: 0, scheme: 'viridis', step: 10, raw: true, band: 'met' },
   { key: 'rho', label: '水汽密度 ρ', short: 'ρ', unit: 'g/m³', rec: 'ITU-R P.453 · 由实测 T / 湿度导出', dec: 1, scheme: 'viridis', step: 2, band: 'met' },
-  { key: 'nwet', label: '湿项折射率 N_wet', short: 'N_wet', unit: '', rec: 'ITU-R P.453', dec: 0, scheme: 'viridis', step: 10, band: 'met' },
+  { key: 'nwet', label: '无线电折射率湿分量 N_wet', short: 'N_wet', unit: '', rec: 'ITU-R P.453', dec: 0, scheme: 'viridis', step: 10, band: 'met' },
   { key: 'pMsl', label: '海平面气压', short: 'P', unit: 'hPa', dec: 1, scheme: 'jet', step: 2, raw: true, band: 'met' },
   { key: 'wind', label: '风速', short: 'V', unit: 'm/s', dec: 1, scheme: 'viridis', step: 2, raw: true, band: 'met' }
 ];
@@ -56,6 +56,7 @@ const isSatField = (k) => { const d = fieldDef(k); return !!(d && d.sat); };
 
 /** 立方体某一帧的双线性取值。落在缺格上返回 NaN（NaN 会自然传染，正是想要的） */
 function bilinear(arr, base, nx, ny, fx, fy) {
+  if (!arr) return NaN;
   let x0 = Math.floor(fx), y0 = Math.floor(fy);
   if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
   if (x0 > nx - 2) x0 = Math.max(0, nx - 2);
@@ -64,7 +65,11 @@ function bilinear(arr, base, nx, ny, fx, fy) {
   const tx = Math.max(0, Math.min(1, fx - x0)), ty = Math.max(0, Math.min(1, fy - y0));
   const v00 = arr[base + y0 * nx + x0], v10 = arr[base + y0 * nx + x1];
   const v01 = arr[base + y1 * nx + x0], v11 = arr[base + y1 * nx + x1];
-  return (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty;
+  // 格点本身权重为 1 时，不让相邻零权重缺格通过 NaN×0 污染结果。
+  return mix(mix(v00, v10, tx), mix(v01, v11, tx), ty);
+}
+function mix(a, b, t) {
+  return t === 0 ? a : t === 1 ? b : a * (1 - t) + b * t;
 }
 /**
  * 这一帧里某个量到底有没有值。
@@ -86,9 +91,23 @@ function frameHasVar(arr, base, n) {
 
 /** 分类量（降水类型）用最近邻 —— 「雨和雪之间」没有物理意义 */
 function nearest(arr, base, nx, ny, fx, fy) {
+  if (!arr) return NaN;
   const x = Math.max(0, Math.min(nx - 1, Math.round(fx)));
   const y = Math.max(0, Math.min(ny - 1, Math.round(fy)));
   return arr[base + y * nx + x];
+}
+
+// 沿斜路径逐段采样当前帧，超出取数窗或穿过固态降水区时不作边界外推。
+function rainSampler(cube, base) {
+  const { bbox, step, nx, ny, vars } = cube;
+  return (lat, lon) => {
+    if (lon < bbox.lonMin) lon += 360;
+    if (lon > bbox.lonMax) lon -= 360;
+    if (lat < bbox.latMin || lat > bbox.latMax || lon < bbox.lonMin || lon > bbox.lonMax) return NaN;
+    const x = (lon - bbox.lonMin) / step, y = (lat - bbox.latMin) / step;
+    const type = PTYPE[Math.round(nearest(vars.ptype, base, nx, ny, x, y))];
+    return met.rainModelApplies(type) ? bilinear(vars.rain, base, nx, ny, x, y) : NaN;
+  };
 }
 
 /**
@@ -130,8 +149,7 @@ function pointInPoly(lon, lat, ring) {
  *   星下点在赤道以外、高度也不是 35786 km，那条闭式表达不出来。给了 satPos 就走 WGS-84 通用几何
  *   （与 NGSO 链路预算 / 可见性分析同一套）；只给 satLon 仍走闭式，与 GSO 链路预算逐位一致。
  *
- * ★ 几何在**逐格循环里先算**、算完才决定要不要跑引擎：LEO 的可见区只占全球图的百分之几，
- *   先判可见就把高程查询与整套 ITU 引擎一起省了（LEO 全球图实测快一个量级以上）。
+ * 逐格使用站址高程计算几何，可见区外不调用传播引擎。
  *
  * @returns null 表示没给目标星；否则 { mode, angles(lat,lon,altKm), range(lat,lon,altKm), satPos|satLon }
  */
@@ -144,7 +162,7 @@ function satGeom(o) {
       range: (lat, lon, altKm) => inst.lookAngles({ lat, lon, altKm }, satPos).rangeKm
     };
   }
-  const satLon = Number(o && o.satLon);
+  const satLon = o?.satLon == null || String(o.satLon).trim() === '' ? NaN : Number(o.satLon);
   if (Number.isFinite(satLon)) {
     const gp = inst.geoSatPos(satLon);
     return {
@@ -220,6 +238,7 @@ function sampleField(cube, o) {
 
   const N = cube.nx * cube.ny, base = fr.idx * N;
   const V = cube.vars;
+  const rainAt = o.pathModel === 'field' ? rainSampler(cube, base) : undefined;
   const sat = isSatField(o.key);
   const geom = satGeom(o);
   const freq = Number(o.freq) || 12.5;
@@ -238,11 +257,13 @@ function sampleField(cube, o) {
   const values = new Float32Array(nx * ny);
   const wantMask = !!o.mask && elevation.isElevationReady();
   const land = wantMask ? new Uint8Array(nx * ny) : null;
-  // 最低仰角：低于此值一律留白（见下方低仰角闸）。默认 5°，与 P.618 §2.2 的适用下界一致。
+  // 用户指定的最低仰角与各模型适用范围分别判定。
   const minElev = Number.isFinite(Number(o.minElev)) ? Math.max(0, Number(o.minElev)) : 5;
   const ring = normPoly(o.poly);
   const t0 = Date.now();
-  let snowCells = 0, offEarth = 0, holes = 0, lowElev = 0, inPoly = 0;
+  let snowCells = 0, offEarth = 0, holes = 0, lowElev = 0, cloudRange = 0, inPoly = 0;
+  const needTerrain = sat || land || o.key === 'rho' || o.key === 'nwet';
+  const needCloud = cloudMode !== 'none' && (o.key === 'cloudAtten' || o.key === 'totalAtten');
 
   for (let j = 0; j < ny; j++) {
     const lat = latMax - (j + 0.5) * dLat;
@@ -255,19 +276,18 @@ function sampleField(cube, o) {
       // 多边形裁剪先于一切：窗外的格既不查高程也不跑引擎
       if (ring && !pointInPoly(lon, lat, ring)) { values[k] = NaN; continue; }
       if (ring) inPoly++;
-      // 几何闸紧随其后（衰减场）：不可见 / 低仰角的格，高程查询与 ITU 引擎全部免跑。
-      // ★ LEO 的可见区只是全球图上的一小片圆，这一闸决定了这张图跑不跑得动。
+      const terrain = needTerrain ? elevation.queryElevation(lat, lon) : null;
+      const altKm = terrain?.success ? terrain.altitude / 1000 : NaN;
+      if (land) land[k] = altKm > 0 ? 1 : 0;
       let elDeg = 0, azDeg = 0;
       if (sat) {
-        const g = geom.angles(lat, lon, 0);
+        if (!Number.isFinite(altKm)) { values[k] = NaN; holes++; continue; }
+        const g = geom.angles(lat, lon, altKm);
         elDeg = g.elevation; azDeg = g.azimuth;
         if (!(elDeg > 0)) { values[k] = NaN; offEarth++; continue; }              // 星在地平线下：留白，不画 0 dB
-        // ★ 低仰角闸。擦地几何下斜路径长度趋于发散，一格能算出 150 dB —— 数字「没错」，
-        //   但 P.618/P.676 的路径近似在 5° 以下本就不成立，且一个孤立的极值会毁掉整条色带。
-        //   故如实留白并计数，不画一个自己都不信的数。GEO 的全球图上这一片相当大，必须点明。
         if (elDeg < minElev) { values[k] = NaN; lowElev++; continue; }
+        if (needCloud && elDeg < 5) { values[k] = NaN; cloudRange++; continue; }
       }
-      if (land) { const e = elevation.queryElevation(lat, lon); land[k] = (e.success && e.altitude > 0) ? 1 : 0; }
 
       const tC = bilinear(V.tC, base, cube.nx, cube.ny, fx, fy);
       if (!Number.isFinite(tC)) { values[k] = NaN; holes++; continue; }   // 缺格：留白，不填 0
@@ -288,7 +308,8 @@ function sampleField(cube, o) {
             const rh = bilinear(V.rh, base, cube.nx, cube.ny, fx, fy);
             const td = bilinear(V.td, base, cube.nx, cube.ny, fx, fy);
             const p = bilinear(V.pMsl, base, cube.nx, cube.ny, fx, fy);
-            const e = met.vapourPressure({ tC, rh, tdC: td, pMslHpa: p });
+            const ps = met.stationPressure(p, altKm);
+            const e = Number.isFinite(ps) ? met.vapourPressure({ tC, rh, tdC: td }, ps) : NaN;
             v = o.key === 'rho' ? met.vapourDensity(e, tC) : met.nWet(e, tC);
             break;
           }
@@ -298,35 +319,35 @@ function sampleField(cube, o) {
       }
 
       // 衰减场：每格造一份快照跑引擎
-      const altM = elevation.isElevationReady() ? (elevation.queryElevation(lat, lon).altitude || 0) : 0;
-      // 过了闸才拿站址海拔把仰角重算一遍：闸上那次按海平面算（免掉不可见格的高程查询），
-      // 而衰减对 1/sinθ 敏感，低仰角时几公里海拔值零点几度。GEO 闭式无海拔项，这一步对它是恒等。
-      if (altM > 0) { const g2 = geom.angles(lat, lon, Math.max(0, altM) / 1000); elDeg = g2.elevation; azDeg = g2.azimuth; }
       const snap = {
         t: fr.t, kind: 'fcst', tC,
         pMslHpa: bilinear(V.pMsl, base, cube.nx, cube.ny, fx, fy),
         rh: bilinear(V.rh, base, cube.nx, cube.ny, fx, fy),
         tdC: bilinear(V.td, base, cube.nx, cube.ny, fx, fy),
-        rainMmH: Math.max(0, bilinear(V.rain, base, cube.nx, cube.ny, fx, fy) || 0),
+        rainMmH: bilinear(V.rain, base, cube.nx, cube.ny, fx, fy),
         precipType: PTYPE[Math.round(nearest(V.ptype, base, cube.nx, cube.ny, fx, fy)) || 0] || 'none',
         cloud: bilinear(V.cloud, base, cube.nx, cube.ny, fx, fy),
         src: 'qweather'
       };
       const r = inst.computeInstant({
         // 仰角/方位角上面已按目标星算好，直接回填 —— 引擎不再自己解几何（两处算等于两套口径）
-        lat, lon, altKm: Math.max(0, altM) / 1000, freq, pol,
+        lat, lon, altKm, freq, pol, satLon: geom.satLon, satPos: geom.satPos, tau: o.tau,
         elevation: elDeg, azimuth: azDeg, met: snap,
-        pathModel: o.pathModel || 'uniform',
-        cloudMode, cloudP: o.cloudP,
+        pathModel: o.pathModel || 'uniform', rainAt, gridStepDeg: cube.step,
+        cloudMode: needCloud ? cloudMode : 'none', cloudP: o.cloudP,
         // 实测档：柱液态水逐格从立方体取（栅格源直接输出这一项），不是全场一个数
-        cloudLKgM2: cloudMeasured ? Math.max(0, bilinear(V.cwat, base, cube.nx, cube.ny, fx, fy) || 0) : undefined,
+        cloudLKgM2: cloudMeasured ? bilinear(V.cwat, base, cube.nx, cube.ny, fx, fy) : o.cloudLKgM2,
         diameter: 1, efficiency: 60
       });
-      if (r.error) { values[k] = NaN; offEarth++; continue; }             // 兜底：几何闸已在前面拦过
+      if (r.error) { values[k] = NaN; holes++; continue; }
       const v = o.key === 'rainAtten' ? r.rainDb : o.key === 'gasAtten' ? r.gasDb
         : o.key === 'cloudAtten' ? r.cloudDb : r.totalDb;
-      if (v == null) { values[k] = NaN; snowCells++; continue; }          // 雪/冰：P.838 不适用
-      values[k] = Number.isFinite(v) ? v : NaN;
+      if (Number.isFinite(v)) values[k] = v;
+      else {
+        values[k] = NaN;
+        if (!r.rainOk && (o.key === 'rainAtten' || o.key === 'totalAtten')) snowCells++;
+        else holes++;
+      }
     }
   }
 
@@ -334,9 +355,10 @@ function sampleField(cube, o) {
   if (ring) notes.push(`Polygon 内 ${inPoly} 格`);
   if (holes) notes.push(`${holes} 格无数据`);
   if (offEarth) notes.push(`${offEarth} 格对该星不可见`);
-  if (lowElev) notes.push(`${lowElev} 格仰角 < ${minElev}°（模型不适用，已留白）`);
+  if (lowElev) notes.push(`${lowElev} 格仰角 < ${minElev}°`);
+  if (cloudRange) notes.push(`${cloudRange} 格仰角 < 5°（P.840 不适用）`);
   if (snowCells) notes.push(`${snowCells} 格为雪 / 冰（ITU-R P.838 不适用，未计雨衰）`);
-  if (wantMeasured && !cloudMeasured) notes.push('数据源无柱云水，云衰改用 ITU-R P.840 统计值');
+  if (wantMeasured && !cloudMeasured) notes.push('数据源无柱云水，云雾衰减改用 ITU-R P.840 统计值');
   if (o.key === 'cwat' && !hasCwat) notes.push('数据源不提供柱云水');
 
   // 数据源名字不写死在字段表里：同一张「降水强度」既可能来自数值预报栅格，也可能来自按点的实况 API，
@@ -392,6 +414,7 @@ function samplePoints(cube, o) {
 
   const B = cube.bbox, V = cube.vars;
   const N = cube.nx * cube.ny, base = fr.idx * N;
+  const rainAt = o.pathModel === 'field' ? rainSampler(cube, base) : undefined;
   const geom = satGeom(o);
   const wantLink = !!geom;
   const freq = Number(o.freq) || 12.5;
@@ -417,13 +440,16 @@ function samplePoints(cube, o) {
     row.tC = g(V.tC);
     if (!Number.isFinite(row.tC)) { row.err = '该点无数据'; return row; }
     row.tdC = g(V.td); row.rh = g(V.rh); row.pMslHpa = g(V.pMsl);
-    row.rainMmH = Math.max(0, g(V.rain) || 0);
+    row.rainMmH = g(V.rain);
     row.cloud = g(V.cloud); row.cwat = hasCwat ? g(V.cwat) : NaN; row.wind = g(V.wind);
     row.ptype = PTYPE[Math.round(nearest(V.ptype, base, cube.nx, cube.ny, fx, fy)) || 0] || 'none';
-    const e = met.vapourPressure({ tC: row.tC, rh: row.rh, tdC: row.tdC, pMslHpa: row.pMslHpa });
+    const manual = p.altKm != null && String(p.altKm).trim() !== '';
+    const terrain = manual ? null : elevation.queryElevation(lat, lon);
+    row.altKm = manual ? Number(p.altKm) : terrain?.success ? terrain.altitude / 1000 : NaN;
+    if (!Number.isFinite(row.altKm)) { row.err = terrain?.error || '海拔无效'; return row; }
+    const ps = met.stationPressure(row.pMslHpa, row.altKm);
+    const e = Number.isFinite(ps) ? met.vapourPressure(row, ps) : NaN;
     row.rho = met.vapourDensity(e, row.tC); row.nwet = met.nWet(e, row.tC);
-    const altM = elevation.isElevationReady() ? (elevation.queryElevation(lat, lon).altitude || 0) : 0;
-    row.altKm = Math.max(0, altM) / 1000;
     if (!wantLink) return row;
 
     // 几何先算：仰角/方位/斜距三项对不可见的站也照报（读表的人要看到「差多少才可见」，不是一片空白）
@@ -435,17 +461,18 @@ function samplePoints(cube, o) {
 
     const r = inst.computeInstant({
       lat, lon, altKm: row.altKm, freq, pol, elevation: row.elev, azimuth: row.az,
+      satLon: geom.satLon, satPos: geom.satPos, tau: o.tau,
       met: { t: fr.t, kind: 'fcst', tC: row.tC, pMslHpa: row.pMslHpa, rh: row.rh, tdC: row.tdC,
         rainMmH: row.rainMmH, precipType: row.ptype, cloud: row.cloud, src: cube.src || 'model' },
-      pathModel: o.pathModel || 'uniform',
+      pathModel: o.pathModel || 'uniform', rainAt, gridStepDeg: cube.step,
       cloudMode, cloudP: o.cloudP,
-      cloudLKgM2: cloudMeasured ? Math.max(0, row.cwat || 0) : undefined,
+      cloudLKgM2: cloudMeasured ? row.cwat : o.cloudLKgM2,
       diameter: Number(o.diameter) || 1, efficiency: Number(o.efficiency) || 60
     });
     if (r.error) { row.err = r.message || '不可见'; return row; }
     row.gasDb = r.gasDb; row.rainDb = r.rainDb; row.cloudDb = r.cloudDb;
     row.totalDb = r.totalDb; row.scintDb = r.scintSigmaDb;
-    if (r.rainDb == null) row.note = '雪 / 冰（ITU-R P.838 不适用）';
+    if (r.warn?.length) row.note = r.warn.join(' · ');
     return row;
   });
 

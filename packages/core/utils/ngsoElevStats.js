@@ -19,6 +19,7 @@
 // 纯 JS、无 Vue/DOM，在 Electron 主进程（Node）以 CommonJS 加载。
 
 const D2R = Math.PI / 180;
+const { normalizeP } = require('./itu/probability.js');
 const RE_KM = 6378.137;          // WGS-84 赤道半径（与 constants.EARTH_RADIUS 同口径）
 
 // ITU-R P.618-14 式(8) 的有效时间百分比区间
@@ -130,9 +131,7 @@ function circularElevDistribution(opt) {
  * 「服务期内损伤超过该电平的时间占比」= 100 − 可用度。连续覆盖星座下这正是工程要的口径；
  * visFrac 一并返回，单星系统据此可自行换算到全年口径（两口径线性差 100/Σf_i 的比例）。
  *
- * 等效仰角 = 「使**单仰角** ITU 方法在同一 p 下给出同样衰减」的那个仰角。把它注回既有单仰角
- * 链路，雨衰严格等于 §8 结果，且下游（气体/云/闪烁/XPD/降雨噪温/G-T 衰减）也一并摆脱
- * 「钉在最低仰角」的双重最坏——注意这些量是按**雨衰等效**的仰角求值，属工程近似而非各自的 §8 解。
+ * 等效仰角仅代表指定衰减量。雨衰等效仰角不能代替总大气衰减的 §8 计算。
  *
  * 性能：§8 反解是三层嵌套（反解 A 的二分 × 仰角箱 × 各箱反解 q 的二分），直接逐点调 attenAt
  * 是 ~40 万次求值/次（曲线扫 120 点时把 Electron 主进程冻十几秒）。故先给每个仰角箱建一张
@@ -153,13 +152,13 @@ const TAB_NP = 64;   // 每箱 p 网格点数（log 均匀，覆盖式(8) 全域
 function solveP618S8(opt) {
   opt = opt || {};
   const bins = opt.bins || [];
-  const p = Number(opt.p);
+  const p = normalizeP(Number(opt.p));
   const attenAt = opt.attenAt;
   const minElevDeg = Math.max(0, Math.min(89, Number(opt.minElevDeg) || 0));
 
   if (typeof attenAt !== 'function') return { error: true, message: '缺少单仰角衰减函数' };
   if (!bins.length) return { error: true, message: '仰角分布为空（该轨道对本站始终不可见）' };
-  if (!(p > 0)) return { error: true, message: '目标超越概率需大于 0（可用度须小于 100%）' };
+  if (!(p >= P_MIN)) return { error: true, message: '超越概率低于 P.618-14 式 (8) 下限' };
   if (p > P_MAX) return { error: true, message: `可用度低于 95% 超出 ITU-R P.618-14 式(8) 有效域（p ≤ ${P_MAX}%）` };
 
   const wSum = bins.reduce((s, b) => s + b.w, 0);
@@ -235,4 +234,55 @@ function solveP618S8(opt) {
   return { atten, elevEq, clamped, argminDeg, attenAtMinElev, p };
 }
 
-module.exports = { circularElevDistribution, solveP618S8, centralAngleDeg, P_MIN, P_MAX };
+// ITU-R P.618-14 §8 d)–f)。bins.w 为全时段时间占比 (0–1)，不预先按可见时间归一化。
+// 门限可以是固定的传播损伤电平，也可以是随斜距变化的链路余量。单箱超出模型概率范围
+// 时保留上下界，不将模型边界当作真实超越概率。所有返回概率均为百分数。
+function weightedExceedance({ bins, threshold, attenAt, minP = P_MIN, maxP = P_MAX }) {
+  if (!bins?.length || !(minP > 0 && maxP > minP && maxP <= 100)) {
+    throw new RangeError('仰角分布或概率范围无效');
+  }
+  let visFrac = 0, lower = 0, upper = 0;
+  const rows = bins.map(({ elDeg, w }) => {
+    const target = typeof threshold === 'function' ? threshold(elDeg) : threshold;
+    const high = attenAt(elDeg, minP), low = attenAt(elDeg, maxP);
+    if (![target, high, low, elDeg, w].every(Number.isFinite) || low > high || w < 0) {
+      throw new RangeError('工作仰角或损耗分布无效');
+    }
+    let lo = minP, hi = maxP, q = null;
+    if (target > high) {
+      lo = 0;
+      hi = minP;
+    } else if (target < low) {
+      lo = maxP;
+      hi = 100;
+    } else {
+      for (let i = 0; i < 54; ++i) {
+        const mid = Math.sqrt(lo * hi);
+        const value = attenAt(elDeg, mid);
+        if (!Number.isFinite(value)) throw new RangeError('超越概率反解超出模型范围');
+        if (value > target) lo = mid;
+        else hi = mid;
+      }
+      lo = hi = q = (lo + hi) / 2;
+    }
+    visFrac += w;
+    lower += w * lo;
+    upper += w * hi;
+    return { elDeg, w, target, q, contribution: q == null ? null : q * w };
+  });
+  if (!(visFrac > 0 && visFrac <= 1 + 1e-12)) throw new RangeError('可见时间占比无效');
+  const p = lower === upper ? lower : null;
+  // 工作簿 S25 是全时段内“可见且损伤超限”的百分比。全时段系统可用度还要扣除不可见时间。
+  return { rows, visFrac, lower, upper, p, visibleP: p == null ? null : p / visFrac,
+    systemAvailability: p == null ? null : 100 * visFrac - p };
+}
+
+// SG3 Rev8.3.0 A_Rain (non-GSO)，C25:J25 中的链路余量以天顶自由空间损耗为基准。
+function orbitalMargin(elDeg, orbitKm, zenithDb, radiusKm = RE_KM) {
+  const e = elDeg * D2R;
+  const slantKm = Math.sqrt((radiusKm + orbitKm) ** 2 - (radiusKm * Math.cos(e)) ** 2)
+    - radiusKm * Math.sin(e);
+  return { slantKm, margin: zenithDb - 20 * Math.log10(slantKm / orbitKm) };
+}
+
+module.exports = { circularElevDistribution, solveP618S8, centralAngleDeg, weightedExceedance, orbitalMargin, P_MIN, P_MAX };

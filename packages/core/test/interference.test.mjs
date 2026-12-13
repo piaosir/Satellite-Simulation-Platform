@@ -78,7 +78,16 @@ console.log('=== ① 几何 ===');
 }
 
 // FSL 解析：20lg(d) + 20lg(f) + 92.44778
-approx('FSL 解析核对', G.fsl(38000, 12.5), 20 * Math.log10(38000) + 20 * Math.log10(12.5) + 92.44778322, 1e-9);
+approx('FSL 解析核对', G.fsl(38000, 12.5), 20 * Math.log10(4 * Math.PI * 38e6 * 12.5e9 / 299792458), 1e-12);
+{
+  const { queryElevation, geoidUndulation } = require('../utils/elevation.js');
+  const h = queryElevation(BJ.lat, BJ.lon).altitude;
+  const N = geoidUndulation(BJ.lat, BJ.lon);
+  const manual = G.stationEcef({ ...BJ, heightReference: 'msl' });
+  const automatic = G.stationEcef({ ...BJ, alt: '' });
+  ok('干扰几何按 P.1511 转换椭球高，手动零海拔保留', manual.every((x,i) => x === G.geodeticToEcef(BJ.lon, BJ.lat, N / 1000)[i]) &&
+    automatic.every((x,i) => x === G.geodeticToEcef(BJ.lon, BJ.lat, (h + N) / 1000)[i]));
+}
 
 // 地平线以下的干扰星必须被标记不可见
 {
@@ -452,7 +461,7 @@ console.log('\n--- 上行极化（干扰载波的上行极化；留空沿用下�
 }
 
 // 上行几何图的出参：三条线 + 落点，图上「读得出的东西」必须与逐源明细是同一个数
-console.log('\n--- 上行干扰几何（离轴 EIRP 密度切面）---');
+console.log('\n--- 上行干扰几何（离轴 EIRP 谱密度切面）---');
 {
   const ints = [{ id: 'u1', lonDeg: 113, polarization: 'V', diameterM: 4.5, powerW: 40, bandwidthHz: 36e6, feederLossDb: 3.5 }];
   const base = { station: BJ, wanted: { lonDeg: 110.5, polarization: 'V' }, tx: TX, interferers: ints };
@@ -797,7 +806,7 @@ const runNgso = (o) => {
   const SELF = walker(8000, 45, 4, 4, 'X', 0);              // 与 MINE 同轨道、不同 id
   ok('构造前提：两组 id 无一相同', MINE.every((m) => !SELF.some((s) => s.id === m.id)));
 
-  const denW = 40 - 10 * Math.log10(20e6);                  // 期望载波 EIRP 密度 = −33.01 dBW/Hz
+  const denW = 40 - 10 * Math.log10(20e6);                  // 期望载波 EIRP 谱密度 = −33.01 dBW/Hz
   const denI = -48;
   const collapse = denW - denI;                             // 服务星漏判时 C/I 会坍到这个值（≈14.99 dB）
 
@@ -1447,7 +1456,7 @@ const runP4 = (o) => {
   approx('聚合份额合计 = 100%', s.perGroup.reduce((a, g) => a + g.sharePct, 0), 100, 1e-9);
   ok('每座都有单入最坏及其时刻', s.perGroup.every((g) => Number.isFinite(g.worstSingleEntryDbW) && g.worstAtMs > 0));
   ok('单入最坏 ≥ 时均（最狠的一刻不会低于平均）', s.perGroup.every((g) => g.worstSingleEntryDbW >= g.iAggDbW - 1e-9));
-  ok('份额与 EIRP 密度同向（−48 那座份额更大）',
+  ok('份额与 EIRP 谱密度同向（−48 那座份额更大）',
     s.perGroup.find((g) => g.name === 'S').sharePct > s.perGroup.find((g) => g.name === 'K').sharePct);
   // 把某一座的 EIRP 抬 10 dB，它的份额必须上升
   const up = runP4({
@@ -1518,6 +1527,10 @@ const runP4 = (o) => {
     rainCdf: RAIN.map((d) => ({ pct: d.pct, attenDb: d.attenDb })), thresholdDb: 20
   });
   ok('分布不带噪温也不给 Tm → 明写未计入噪声抬升', noT.noiseRiseIncluded === false);
+  const distribution = { cDb: [-186], iDb: [-300], n0Db: -206.8, thresholdDb: 20, rainCdf: [{ pct: 50, attenDb: 3, noiseTempK: null }] };
+  const clear = N.availabilityWithRain({ ...distribution, clearAttenDb: 1 });
+  ok('总大气衰减分布外的晴空时间仍有气体吸收，空噪声温度不当作零', clear.clearTailPct === 50 && clear.withInterferencePct === 0 && !clear.noiseRiseIncluded);
+  ok('衰减缺测不计入可用度合成', N.availabilityWithRain({ ...distribution, rainCdf: [{ pct: 50, attenDb: null }] }) === null);
   const withTm = N.availabilityWithRain({
     cDb: [-183, -184], iDb: [-210, -211], n0Db: -206.8,
     rainCdf: RAIN.map((d) => ({ pct: d.pct, attenDb: d.attenDb })), thresholdDb: 20, mediumTempK: 275
@@ -1888,7 +1901,7 @@ console.log('\n=== ⑩ 星座壳层分解（高度与倾角同源）===');
 // ═══ 窗口层：C/ASI 上行极化（体检 2026-10-16 第一节 #2）═══
 // 出厂面板态（本站下行 H / 上行 V，邻星 A/B 下行 H、上行极化留空）走真服务 + 真引擎：上行沿用下行关系 → 同极化
 // （从前拿邻星下行 H 比本站上行 V 判成反极化，多算 25 dB）。
-// 2026-10-17 起 C/ASI 只算邻网对本网：上行干扰量就是表里逐源给定的「上行离轴 EIRP 密度」（邻网发端站朝本星方向），
+// 2026-10-17 起 C/ASI 只算邻网对本网：上行干扰量就是表里逐源给定的「上行离轴 EIRP 谱密度」（邻网发端站朝本星方向），
 // 窗口不再有对等站 / S.524 掩模两种推算口径；出厂两源各 −42.3 dBW/Hz。
 // useInterference 在模块载入时就取走 window.api，上一段已载入过一份（假 api）——这里用带查询串的 URL 另载一份。
 {
@@ -1909,12 +1922,12 @@ console.log('\n=== ⑩ 星座壳层分解（高度与倾角同源）===');
   const I = useInterference();
   await I.computeAsi();
   const up = () => I.asi.result && I.asi.result.uplink;
-  // 本站上行 EIRP 密度 = 10lg(功放) + Gmax − 馈损 − 10lg(占用带宽)；两源同为 −42.3 dBW/Hz → 合成干扰 −42.3 + 10lg2
+  // 本站上行 EIRP 谱密度 = 10lg(功放) + Gmax − 馈损 − 10lg(占用带宽)；两源同为 −42.3 dBW/Hz → 合成干扰 −42.3 + 10lg2
   const ownUp = 10 * Math.log10(40) + P.peakGainDbi(4.5, 299792458 / 14.25e9, 0.65) - 3.5 - 10 * Math.log10(36e6);
   const upWant = ownUp + 42.3 - 10 * Math.log10(2);
-  approx('出厂本站上行 EIRP 密度（功放 + Gmax − 馈损 − 10lg 带宽）', up() && up().geometry.ownDensityDbWPerHz, ownUp, 1e-9);
+  approx('出厂本站上行 EIRP 谱密度（功放 + Gmax − 馈损 − 10lg 带宽）', up() && up().geometry.ownDensityDbWPerHz, ownUp, 1e-9);
   approx('★ 出厂配置 上行 C/ASI = 本站上行密度 − 合成离轴密度（留空沿用下行关系 → 同极化）', up() && up().ciDb, upWant, 1e-9);
-  ok('上行按逐源给定的离轴 EIRP 密度算（explicit），payload 只带这一个干扰量', sent.uplink.sourceMode === 'explicit'
+  ok('上行按逐源给定的离轴 EIRP 谱密度算（explicit），payload 只带这一个干扰量', sent.uplink.sourceMode === 'explicit'
     && sent.uplink.interferers.every((s) => s.offAxisEirpDensityDbWPerHz === -42.3 && !('diameterM' in s) && !('powerW' in s) && !('bandwidthHz' in s))
     && up().sources.every((s) => s.interfererDensityDbWPerHz === -42.3 && !s.peer && !s.maskBand));
   ok('出厂方向图 = S.465-6，只送下行（本站收信天线对邻星的鉴别度）', sent.downlink.esPattern === 'S.465-6' && sent.uplink.esPattern === undefined
@@ -1931,7 +1944,7 @@ console.log('\n=== ⑩ 星座壳层分解（高度与倾角同源）===');
   ok('下行不受影响：邻星下行 H 对本站下行 H 同极化', I.asi.result.downlink.sources.every((s) => s.polDb === 0));
 
   // 老配置：源上压根没有 upPolarization 字段 → 按留空算，结果就是正确值；也没有 esPattern → 按缺省 S.465-6（订正）；
-  // 旧版对等站 / 掩模口径的键（uplinkMode、行上的口径 / 功放 / 站址）读回不认，上行一律按离轴 EIRP 密度
+  // 旧版对等站 / 掩模口径的键（uplinkMode、行上的口径 / 功放 / 站址）读回不认，上行一律按离轴 EIRP 谱密度
   const old = I.snapshot();
   for (const s of old.asi.sources) { delete s.upPolarization; Object.assign(s, { diameterM: 9, powerW: 400, bandwidthHz: 1e6 }) }
   delete old.asi.esPattern;
@@ -1941,7 +1954,7 @@ console.log('\n=== ⑩ 星座壳层分解（高度与倾角同源）===');
   ok('老配置没有方向图字段 → 按缺省 S.465-6', I.asi.esPattern === 'S.465-6');
   ok('老配置的 uplinkMode 不认', !('uplinkMode' in I.asi) && !('uplinkMode' in I.snapshot().asi));
   await I.computeAsi();
-  approx('老配置 上行 C/ASI 照离轴 EIRP 密度算（行上残留的对等站字段不进 payload）', up().ciDb, upWant, 1e-9);
+  approx('老配置 上行 C/ASI 照离轴 EIRP 谱密度算（行上残留的对等站字段不进 payload）', up().ciDb, upWant, 1e-9);
   ok('…payload 不带残留字段', sent.uplink.sourceMode === 'explicit' && sent.uplink.interferers.every((s) => !('diameterM' in s) && !('powerW' in s)));
 
   // 显式填与本站上行 V 反极化的 H → 记 25 dB
@@ -1954,11 +1967,11 @@ console.log('\n=== ⑩ 星座壳层分解（高度与倾角同源）===');
   I.asi.applyPolarization = true; await I.computeAsi();
   approx('上行极化留空 → 同极化，与不计极化折减相同', up().ciDb, noPol, 1e-9);
 
-  // 离轴 EIRP 密度留空的源：上行不计，告警点名
+  // 离轴 EIRP 谱密度留空的源：上行不计，告警点名
   I.asi.sources[0].offAxisEirpDensityDbWPerHz = '';
   await I.computeAsi();
   approx('一源留空 → 上行只计另一源', up().ciDb, ownUp + 42.3, 1e-9);
-  ok('…告警点名缺离轴 EIRP 密度', (up().warnings || []).some((w) => w.includes(I.asi.sources[0].name) && w.includes('离轴 EIRP 密度')));
+  ok('…告警点名缺离轴 EIRP 谱密度', (up().warnings || []).some((w) => w.includes(I.asi.sources[0].name) && w.includes('离轴 EIRP 谱密度')));
   I.asi.sources[0].offAxisEirpDensityDbWPerHz = -42.3;
 
   // 「搜索邻星」回填：下行极化按本站下行、上行极化按本站上行填
@@ -1995,7 +2008,7 @@ console.log('\n=== ⑩ 星座壳层分解（高度与倾角同源）===');
         groups: async () => ({ ok: true, groups: [] }),
         xpiTerm: async () => ({ ok: true, term: { db: 30 } })
       },
-      rainAttenuation: { computeBatch: async (cs) => { cases.push(...cs); return cs.map(() => ({ totalAttenItu: 1.5, rainNoiseTemp: 30, elevation: 41.2 })); } }
+      rainAttenuation: { computeBatch: async (cs) => { cases.push(...cs); return cs.map(() => ({ totalAttenItu: 1.5123456789, rainNoiseTemp: 30, elevation: 41.2, propagation: { clearGas: 0.123456789, clearSky: 30, sky: { total: 50.123456789 } } })); } }
     }
   };
   const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -2022,7 +2035,8 @@ console.log('\n=== ⑩ 星座壳层分解（高度与倾角同源）===');
   await release('starlink', okStats('starlink'));
   await p;
   ok('★ 统计到了才算：轨道 = 主壳层 550 km / 53.16°（不是 Walker 缺省 1200 km / 53°）',
-    cases.length === 12 && cases.every((c) => c.orbitAltKm === 550 && c.inclDeg === 53.16 && c.ngsoStat === true), cases[0] && `${cases[0].orbitAltKm} km / ${cases[0].inclDeg}°`);
+    cases.length === 18 && cases.every((c) => c.orbitAltKm === 550 && c.inclDeg === 53.16 && c.ngsoStat === true), cases[0] && `${cases[0].orbitAltKm} km / ${cases[0].inclDeg}°`);
+  ok('总衰减到 50%，气体背景和天空噪声温度差不提前舍入', I.ngso.rain.clearAttenDb === 0.123456789 && I.ngso.rain.cdf?.[17]?.pct === 50 && I.ngso.rain.cdf[0].attenDb === 1.5123456789 && I.ngso.rain.cdf[0].noiseTempK === 50.123456789 - 30);
   ok('读数行写的是这条轨道', /轨道 550 km \/ 53\.2°/.test(I.ngso.rain.cdfInfo) && !/1200/.test(I.ngso.rain.cdfInfo), I.ngso.rain.cdfInfo);
   ok('「取雨衰分布」复用在飞的那次载入，不另发', nLoads('starlink') === 1);
 
@@ -2035,7 +2049,11 @@ console.log('\n=== ⑩ 星座壳层分解（高度与倾角同源）===');
   I.ngso.wanted.source = 'walker'; I.ngso.wanted.altKm = 800; I.ngso.wanted.incl = 60;
   await tick();
   await I.loadRainCdf();
-  ok('Walker 档按手填轨道 800 km / 60°（不拿残留星座的统计顶替）', cases.length === 12 && cases.every((c) => c.orbitAltKm === 800 && c.inclDeg === 60));
+  ok('Walker 档按手填轨道 800 km / 60°（不拿残留星座的统计顶替）', cases.length === 18 && cases.every((c) => c.orbitAltKm === 800 && c.inclDeg === 60));
+  I.site.alt = 0;
+  I.site.rxFreqGHz = 20;
+  await tick();
+  ok('输入更改后清除旧分布', I.ngso.rain.cdf === null && I.ngso.rain.clearAttenDb === null);
 
   // 星历档选了个载不成的组：如实报，不开算
   cases.length = 0;

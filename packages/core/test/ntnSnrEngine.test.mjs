@@ -30,7 +30,7 @@ const GEO_BASE = { rainRate: 60, uplinkAvailability: 99.5, rxRainRate: 60, rxDow
 const NGSO_BASE = Object.assign({}, GEO_BASE, { orbitAltitude: 1200, rxOrbitAltitude: 1200 })
 
 // 被比较的出参：口径链上每一环都取到，任何一处走岔都会在这里露出来
-// ★ 两个 PSD 刻意不在这份清单里：snr 行的 PSD 按占用带宽算、反配的 esno 行按载波带宽算，
+// ★ 两个 PSD 刻意不在这份清单里：snr 行的 PSD 按占用带宽算、反配的 esno 行按分配带宽算，
 //   这正是本任务唯一有意改掉的一处（见 ⑨），拿它比等价就自相矛盾了。
 const KEYS = ['thresholdCN', 'linkmargin', 'esnoActualResult', 'ebnoResult', 'esnoResult', 'RXnoiseBW',
   'stationEIRPResult', 'uplinkCN', 'downlinkCN', 'carrierTotalCN', 'infoRateResult', 'allocBandwidthResult',
@@ -50,7 +50,7 @@ function equivPair(dir, scs, nRb, chBwMHz, Qm, R1024, mod, fecStr) {
     bOcc,
     snr: { modulation: mod, fec: fecStr, noiseRatioMode: 'snr', ebno: '3.00', phy },
     // ★ 反配：帧效率 = (14/15)(1−OH) 时 symbolRate = infoRate/(rs·R·Qm) 恰好等于 B_occ；
-    //   滚降 = B_ch/B_occ 时载波带宽恰好等于信道带宽。此外一律照旧。
+    //   滚降 = B_ch/B_occ 时分配带宽恰好等于信道带宽。此外一律照旧。
     esno: {
       modulation: mod, fec: fecStr, noiseRatioMode: 'esno', ebno: '3.00',
       infoRate: String(infoRate), rsCode: String((14 / 15) * (1 - oh)), bandwidthFactor: String(bCh / bOcc), m: '1'
@@ -186,10 +186,10 @@ for (const [name, phy, mod, fec, thr] of CASES) {
   ok('⑨ snr 行的 PSD 按占用带宽算（不是信道带宽）',
     near(Number(d.stationEIRPResult) - Number(d.stationPSDResult), 10 * Math.log10(4500 * 1000), 5e-3),
     `差 ${(Number(d.stationEIRPResult) - Number(d.stationPSDResult)).toFixed(3)} dB`)
-  ok('⑨ 载波带宽仍是信道带宽（转发器占用比按它算）', Number(d.allocBandwidthResult) === 5000)
+  ok('⑨ 分配带宽仍是信道带宽（转发器占用比按它算）', Number(d.allocBandwidthResult) === 5000)
   const dvb = core.calculateLinkBudget(SAT, Object.assign({}, GEO_BASE,
     { modulation: '8PSK', fec: '3/4', rsCode: '0.9', bandwidthFactor: 1.05, noiseRatioMode: 'esno', ebno: '7.91', infoRate: '8000' })).data
-  ok('⑨ DVB 行的 PSD 照旧按载波带宽算（一位不变）',
+  ok('⑨ DVB 行的 PSD 照旧按分配带宽算（一位不变）',
     near(Number(dvb.stationEIRPResult) - Number(dvb.stationPSDResult), 10 * Math.log10(Number(dvb.allocBandwidthResult) * 1000), 5e-3))
 }
 
@@ -286,7 +286,7 @@ for (const [name, phy, mod, fec, thr] of CASES) {
     modulation: 'QPSK', fec: '56/264', noiseRatioMode: 'snr', ebno: '-2.00',
     phy: { kind: 'nbiot', dir: 'dl', scs: 15, nTones: 12, iTbs: 4, iSf: 0, nRep: 1 }
   })).data)
-  ok('⑪ 3GPP 行的载波带宽改叫「信道带宽」，与紧随的「占用带宽」分得开',
+  ok('⑪ 3GPP 行的分配带宽改叫「信道带宽」，与紧随的「占用带宽」分得开',
     labelOf(nbRows, 'allocBandwidthResult') === '信道带宽' && labelOf(nbRows, 'noiseBwResult') === '占用带宽')
   ok('⑪ 「物理层配置」那句压缩串已拆成逐项（子载波间隔 / 子载波数 / 子帧数 / I_TBS）',
     !nbRows.some((r) => r.id === 'phyDescResult') &&
@@ -301,10 +301,10 @@ for (const [name, phy, mod, fec, thr] of CASES) {
     ['phyDirTextResult', 'phyScsResult', 'phyUnitsResult', 'phySpanResult', 'phyMcsResult']
       .every((k) => { const r = nbRows.find((x) => x.id === k); return r && r.up && r.up !== '—' }))
 
-  // —— P2-6：3GPP 行印「目标 BLER」，不印「误码率」——
-  // 根因：3GPP 各表的门限按 BLER 10% 首传给，而误码率那一行的值来自 DVB 的表单缺省 1×10⁻⁷，
+  // —— P2-6：3GPP 行印「目标 BLER」，不印「误比特率」——
+  // 根因：3GPP 各表的门限按 BLER 10% 首传给，而误比特率那一行的值来自 DVB 的表单缺省 1×10⁻⁷，
   // 对 3GPP 行既无意义又误导，还一路带进报表。
-  ok('⑪ 3GPP 行出「目标 BLER」不出「误码率」，值是纯数字 10',
+  ok('⑪ 3GPP 行出「目标 BLER」不出「误比特率」，值是纯数字 10',
     nbRows.some((r) => r.id === 'phyBlerResult') && labelOf(nbRows, 'phyBlerResult') === '目标 BLER' &&
     !nbRows.some((r) => r.id === 'berResult') &&
     (nbRows.find((r) => r.id === 'phyBlerResult') || {}).up === '10',
@@ -353,11 +353,11 @@ for (const [name, phy, mod, fec, thr] of CASES) {
     modulation: 'QPSK', fec: '3/4', noiseRatioMode: 'esno', ebno: '4.03',
     infoRate: '2048', rsCode: '0.9', bandwidthFactor: '1.05', m: '1'
   })).data)
-  ok('⑪ DVB 行仍叫「载波带宽」、照旧出「门限 Es/N₀」，物理层与占用带宽那几行一个不出',
-    labelOf(dvbRows, 'allocBandwidthResult') === '载波带宽' && dvbRows.some((r) => r.id === 'esnoResult') &&
+  ok('⑪ DVB 行仍叫「分配带宽」、照旧出「门限 Es/N₀」，物理层与占用带宽那几行一个不出',
+    labelOf(dvbRows, 'allocBandwidthResult') === '分配带宽' && dvbRows.some((r) => r.id === 'esnoResult') &&
     !dvbRows.some((r) => String(r.id).indexOf('phy') === 0) && !dvbRows.some((r) => r.id === 'noiseBwResult'))
-  ok('⑪ DVB 行照旧出「误码率」，一位不变',
-    labelOf(dvbRows, 'berResult') === '误码率' &&
+  ok('⑪ DVB 行照旧出「误比特率」，一位不变',
+    labelOf(dvbRows, 'berResult') === '误比特率' &&
     (dvbRows.find((r) => r.id === 'berResult') || {}).up === '1×10⁻⁷',
     String((dvbRows.find((r) => r.id === 'berResult') || {}).up))
   ok('⑪ DVB 行的载波速率 / 符号率 / 码片率照旧在表上',

@@ -30,14 +30,15 @@ export function lbConditions(ctx) {
   const ot = c.orbitType || 'GEO'
   const modes = Array.isArray(c.regenModes) ? c.regenModes : []
   const u = c.used || null
+  const ground = ot !== 'REGEN' || modes.some(m => m === 'uplink' || m === 'downlink')
   return {
     // 有星地跳才有大气传播：再生式只装了星间 / 激光模块时整组传播不出
-    ground: ot !== 'REGEN' || modes.some((m) => m === 'uplink' || m === 'downlink'),
+    ground,
     // RR Art.21 落地 PFD 限值：GSO / NGSO 引擎的下行出参（详细预算「ITU PFD 限值」那一行）；再生式只在装了下行模块时有；
     // 端到端的级联台账不出这一行
     pfd: ot === 'GEO' || ot === 'NGSO' || (ot === 'REGEN' && modes.includes('downlink')),
     orbit: ot === 'NGSO' || ot === 'REGEN' || ot === 'E2E',
-    airborne: !!(u && u.airborne),
+    airborne: ground && u?.airborne === true,
     dvbS2: u ? !!u.dvbS2 : true,
     dvbS2x: u ? !!u.dvbS2x : true,
     rcs2: !!(u && u.rcs2),
@@ -59,7 +60,7 @@ export function useText(s, orbitType, lang) {
       const txt = en ? c.en : c.zh
       return ref ? ref + ' ' + txt : txt
     })
-  return en ? cap(parts.join('; ')) : parts.join('；')
+  return en ? cap(parts.join(' · ')) : parts.join(' · ')
 }
 
 /**

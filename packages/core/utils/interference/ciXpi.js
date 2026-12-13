@@ -243,8 +243,9 @@ function xpiFromSources(grdRatioDb, satManualDb, earthStation, rain) {
 // P.618 A0.01 → 标度到 p% 的 Ap → §4.1 XPDp（4–6 GHz 按 6 GHz 重算雨衰再标度），极化倾角 τ 由站址与
 // GEO 轨位求（圆极化 45°），与雨衰窗的「雨致 XPD」同一个数。懒加载：只在选了「计算」时才拉起雨衰核。
 
-/** XPI 随时间百分比曲线的取值档（%），与 P.618 Ap 标度式的定义域 0.001–5% 对齐。 */
-const RAIN_XPD_PCTS = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5];
+// P.618-14 §4.1 式 (75) 的四档倾角离散度，未规定档间插值。
+const RAIN_XPD_PCTS = Object.freeze([0.001, 0.01, 0.1, 1]);
+const { normalizeP } = require('../itu/probability.js');
 
 const RAIN_POL = { H: 'H', V: 'V', L: 'C', R: 'C', C: 'C' };
 
@@ -255,23 +256,24 @@ const RAIN_POL = { H: 'H', V: 'V', L: 'C', R: 'C', C: 'C' };
  */
 function rainXpdP618(spec) {
   const s = spec || {};
-  const p = num(s.pPct, null);
-  if (p == null || !(p > 0) || p > 5) return { error: '时间百分比需在 0–5% 之间' };
+  const p = normalizeP(num(s.pPct, null));
+  if (!RAIN_XPD_PCTS.includes(p)) return { error: 'P.618 雨致 XPD 仅适用 0.001%、0.01%、0.1%、1%' };
   const pol = RAIN_POL[String(s.pol || '').trim().toUpperCase()] || 'C';
   const R = require('../rainAttenuation.js');
   const r = R.calculateRainAttenuation({
-    lat: s.lat, lon: s.lon, altitude: num(s.alt, 0), satLon: s.satLonDeg,
+    lat: s.lat, lon: s.lon, altitude: s.alt, satLon: s.satLonDeg,
     freq: s.freqGHz, pol, polDisplay: s.pol || undefined,
     availability: 100 - p, rainRate: s.rainRate, direction: 'down'
   });
-  if (!r || r.error) return { error: (r && r.message) || '雨衰计算失败' };
+  if (!r || r.error) return { error: (r && r.message) || '降雨衰减计算失败' };
   const db = Number.isFinite(r.rainXPD) ? r.rainXPD : null;
+  if (db === null && r.rainAtten !== 0) return { error: '雨致 XPD 缺测或超出 P.618 适用范围' };
   const info = {
-    pPct: p, freqGHz: r.freq, pol: s.pol || pol, elevationDeg: r.elevation, tauDeg: r.tau,
+    pPct: p, freqGHz: r.freq, pol: s.pol || pol, elevationDeg: r.elevation, tauDeg: r.tau, altitudeM: r.altitude,
     rainRateMmH: r.rainRate, rainRateAuto: !!r.rainRateAuto, rainAttenDb: r.rainAtten, xpdDb: db
   };
   const fx2 = (v, n) => (Number.isFinite(Number(v)) ? Number(v).toFixed(n) : '—');
-  const note = `p ${p}% · ${fx2(r.freq, 2)} GHz · 仰角 ${fx2(r.elevation, 1)}° · τ ${fx2(r.tau, 1)}° · R0.01 ${fx2(r.rainRate, 1)} mm/h · Ap ${fx2(r.rainAtten, 2)} dB`;
+  const note = `p ${p}% · ${fx2(r.freq, 2)} GHz · 仰角 ${fx2(r.elevation, 1)}° · τ ${fx2(r.tau, 1)}° · R₀.₀₁ ${fx2(r.rainRate, 1)} mm/h · A_R ${fx2(r.rainAtten, 2)} dB`;
   return { db, source: 'p618', note, info };
 }
 

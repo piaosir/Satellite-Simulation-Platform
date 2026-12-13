@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  TX_SITE, RX_SITE, siteDefaulted, defaultSiteValue, withDefaultSite, seedDefaultSite, isDefaultSiteSeed, loadDefaultSiteGeo
+  TX_SITE, RX_SITE, fillStationGeo, manualGeoValue, siteDefaulted, defaultSiteValue, withDefaultSite, seedDefaultSite, isDefaultSiteSeed, loadDefaultSiteGeo
 } from '../../../src/shared/lbDefaultSite.js'
 import * as GEO from '../../../src/linkbudget/params.js'
 import * as NGSO from '../../../src/ngso/ngsoParams.js'
@@ -29,11 +29,12 @@ function ok(name, cond, extra) {
 }
 const defOf = (fields, key) => (fields.find((f) => f.key === key) || {}).def
 
-// 全精度 ITU 数据照主进程启动时那样注入（降雨率 P.837 / 海拔 P.1511）；缺文件就用内嵌回退（海拔为 null）
-try {
+// 全精度 ITU 数据照主进程启动时那样注入（降雨率 P.837 / 海拔 P.1511）
+{
   const rd = (f) => readFileSync(join(ROOT, 'resources/itu', f))
-  core.loadFullPrecisionData({ rain: rd('p837_r001_v2.bin'), elev: rd('topo_v1.bin'), vapor: rd('p836_rho_v1.bin'), cloud: rd('p840_logn_v1.bin') })
-} catch (e) { /* 内嵌回退 */ }
+  const loaded = core.loadFullPrecisionData({ rain: rd('p837_r001_v2.bin'), elev: rd('topo_v1.bin'), vapor: rd('p836_rho_v1.bin'), cloud: rd('p840_logn_v1.bin') })
+  ok('原始精度降雨率和海拔加载完成', loaded.rain === true && loaded.elev === true)
+}
 
 // ---------- ① 同源 ----------
 const DS = core.DEFAULT_SITE
@@ -105,11 +106,12 @@ const handRain = withDefaultSite({ ...B, rainRate: '20' }, G)
 ok('手填降雨率保留、海拔照补', handRain.rainRate === '20' && (G.altitude == null || handRain.altitude === String(G.altitude)))
 const onlyLon = withDefaultSite({ ...B, longitude: '120' }, G)
 ok('只填了经度（纬度留空）→ 该侧不算默认站址、不补', onlyLon.rainRate === '' && onlyLon.rxRainRate === String(G.rainRate))
-// 引擎侧：补上之后可用度 < 100 才有雨衰；补之前雨衰为 0（问题本身）
+// 引擎直接查询与渲染端预填必须使用同一张数字地图。
 const before = run(B).r.data, after = run(eff).r.data
-ok('修复前：站址留空、可用度 99.9 → 上行雨衰 0', Number(before.uplinkRainAttenuation) === 0, before.uplinkRainAttenuation)
-ok('修复后：站址留空、可用度 99.9 → 上行雨衰 > 0', Number(after.uplinkRainAttenuation) > 0, after.uplinkRainAttenuation)
-ok('修复后与显式填北京 ITU 值逐位一致', JSON.stringify(after) === JSON.stringify(run({ ...B, rainRate: String(G.rainRate), rxRainRate: String(G.rainRate), altitude: eff.altitude, rxAltitude: eff.rxAltitude }).r.data))
+ok('站址、气象留空 → 引擎自动查询与显式写入结果一致', JSON.stringify(before) === JSON.stringify(after))
+ok('同站址显式输入 0 → 上行雨衰 0', Number(run({ ...B, rainRate: '0' }).r.data.uplinkRainAttenuation) === 0)
+ok('预填后：站址留空、可用度 99.9 → 上行雨衰 > 0', Number(after.uplinkRainAttenuation) > 0, after.uplinkRainAttenuation)
+ok('预填后与显式填北京 ITU 值逐位一致', JSON.stringify(after) === JSON.stringify(run({ ...B, rainRate: String(G.rainRate), rxRainRate: String(G.rainRate), altitude: eff.altitude, rxAltitude: eff.rxAltitude }).r.data))
 // 再生式：按表传侧（发信站表只有发侧键，不该冒出收侧键）
 const tx = {}; for (const f of REGEN.TX_FIELDS) tx[f.key] = ''
 const txEff = withDefaultSite(tx, G, [TX_SITE])
@@ -124,13 +126,49 @@ if (G.altitude != null) ok('出厂行：海拔按默认站址写入', F.altitude
 ok('出厂行：isDefaultSiteSeed 认得写入值', isDefaultSiteSeed('rainRate', F.rainRate, G) && isDefaultSiteSeed('rxAltitude', F.rxAltitude, G) === (G.altitude != null))
 ok('isDefaultSiteSeed：别的值 / 别的列不认', !isDefaultSiteSeed('rainRate', '0', G) && !isDefaultSiteSeed('G_Ts', String(G.rainRate), G))
 const other = seedDefaultSite({ ...factory(), longitude: '121.47', latitude: '31.23' }, G)
-ok('站址不是默认站址的一侧不写', other.rainRate === '0' && other.rxRainRate === String(G.rainRate))
-ok('geo 取不到：出厂行照旧（0）', seedDefaultSite(factory(), null).rainRate === '0')
+ok('站址不是默认站址的一侧不写', other.rainRate === '' && other.rxRainRate === String(G.rainRate))
+ok('geo 取不到：出厂行保持自动（空）', seedDefaultSite(factory(), null).rainRate === '')
 const isl = seedDefaultSite(REGEN.defaultsFor(REGEN.ISL_FIELDS), G, [])
 ok('星间表无站址：不写任何键', !('rainRate' in isl) && !('rxRainRate' in isl))
-// 出厂行用户之后清空降雨率：站址是显式默认站址（非留空）→ 按原口径 0，不补（只认留空站址）
+// 出厂行用户之后清空降雨率：站址是显式默认站址（非留空）→ 交由引擎按坐标查询
 ok('出厂行清空 R0.01%（站址显式）→ 不补', withDefaultSite({ ...F, rainRate: '' }, G).rainRate === '')
-// （引擎 accuracy 基线 12.80 / 13.04 由 accuracy.test.js 守：那边不注入全精度数据，本文件注入了，数值不可比）
+
+// ---------- ⑤ 站址异步联动、明确的 0、历史手动值与导入高度 ----------
+const fill = (row, lookup = core.geoAutoFill, skip) =>
+  fillStationGeo({ linkBudget: { geoFill: lookup } }, row, 'longitude', 'latitude', 'rainRate', 'altitude', skip)
+const manual = { longitude: 120, latitude: 30, rainRate: '0', altitude: '-51.678901234' }
+await fill(manual)
+ok('历史手填 0 和负海拔保留', manual.rainRate === '0' && manual.altitude === '-51.678901234')
+const auto = { longitude: 30, latitude: 23, rainRate: '', altitude: '' }
+await fill(auto)
+ok('官方地图零值仍为自动值', auto.rainRate === '0')
+const moved = JSON.parse(JSON.stringify(auto))
+moved.latitude = 3.133
+moved.longitude = 101.7
+await fill(moved)
+ok('自动站址存取后变更坐标，保留全部有效位', Math.abs(Number(moved.rainRate) - 99.1481136) < 1e-10 &&
+  Number(moved.altitude) === core.geoAutoFill(3.133, 101.7).altitude)
+manualGeoValue(auto, 'rainRate')
+auto.latitude = 3.133
+auto.longitude = 101.7
+await fill(auto)
+ok('手填 0 等于此前地图值时仍保留', auto.rainRate === '0')
+moved.altitude = '-93.123456789'
+await fill(moved, core.geoAutoFill, new Set(['altitude']))
+ok('粘贴显式海拔优先', moved.altitude === '-93.123456789')
+const oldReply = fill(moved, async () => ({ rainRate: 5, altitude: 2 }))
+moved.longitude = 77.3
+await oldReply
+ok('旧站址延迟回包不覆盖当前站址', moved.rainRate === '')
+const pending = fill(moved, async () => ({ rainRate: 8, altitude: 10 }))
+moved.rainRate = '0'
+await pending
+ok('回填过程中手改值优先', moved.rainRate === '0')
+const missing = { longitude: 0, latitude: 0, rainRate: '', altitude: '' }
+await fill(missing, async () => ({ rainRate: NaN, altitude: null }))
+ok('缺测不转为 0', missing.rainRate === '' && missing.altitude === '')
+const bad = core.geoAutoFill(92, 0)
+ok('非法坐标无正常查询值', bad.rainRate === null && bad.altitude === null)
 
 console.log(`\n${pass} passed, ${fail} failed`)
 if (fail) process.exit(1)

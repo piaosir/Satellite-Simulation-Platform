@@ -2,11 +2,11 @@
 //
 // 锁定（差距分析 C-06，2026-10-17）：
 //   ① 台账字段齐全：编号、版本、实现条款、数据版本、ValEx 状态（达标 / 已知偏差 / 未实现 / null = ValEx 无此表），编号唯一；
-//   ② 链路预算报告只列【本次计算实际用到的方法】：P.453-14 与 P.372-16 不再出现；§8 只在 NGSO / 再生式；
+//   ② 链路预算报告只列【本次计算实际用到的方法】：P.453-14 地图参与闪烁计算；§8 只在 NGSO / 再生式；
 //      无线电规则组只在出落地 PFD 限值时；轨道组只在 NGSO / 再生式 / 端到端；体制组按各链路载波的标准取；
 //      P.2041-1 只在有机载终端时；再生式只装星间 / 激光模块时整组传播不出；
 //   ③ 版本串是实际依据的那一版（EN 302 307-1 / -2 V1.4.1、EN 301 545-2 V1.5.1），旧的 V1.3.1 / V1.2.1 不再出现；
-//   ④ SLA 报告的引用标准同一份台账：不列 P.453-14，DVB 拆成 -1 / -2 两份，月口径才有 P.841-6，编号不重复；
+//   ④ SLA 报告的引用标准同一份台账：列 P.453-14，DVB 拆成 -1 / -2 两份，月口径才有 P.841-7，编号不重复；
 //   ⑤ buildReportModel 端到端：链路载波键 → 方法学 ② 的体制组。
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -40,35 +40,33 @@ ok('每条都有编号 / 版本 / 名称（中英）/ 实现条款 / 数据版�
     (!s.report.lb || LB_WHEN.has(s.report.lb)) && (!s.report.sla || SLA_WHEN.has(s.report.sla))),
   STANDARDS.filter((s) => !(s.id && s.title && Array.isArray(s.clauses))).map((s) => s.id).join(','))
 ok('编号唯一', new Set(STANDARDS.map((s) => s.id)).size === STANDARDS.length)
-ok('P.453-14 / P.372-16 在台账里记为「未实现」、不进任何报告', ['ITU-R P.453-14', 'ITU-R P.372-16'].every((id) => {
-  const s = STANDARDS.find((x) => x.id === id); return s && s.valex === '未实现' && !s.report.lb && !s.report.sla
-}))
-ok('ValEx 状态与差距分析一致：P.838-3 / P.839-4 / P.837-7 达标，P.618-14 / P.676-13 / P.836-6 / P.840-9 已知偏差',
-  ['ITU-R P.838-3', 'ITU-R P.839-4', 'ITU-R P.837-7'].every((id) => STANDARDS.find((s) => s.id === id).valex === '达标') &&
-  ['ITU-R P.618-14', 'ITU-R P.676-13', 'ITU-R P.836-6', 'ITU-R P.840-9'].every((id) => STANDARDS.find((s) => s.id === id).valex === '已知偏差'))
+ok('P.372 非当前天空噪声温度模型，不进任何报告', STANDARDS.some(s => s.doc === 'ITU-R P.372' && s.valex === '未实现' && !s.report.lb && !s.report.sla))
+ok('标准台账与年度气象及气体官方验证同步',
+  ['ITU-R P.2145-0', 'ITU-R P.676-13', 'ITU-R P.836-6'].every(id => STANDARDS.find(s => s.id === id)?.valex === '达标'))
+ok('P.618 自动查询与相同输入的差异分别记录', STANDARDS.find(s => s.id === 'ITU-R P.618-14').clauses
+  .some(c => c.ref === '§2.5' && c.valexNote.includes('Att_Tot') && c.valexNote.includes('自动查询')))
 
-/* ---- ② 链路预算报告：只列实际用到的 ---- */
 const geo = reportRefGroups({ orbitType: 'GEO', used: DVB_S2X }, 'zh')
-// P.835 写 -7：itu/p835.js（C-01）实现的是 P.835-7 附件 1 参考大气（与 -6 同式），版本号对得上引擎那一版
-ok('GSO：传播组 = P.618-14 / P.676-13 / P.837-7 / P.838-3 / P.839-4 / P.840-9 / P.836-6 / P.835-7（无 P.453、无 P.2041）',
-  grp(geo, '传播与衰减').items.map((i) => i.id).join(',') === 'ITU-R P.618-14,ITU-R P.676-13,ITU-R P.837-7,ITU-R P.838-3,ITU-R P.839-4,ITU-R P.840-9,ITU-R P.836-6,ITU-R P.835-7',
-  grp(geo, '传播与衰减').items.map((i) => i.id).join(','))
-ok('「噪声与系统」组（P.372-16）整组撤掉', !geo.some((g) => g.group === '噪声与系统') && !ids(geo).some((x) => /P\.372|P\.453/.test(x)))
+const actual = grp(geo, '传播与衰减').items.map(i => i.id)
+const prop = ['618-14', '676-13', '837-8', '838-3', '839-4', '840-9', '835-7', '525-5',
+  '2145-0', '834-9', '1144-13', '453-14', '1511-3'].map(n => 'ITU-R P.' + n)
+ok('GSO 传播组包含当前数字地图和计算模型', prop.length === actual.length && prop.every(id => actual.includes(id)), actual.join(','))
+ok('GSO 不列未调用的 P.372、P.836 和 P.2041', !ids(geo).some(x => /P\.(372|836|2041)/.test(x)))
 const p618 = (g) => grp(g, '传播与衰减').items.find((i) => i.id === 'ITU-R P.618-14').use
-ok('GSO 的 P.618-14 用途：§2.2 雨衰、§2.4.1 闪烁（N_wet 常数）、§2.5、§3 式(69)(70)、§4.1 XPD，不含 §8',
-  /§2\.2 雨衰/.test(p618(geo)) && /§2\.4\.1 对流层闪烁（N_wet 取常数，不用 P\.453 地图）/.test(p618(geo)) && /§2\.5/.test(p618(geo)) &&
-  /§3 式\(69\)\(70\) 天空噪声温度/.test(p618(geo)) && /§4\.1 雨致去极化 XPD/.test(p618(geo)) && !/§8/.test(p618(geo)), p618(geo))
-ok('P.676-13 用途 = 附件 1 逐线法比衰减 + 附件 2 斜路径与柱水汽法；P.836-6 = 多概率图；P.840-9 = 式(14) K_L + §3.3 统计', (() => {
+ok('GSO P.618-14 雨、闪烁、总大气衰减、天空噪声温度和 XPD',
+  ['斜路径降雨衰减', '对流层闪烁', '总大气衰减', '天空噪声温度', '雨致交叉极化鉴别度'].every(k => p618(geo).includes(k)) && !/§8/.test(p618(geo)))
+ok('年度气体统计、云液态水和折射率湿项', (() => {
   const u = (id) => grp(geo, '传播与衰减').items.find((i) => i.id === id).use
-  return /附件 1 逐线法比衰减/.test(u('ITU-R P.676-13')) && /附件 2 斜路径气体衰减与柱水汽法/.test(u('ITU-R P.676-13')) &&
-    /多概率数字图/.test(u('ITU-R P.836-6')) && /式\(14\)/.test(u('ITU-R P.840-9')) && /§3\.3/.test(u('ITU-R P.840-9'))
+  return /逐线计算/.test(u('ITU-R P.676-13')) && /附件 2/.test(u('ITU-R P.676-13')) &&
+    /年均值和分位值/.test(u('ITU-R P.2145-0')) && /§3\.2/.test(u('ITU-R P.840-9')) &&
+    /Nwet/.test(u('ITU-R P.453-14'))
 })())
 ok('GSO 列无线电规则组（RR Art.21 Table 21-4（RR 2024）+ 区域划分），不列轨道组',
   ids(grp(geo, '无线电规则').items ? [grp(geo, '无线电规则')] : []).join(',') === 'RR Art.21 Table 21-4（RR 2024）,RR No.5.3–5.9（RR 2024）' && !grp(geo, '轨道与时空基准'))
 ok('GSO + DVB-S2X 载波：体制组只列 EN 302 307-1 V1.4.1 与 -2 V1.4.1',
   grp(geo, '体制与通信标准').items.map((i) => i.id).join(',') === 'ETSI EN 302 307-1 V1.4.1 (2014-11),ETSI EN 302 307-2 V1.4.1 (2024-08)')
 const ngso = reportRefGroups({ orbitType: 'NGSO', used: DVB_S2X }, 'zh')
-ok('NGSO：P.618-14 用途带 §8，列轨道组与无线电规则组', /§8 非静止轨道链路的时间百分比统计/.test(p618(ngso)) && !!grp(ngso, '轨道与时空基准') && !!grp(ngso, '无线电规则'))
+ok('NGSO：P.618-14 用途带 §8，列轨道组与无线电规则组', /§8 非地球静止卫星轨道链路的超越概率加权统计/.test(p618(ngso)) && !!grp(ngso, '轨道与时空基准') && !!grp(ngso, '无线电规则'))
 const e2e = reportRefGroups({ orbitType: 'E2E', used: DVB_S2X }, 'zh')
 ok('端到端：有传播组但 P.618 不带 §8，不列无线电规则（级联台账不出 PFD 限值），列轨道组',
   !!grp(e2e, '传播与衰减') && !/§8/.test(p618(e2e)) && !grp(e2e, '无线电规则') && !!grp(e2e, '轨道与时空基准'))
@@ -117,13 +115,13 @@ ok('constants.js 的标准注释已改成实际依据的版本', (() => {
 
 /* ---- ④ SLA 报告 ---- */
 const sla = (o, lang) => slaRefs(lang || 'zh', o).map((r) => r.id)
-ok('SLA：传播那几项恒有，不列 P.453-14', (() => {
+ok('SLA：传播那几项恒有，列 P.453-14', (() => {
   const a = sla({})
-  return ['ITU-R P.618-14', 'ITU-R P.676-13', 'ITU-R P.837-7', 'ITU-R P.838-3', 'ITU-R P.839-4', 'ITU-R P.840-9'].every((x) => a.includes(x)) && !a.some((x) => /P\.453/.test(x))
+  return ['ITU-R P.618-14', 'ITU-R P.676-13', 'ITU-R P.837-8', 'ITU-R P.838-3', 'ITU-R P.839-4', 'ITU-R P.840-9', 'ITU-R P.2145-0', 'ITU-R P.453-14'].every((x) => a.includes(x))
 })(), sla({}).join(' | '))
-ok('SLA：月口径才有 P.841-6；有 DVB 才有 EN 302 307-1 / -2 V1.4.1 两份；有 NTN 才有 3GPP', (() => {
+ok('SLA：月口径才有 P.841-7；有 DVB 才有 EN 302 307-1 / -2 V1.4.1 两份；有 NTN 才有 3GPP', (() => {
   const a = sla({}), b = sla({ monthly: 1, hasDvb: true, hasNtn: true })
-  return !a.includes('ITU-R P.841-6') && b.includes('ITU-R P.841-6') &&
+  return !a.includes('ITU-R P.841-7') && b.includes('ITU-R P.841-7') &&
     b.includes('ETSI EN 302 307-1 V1.4.1 (2014-11)') && b.includes('ETSI EN 302 307-2 V1.4.1 (2024-08)') && !a.some((x) => /302 307/.test(x)) &&
     b.includes('3GPP TS 38.211 / TS 38.214') && b.includes('3GPP TS 36.211') && new Set(b).size === b.length
 })())
@@ -141,10 +139,10 @@ ok('SLA 引用表与改前同形 { id, title, use }，英文版无中文', slaRe
     grp(m2.method.refGroups, '体制与通信标准').items.map((i) => i.id).join(',') === 'ETSI EN 302 307-2 V1.4.1 (2024-08)')
   const m3 = buildReportModel({ lang: 'zh', orbitType: 'GEO', links: [L(['custom'])] })
   ok('未套标准（自定义载波）：体制组整组不出', !grp(m3.method.refGroups, '体制与通信标准'))
-  ok('usedStandards：链路都没带键 → null；机载看离地高度回显（agl > 0）或 terminalTypeResult（端到端看 hops）', usedStandards([{ data: {} }]) === null &&
+  ok('usedStandards：链路都没带键 → null；仅按 terminalTypeResult 识别机载终端（端到端看 hops）', usedStandards([{ data: {} }]) === null &&
     usedStandards([{ data: { terminalTypeResult: 'airborne' }, carrier: { keys: ['DVB-S2X'] } }]).airborne === true &&
     usedStandards([{ data: { hops: [{ terminalTypeResult: 'Airborne' }] }, carrier: { keys: [] } }]).airborne === true &&
-    usedStandards([{ data: { uplinkAglResult: '10.2' }, carrier: { keys: [] } }]).airborne === true &&
+    usedStandards([{ data: { uplinkAglResult: '10.2' }, carrier: { keys: [] } }]).airborne === false &&
     usedStandards([{ data: { uplinkAglResult: '0', downlinkAglResult: '0.000' }, carrier: { keys: [] } }]).airborne === false)
   ok('methodology 不传 used 时与 buildReportModel 不带载波键同口径', JSON.stringify(methodology(schemeOf('GEO', 'uplink'), 'zh').refGroups) ===
     JSON.stringify(buildReportModel({ lang: 'zh', orbitType: 'GEO', links: [{ data: {} }] }).method.refGroups))
@@ -152,8 +150,8 @@ ok('SLA 引用表与改前同形 { id, title, use }，英文版无中文', slaRe
 ok('lbConditions 的 pfd 与 lbReport 方法学「落地功率通量密度」那段同一判据（GSO / NGSO / 再生式装下行）',
   lbConditions({ orbitType: 'GEO' }).pfd && lbConditions({ orbitType: 'NGSO' }).pfd && !lbConditions({ orbitType: 'E2E' }).pfd &&
   !lbConditions({ orbitType: 'REGEN', regenModes: ['uplink'] }).pfd && lbConditions({ orbitType: 'REGEN', regenModes: ['downlink'] }).pfd)
-ok('useText：条款上的 only 生效、英文首字母大写', /^§2\.2 rain attenuation; /.test(useText(STANDARDS[0], 'GEO', 'en')) && !/§8/.test(useText(STANDARDS[0], 'GEO', 'zh')))
-ok('台账声明的更新日期', J.updated === '2026-10-17')
+ok('useText：条款上的 only 生效、英文首字母大写', /^§2\.2\.1\.1 slant-path rain attenuation/.test(useText(STANDARDS[0], 'GEO', 'en')) && !/§8/.test(useText(STANDARDS[0], 'GEO', 'zh')))
+ok('台账声明的更新日期', J.updated === '2026-12-14')
 
 console.log(`\n${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

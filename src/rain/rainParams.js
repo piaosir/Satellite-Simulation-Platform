@@ -9,8 +9,7 @@
 //          §8 = 仰角分箱 × 可见时间占比加权。直接填一个最低仰角是「最坏几何 × 最坏气象」的双重
 //          最坏叠加，低纬多雨站可高估十几 dB —— 详见 packages/core/utils/ngsoElevStats.js
 //
-// 表内只留**雨衰**一列结果（本工具的主角），且只读、计算后回填。仰角 / G/T衰减 / 雨致XPD /
-// 合计衰减 等派生量不再占列——它们在右侧「单算例分析」详情与 Excel 导出里都在，表格保持窄。
+// 表内显示只读传播结果。右栏详情与 Excel 同时给出模型参数。
 
 import { halfStr } from '../shared/num.js'
 
@@ -19,21 +18,25 @@ const F = {
   stationName: { key: 'stationName', label: '地球站', resourceKind: 'station', type: 'text', def: '北京', city: true, group: 'site' },
   longitude: { key: 'longitude', label: '经度', unit: '°E', type: 'num', def: '116.4074', group: 'site' },
   latitude: { key: 'latitude', label: '纬度', unit: '°N', type: 'num', def: '39.9042', group: 'site' },
-  altitude: { key: 'altitude', label: '海拔', unit: 'm', type: 'num', def: '0', auto: 'elev', group: 'site' },
+  altitude: { key: 'altitude', label: '海拔高度', unit: 'm', type: 'num', def: '', auto: 'elev', group: 'site' },
   frequency: { key: 'frequency', label: '频率', unit: 'GHz', type: 'num', def: '12.5', group: 'rf' },
   polarization: { key: 'polarization', label: '极化', type: 'select', options: ['V', 'H', 'RHCP', 'LHCP'], def: 'RHCP', group: 'rf' },
+  tau: { key: 'tau', label: '极化倾角', unit: '°', type: 'num', def: '', group: 'rf',
+    title: '当地水平面为参考面。圆极化取 45°。' },
+  waterFraction: { key: 'waterFraction', label: '水域路径占比', unit: '%', type: 'num', def: '', group: 'met',
+    title: 'ITU-R P.618-14 §2.4.2 表 3，含沿岸路径。' },
   antennaDiameter: { key: 'antennaDiameter', label: '天线口径', unit: 'm', type: 'num', def: '3.7', group: 'rf' },
-  antennaEfficiency: { key: 'antennaEfficiency', label: '天线效率', unit: '%', type: 'num', def: '60', group: 'rf' },
-  availability: { key: 'availability', label: '可用度', unit: '%', type: 'num', def: '99.9', group: 'met' },
-  rainRate: { key: 'rainRate', label: 'R0.01%', unit: 'mm/h', type: 'num', def: '0', auto: 'rain', group: 'met' },
-  systemNoiseTemp: { key: 'systemNoiseTemp', label: '系统噪温', unit: 'K', type: 'num', def: '120', group: 'rx' },
+  antennaEfficiency: { key: 'antennaEfficiency', label: '天线口径效率', unit: '%', type: 'num', def: '60', group: 'rf' },
+  availability: { key: 'availability', label: '年可用度', unit: '%', type: 'num', def: '99.9', group: 'met' },
+  rainRate: { key: 'rainRate', label: '降雨率 R₀.₀₁', unit: 'mm/h', type: 'num', def: '', auto: 'rain', group: 'met' },
+  systemNoiseTemp: { key: 'systemNoiseTemp', label: '晴空系统噪声温度', unit: 'K', type: 'num', def: '120', group: 'rx' },
   // 天空噪声须经馈线衰减才到接收机参考点 → 降雨噪声 ÷ 馈线线性损耗（与晴空噪温折算自洽）。填 0 = 不折算（SatMaster 口径）
-  feederLoss: { key: 'feederLoss', label: '馈线损耗', unit: 'dB', type: 'num', def: '0.2', group: 'rx' },
+  feederLoss: { key: 'feederLoss', label: '接收馈线损耗', unit: 'dB', type: 'num', def: '0.2', group: 'rx' },
 
   // —— 多站总可用度专属列（只在「多站汇总」页签下入表，单算例模式下表不变宽）——
   attenBudget: {
     key: 'attenBudget', label: '可承受衰减', unit: 'dB', type: 'num', def: '', group: 'div',
-    title: '该站链路能承受的衰减上限（反解可用度的门限，逐站可不同，取自你的链路预算结果）。它对标哪一项 —— 单独雨衰 / 气体+云+雨 / 下行总劣化 —— 在底栏「可承受衰减」下拉列表中选择，三档差值可达 4 dB'
+    title: '反解年可用度的衰减门限'
   }
 }
 
@@ -54,16 +57,16 @@ export const GRID_GROUPS = [
 // digits：结果列的小数位。★ 不能一刀切 2 位——可用度列 99.99% 与 99.999% 会显示成同一个数，
 // 年停时 0.876 h 与 0.088 h 也压不住。缺省仍是 2 位。
 const RESULT_FIELDS = [
-  { key: 'rainAtten', label: '雨衰', unit: 'dB', type: 'num', def: '', result: true, ro: true, group: 'res' }
+  { key: 'rainAtten', label: '降雨衰减', digits: 3, unit: 'dB', type: 'num', def: '', result: true, ro: true, group: 'res' }
 ]
 // 多站页签才入表的结果列（由「可承受衰减」反解而来，与上面那列不是一回事）
 const DIVERSITY_RESULT_FIELDS = [
   {
     key: 'availSolved', label: '反解可用度', unit: '%', type: 'num', def: '', result: true, ro: true, group: 'res', digits: 5,
-    title: '由「可承受衰减」经 ITU-R P.618-14 §2.2.3 标度式反解；定义域 0.001%~5%，域外钳端点并标色'
+    title: 'ITU-R P.618-14 §2.2.1.1、§2.5'
   },
   {
-    key: 'downtimeH', label: '年停时', unit: 'h', type: 'num', def: '', result: true, ro: true, group: 'res', digits: 3,
+    key: 'downtimeH', label: '年不可用时间', unit: 'h', type: 'num', def: '', result: true, ro: true, group: 'res', digits: 3,
     title: '该站单站年不可用时长（8766 h 基准）'
   }
 ]
@@ -82,7 +85,7 @@ export const LEGACY_KEYS = [
 ]
 
 // 极化中文名（详情/导出用）
-export const POL_LABEL = { V: '垂直 (V)', H: '水平 (H)', RHCP: '右旋圆极化 (RHCP)', LHCP: '左旋圆极化 (LHCP)', C: '圆极化 (C)' }
+export const POL_LABEL = { V: '垂直线极化 (V)', H: '水平线极化 (H)', RHCP: '右旋圆极化 (RHCP)', LHCP: '左旋圆极化 (LHCP)', C: '圆极化 (C)' }
 
 // 字段集：几何已上提为全局（工具栏），派生结果收进详情 → 表内与轨道类型无关，两种模式同一套列。
 // opt.diversity=true 时追加「多站」那一整块（可承受衰减 + 两个反解结果列）——
@@ -90,8 +93,8 @@ export const POL_LABEL = { V: '垂直 (V)', H: '水平 (H)', RHCP: '右旋圆极
 export function rainFields(opt) {
   const base = [
     F.stationName, F.longitude, F.latitude, F.altitude,
-    F.frequency, F.polarization, F.antennaDiameter, F.antennaEfficiency,
-    F.availability, F.rainRate, F.systemNoiseTemp, F.feederLoss
+    F.frequency, F.polarization, F.tau, F.antennaDiameter, F.antennaEfficiency,
+    F.availability, F.rainRate, F.waterFraction, F.systemNoiseTemp, F.feederLoss
   ]
   if (opt && opt.diversity) {
     // 「直接给可用度」时不出「可承受衰减」列：输入改由既有的『可用度』列承担（同一个物理量，
@@ -140,6 +143,7 @@ export function buildRainCase(row, opts) {
   opts = opts || {}
   const n = (v) => { const x = parseFloat(halfStr(v)); return Number.isFinite(x) ? x : undefined }
   const p = (key) => n(pick(row, key))          // 数值列：留空 → 按该列默认值（同表内灰字占位）
+  const isAuto = (key) => row._geoAuto?.[key] != null && row._geoAuto[key] === row[key]
   const polRaw = String(pick(row, 'polarization') || 'RHCP').toUpperCase()
   const pol = (polRaw === 'RHCP' || polRaw === 'LHCP' || polRaw === 'C') ? 'C' : polRaw   // 圆极化统一按 C 送引擎
   const ngso = opts.orbitMode === 'ngso'
@@ -152,7 +156,7 @@ export function buildRainCase(row, opts) {
     stationName: pick(row, 'stationName'),
     lat: p('latitude'),
     lon: p('longitude'),
-    altitude: p('altitude'),
+    altitude: isAuto('altitude') ? undefined : p('altitude'),
     elevation: n(opts.elevation),
     satLon,
     freq: p('frequency'),
@@ -161,7 +165,9 @@ export function buildRainCase(row, opts) {
     diameter: p('antennaDiameter'),
     efficiency: p('antennaEfficiency'),
     availability: p('availability'),
-    rainRate: p('rainRate'),
+    tau: p('tau'),
+    waterFraction: p('waterFraction') == null ? undefined : p('waterFraction') / 100,
+    rainRate: opts.rainModel === 'auto' || isAuto('rainRate') ? undefined : p('rainRate'),
     systemNoiseTemp: p('systemNoiseTemp'),
     feederLoss: p('feederLoss'),
     direction: opts.direction === 'up' ? 'up' : 'down',

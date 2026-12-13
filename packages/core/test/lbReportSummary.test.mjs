@@ -6,7 +6,7 @@
 // 渲染端那半（shared/lbReport.js 的 carrierStdLabel / carrierIdentity）一并对拍。
 // 另两段同在 lbReport.js 的报告口径（体检 #12 / #13）：
 //   10. 输入清单 buildInputDigest：功放功率预设（GSO paPowerW / 再生式 opPowerW）进清单；对象字段不进；
-//       门限模式与中文下拉值出显示名、英文版按 LB_REPORT_EN 翻；任意字段组都不出「[object Object]」与代码值；
+//       门限类型与中文下拉值出显示名、英文版按 LB_REPORT_EN 翻；任意字段组都不出「[object Object]」与代码值；
 //   11. 报告名称钉住 resolveReportTitle / pinReportTitle：只在当时那个自动名名下沿用，换了卫星就回到自动名。
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
@@ -35,7 +35,7 @@ const L = (no, data, carrier) => ({ no, rowId: 'r' + no, txName: 'T' + no, rxNam
   ])
   assert.equal(m[0].label, '标准'); assert.deepEqual(m[0].values, ['DVB-S2X', '自定义'])
   assert.equal(m[1].label, '调制编码'); assert.deepEqual(m[1].values, ['QPSK 3/4', '8PSK 2/3'])
-  assert.equal(m[2].label, '功放建议 (W)')
+  assert.equal(m[2].label, '功放建议功率 (W)')
 }
 // 2. 英文标签；NGSO 同列
 {
@@ -124,26 +124,36 @@ const L = (no, data, carrier) => ({ no, rowId: 'r' + no, txName: 'T' + no, rxNam
   const zh = flat(buildInputDigest(G.FIELD_GROUPS, params, 'zh'))
   assert.ok(!zh.some((r) => /\[object /.test(r.value)), '不出「[object Object]」：' + JSON.stringify(zh.filter((r) => /object/.test(r.value))))
   assert.ok(!row(zh, '物理层参数'), '对象字段（3GPP 物理层描述子）不进清单')
-  assert.equal(row(zh, '门限模式').value, 'SNR')
+  assert.equal(row(zh, '门限类型').value, 'SNR')
   assert.equal(row(zh, '功放功率预设', 'uplink').value, '40')
-  assert.equal(row(zh, 'UPC', 'uplink').value, '否')
+  assert.equal(row(zh, '上行功率控制', 'uplink').value, '否')
   assert.equal(row(zh, '天线口径', 'uplink').value, '2.4'); assert.equal(row(zh, '天线口径', 'downlink').value, '1.2')
   const en = flat(buildInputDigest(G.FIELD_GROUPS, params, 'en'))
-  assert.equal(row(en, 'Threshold Mode').value, 'SNR')
+  assert.equal(row(en, 'Threshold type').value, 'SNR')
   assert.equal(row(en, 'HPA Power (preset)', 'uplink').value, '40')
-  assert.equal(row(en, 'UPC', 'uplink').value, 'No')
-  assert.equal(row(en, 'Antenna Noise Temp. Mode', 'downlink').value, 'Auto')
+  assert.equal(row(en, 'Uplink power control', 'uplink').value, 'No')
+  assert.equal(row(en, 'Antenna noise temperature mode', 'downlink').value, 'Auto')
   assert.equal(row(en, 'Frequency Band').value, 'Ku')
-  // 门限模式另两档
+  assert.equal(row(en, 'Information bit rate').unit, 'kbit/s')
+  assert.equal(row(zh, '信息比特率').unit, 'kbit/s')
+  const NG = await import('../../../src/ngso/ngsoParams.js')
+  const { reportT } = await import('../../../src/shared/lbReport.js')
+  for (const { FIELD_GROUPS } of [G, NG, RG]) {
+    for (const group of FIELD_GROUPS) {
+      const labels = [group.title, ...group.fields.filter((f) => f.target !== 'meta').map((f) => f.label)]
+      for (const label of labels) assert.doesNotMatch(reportT('en')(label), /[一-鿿]/, 'Untranslated report field ' + label)
+    }
+  }
+  // 门限类型另两档
   for (const [code, name] of [['ebno', 'Eb/N₀'], ['esno', 'Es/N₀']]) {
     const d = flat(buildInputDigest(G.FIELD_GROUPS, { linkParams: { noiseRatioMode: code } }, 'zh'))
-    assert.equal(row(d, '门限模式').value, name, code)
+    assert.equal(row(d, '门限类型').value, name, code)
   }
   // 再生式：功放功率预设叫 opPowerW；设置工作点（opt.powerW）才出，设置余量时功放是反解的，不出
   const ups = RG.FIELD_GROUPS.filter((g) => ['carrier', 'sat', 'station', 'uplink'].includes(g.key))
   const rg = flat(buildInputDigest(ups, { satParams: {}, linkParams: { noiseRatioMode: 'ebno' }, opt: { mode: 'power', powerW: 0.2 } }, 'zh'))
   assert.equal(row(rg, '功放功率预设', 'uplink').value, '0.2')
-  assert.equal(row(rg, '门限模式').value, 'Eb/N₀')
+  assert.equal(row(rg, '门限类型').value, 'Eb/N₀')
   const rgM = flat(buildInputDigest(ups, { satParams: {}, linkParams: {}, opt: { mode: 'margin' } }, 'zh'))
   assert.ok(!row(rgM, '功放功率预设'), '设置余量：没有功放功率预设那一行')
   // 任意字段组：缺标题 / 缺字段表、混进 null 字段、布尔值、{ value, label } 选项、数组值

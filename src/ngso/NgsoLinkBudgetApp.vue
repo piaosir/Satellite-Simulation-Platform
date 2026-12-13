@@ -63,7 +63,7 @@ import LbSlantTool from '../components/LbSlantTool.vue'
 import { buildPool, makeResolver, evalRows, customFieldDefs, loadDefs, saveDefs, unitOf, schemaInputPool } from '../shared/lbCustomCols.js'   // 自定义列：公式合成新列
 import { createPreviewJob } from '../shared/lbPreview.js'   // 链路表实时预览作业（分块批量 IPC + 代际取消 + 「计算」优先）
 import { ngsoSatBandFacts } from '../shared/lbSatBand.js'
-import { loadDefaultSiteGeo, withDefaultSite, defaultSiteValue, seedDefaultSite, isDefaultSiteSeed } from '../shared/lbDefaultSite.js'   // 站址留空 → R0.01% / 海拔按默认站址取
+import { fillStationGeo, loadDefaultSiteGeo, withDefaultSite, defaultSiteValue, seedDefaultSite, isDefaultSiteSeed } from '../shared/lbDefaultSite.js'   // 站址留空 → R0.01% / 海拔按默认站址取
 import { loadOrder, saveOrder, makeDragOrder } from '../shared/lbResultOrder.js'   // 结果列的显示顺序 + 拖动排序
 import { labeledResultPool, RESULT_LABELS, migrateLegacyFieldRefs } from '../shared/lbResultLabels.js'   // 引擎出参中文名与单位（全量词表）
 import LbShareDialog from '../components/LbShareDialog.vue'
@@ -407,7 +407,7 @@ const selBbId = ref('')
 const selEsId = ref('')
 const selSatId = ref('')
 // 列表摘要：自动命名的条目其名字就是这几项参数（见 lbAutoName），再报一遍纯属重影 → 只给自定义名的条目报
-const bbSummary = (c) => (isAutoNamed('carrier', c) ? '' : `${c.form.modulation || 'QPSK'} ${c.form.fec || '3/4'} · ${c.form.infoRate || '2048'} kbps`)
+const bbSummary = (c) => (isAutoNamed('carrier', c) ? '' : `${c.form.modulation || 'QPSK'} ${c.form.fec || '3/4'} · ${c.form.infoRate || '2048'} kbit/s`)
 // 地球站：自动名只有口径（见 lbAutoName），功放不进名字 → 摘要照报功放，口径只给自定义名的条目补
 const esSummary = (c) => [isAutoNamed('es', c) ? '' : `${c.form.antennaDiameter || '6.2'} m`, c.form.paPowerW ? `功放预设 ${c.form.paPowerW} W` : ''].filter(Boolean).join(' · ')
 // 库列表行摘要：频段 + 上/下行频率 + 轨道来源（选星定轨 / 手动圆轨道高度）。
@@ -546,28 +546,28 @@ function manualLp(linkParams, row) {
 // key 与引擎结果字段同名（容量为派生指标）；以旧矩阵 METRIC_OPTIONS 指标集为基础，补门限C/N/
 // 收发仰角/系统可用度（纯数字口径，不设文字判定列）。勾选集按窗口记忆（localStorage），不入场景配置。
 const RESULT_DEFS = [
-  { key: 'paRecommendation', label: '功放建议', unit: 'W' },
+  { key: 'paRecommendation', label: '功放建议功率', unit: 'W' },
   { key: 'linkmargin', label: '链路余量', unit: 'dB' },
-  { key: 'carrierTotalCN', label: '合计C/N', unit: 'dB' },
-  { key: 'thresholdCN', label: '门限C/N', unit: 'dB' },
-  { key: 'uplinkCN', label: '上行C/N', unit: 'dB' },
-  { key: 'downlinkCN', label: '下行C/N', unit: 'dB' },
-  { key: 'ebnoActualResult', label: 'Eb/N₀', unit: 'dB' },
-  { key: 'esnoActualResult', label: 'Es/N₀', unit: 'dB' },
+  { key: 'carrierTotalCN', label: '合计 C/(N+I)', unit: 'dB' },
+  { key: 'thresholdCN', label: '门限 C/N', unit: 'dB' },
+  { key: 'uplinkCN', label: '上行 C/(N+I)', unit: 'dB' },
+  { key: 'downlinkCN', label: '下行 C/(N+I)', unit: 'dB' },
+  { key: 'ebnoActualResult', label: 'Eb/(N₀+I₀)', unit: 'dB' },
+  { key: 'esnoActualResult', label: 'Es/(N₀+I₀)', unit: 'dB' },
   // 文字型三列（引擎回显的载波体制）：本行用的调制 / 码率 / MODCOD 档名——看余量时不必回头翻载波库
   { key: 'modulationResult', label: '调制方式', type: 'text', tip: '本行载波的调制方式（引擎回显）' },
   { key: 'fecResult', label: 'FEC 码率', type: 'text', tip: '本行载波的 FEC 码率（引擎回显，保持录入写法）' },
   { key: 'modcodResult', label: 'MODCOD', type: 'text', tip: '从 MODCOD 库中所选档位的名称；未从库中选择则按「调制方式 + FEC 码率」拼出' },
-  { key: 'powerUsageRatio', label: '功率占用', unit: '%' },
-  { key: 'bandwidthUsageRatio', label: '带宽占用', unit: '%' },
-  { key: 'allocBandwidthResult', label: '载波带宽', unit: 'kHz' },
-  { key: 'PowerBWResult', label: '功率带宽', unit: 'kHz' },
-  { key: 'capacityMbps', label: '容量', unit: 'Mbps' },
-  { key: 'spectralEfficiencyResult', label: '频谱效率', unit: 'bps/Hz' },
-  { key: 'satellitePSDResult', label: '卫星下行功率谱密度', unit: 'dBW/Hz' },
-  { key: 'selectedPowerWResult', label: '功放实际输出', unit: 'W' },
-  { key: 'elevationResult', label: '发站仰角', unit: '°', tip: '「链路最差」候选时刻的发信站仰角（平台 SGP4 / 闭式球面）' },
-  { key: 'rxElevationResult', label: '收站仰角', unit: '°', tip: '「链路最差」候选时刻的收信站仰角' },
+  { key: 'powerUsageRatio', label: '功率占用率', unit: '%' },
+  { key: 'bandwidthUsageRatio', label: '带宽占用率', unit: '%' },
+  { key: 'allocBandwidthResult', label: '分配带宽', unit: 'kHz' },
+  { key: 'PowerBWResult', label: '功率等效带宽', unit: 'kHz' },
+  { key: 'capacityMbps', label: '容量', unit: 'Mbit/s' },
+  { key: 'spectralEfficiencyResult', label: '频谱效率', unit: 'bit/s/Hz' },
+  { key: 'satellitePSDResult', label: '下行 EIRP 谱密度', unit: 'dBW/Hz' },
+  { key: 'selectedPowerWResult', label: '功放工作输出功率', unit: 'W' },
+  { key: 'elevationResult', label: '发信站仰角', unit: '°', tip: '「链路最差」候选时刻的发信站仰角（平台 SGP4 / 闭式球面）' },
+  { key: 'rxElevationResult', label: '收信站仰角', unit: '°', tip: '「链路最差」候选时刻的收信站仰角' },
   { key: 'systemAvailabilityResult', label: '系统可用度', unit: '%' },
   ...[
     'slantRangeResult', 'rxSlantRangeResult', 'linkDelayResult',
@@ -1327,14 +1327,14 @@ const g2 = (n, p = 2) => (n == null || !isFinite(n)) ? '—' : Number(n).toFixed
 // 过境时长（几何卡）：GEO/常驻可见 → ∞（与瀑布 fmtPass、Excel 几何表同口径）
 const gPass = (m) => (m == null || !isFinite(m)) ? '∞' : Number(m).toFixed(2)
 
-// 单链路容量 = 频谱效率 η(bps/Hz) × 载波带宽 B(kHz) = 容量(kbps)；各链路载波信号配置可不同（η 各异），
+// 单链路容量 = 频谱效率 η(bit/s/Hz) × 载波带宽 B(kHz) = 容量(kbit/s)；各链路载波信号配置可不同（η 各异），
 // 故逐链路相乘再求和，而非用单一 η 乘总带宽。engine 已按链路输出 allocBandwidthResult / spectralEfficiencyResult。
 // capacityKbpsOf 是单链路口径的唯一出处：列表/矩阵「容量」指标、容量汇总都从这里换算。
 function capacityKbpsOf(d) {
   if (!d) return NaN
   const bw = parseFloat(d.allocBandwidthResult)       // 载波带宽 kHz
-  const eta = parseFloat(d.spectralEfficiencyResult)  // 频谱效率 bps/Hz
-  return (isFinite(bw) && isFinite(eta)) ? eta * bw : NaN   // 容量 kbps
+  const eta = parseFloat(d.spectralEfficiencyResult)  // 频谱效率 bit/s/Hz
+  return (isFinite(bw) && isFinite(eta)) ? eta * bw : NaN   // 容量 kbit/s
 }
 
 // —— 容量汇总（功能区「导出 › 容量」→ LbCapDialog，纯逻辑在 shared/lbCapacity.js）——
@@ -1851,17 +1851,7 @@ function onRowFocus(idx, rowId) {
 
 // —— 经纬度 → 降雨率/海拔自动填（与小程序一致；选址或改经纬度触发，逐站）——
 // skip：粘贴/填充已显式带入的降雨/海拔列（整行复制场景），重算时跳过不覆盖
-async function fillGeoRow(row, lonK, latK, rainK, elevK, skip) {
-  if (!api) return
-  const lat = parseFloat(row[latK]); const lon = parseFloat(row[lonK])
-  if (isNaN(lat) || isNaN(lon)) return
-  try {
-    const g = await api.linkBudget.geoFill(lat, lon)
-    if (!g) return
-    if (g.rainRate !== null && g.rainRate !== undefined && !(skip && skip.has(rainK))) row[rainK] = String(g.rainRate)
-    if (g.altitude !== null && g.altitude !== undefined && !(skip && skip.has(elevK))) row[elevK] = String(g.altitude)
-  } catch (e) { /* 保留原值 */ }
-}
+const fillGeoRow = (...args) => fillStationGeo(api, ...args)
 // 城市关键词检索（城市名 / 省份 / 拼音缩写）——交给引擎 core.searchCities（与小程序口径一致）
 const citySearch = (q) => (api ? api.linkBudget.searchCities(q) : Promise.resolve([]))
 // 链路表一行含发/收两个站址组：按 StationGrid 回调的 kind（'tx'/'rx'）分侧补降雨/海拔
@@ -1922,6 +1912,10 @@ function placeSites(sites, entry, fresh) {
     let row = g ? linkRows.find((r) => siteBlank(r, g) && !siteBlank(r, og) && (!entry || !satLink.value || r.satelliteId === entry.id)) : null
     if (row) { row[g.name] = s.name || ''; row[g.lon] = String(s.lon); row[g.lat] = String(s.lat) }
     else { linkRows.push(rowFromSite(s, entry)); row = linkRows[linkRows.length - 1] }   // 取回响应式代理：autoGeo 异步回填才触发重绘
+    if (Number.isFinite(s.altM)) {
+      if (s.role !== 'rx') row.altitude = String(s.altM)
+      if (s.role === 'rx' || s.role === 'both') row.rxAltitude = String(s.altM)
+    }
     if (s.role !== 'rx') autoGeoRow(row, undefined, 'tx')
     if (s.role === 'rx' || s.role === 'both') autoGeoRow(row, undefined, 'rx')
   }
@@ -2130,7 +2124,7 @@ async function importChains(chains, newConfig) {
     const [tx, , rx] = c.nodes
     const r = rowFromSite(null, e)   // 整行留白 + 新 _id；逐链路指定时写「卫星」列
     // 航迹代表点带实际高度（altM）：「海拔」列写它，autoGeo 只补降雨率、不再按地形改写海拔
-    for (const [g, s] of [[TX_SITE, tx], [RX_SITE, rx]]) { r[g.name] = s.name || ''; r[g.lon] = String(s.lon); r[g.lat] = String(s.lat); if (Number.isFinite(s.altM)) r[g.alt] = String(Math.round(s.altM)) }
+    for (const [g, s] of [[TX_SITE, tx], [RX_SITE, rx]]) { r[g.name] = s.name || ''; r[g.lon] = String(s.lon); r[g.lat] = String(s.lat); if (Number.isFinite(s.altM)) r[g.alt] = String(s.altM) }
     Object.assign(r, IMP_ELEV)
     const tRef = esRefForSite(tx, esConfigs[0], e, true)
     const xRef = esRefForSite(rx, esConfigs[1] || esConfigs[0], e)
@@ -2167,7 +2161,7 @@ function serializeState() {
     // ★ row.sla 是嵌套对象：从响应式行上浅拷出来的是 Vue 的 Proxy，结构化克隆过不了 ——
     //   saveConfig 走 IPC 当场抛「保存失败」。applyRowSla 内部 normRowSla 现造纯对象，顺手落平。
     // row.cap（容量汇总的列入 / 载波数）同 row.sla：applyRowCap 现造纯对象，过得了 IPC 的结构化克隆
-    rows: linkRows.map((r) => { const o = {}; for (const k of Object.keys(r)) if (!k.startsWith('_')) o[k] = r[k]; if (o.sla) applyRowSla(o, o.sla); if (o.cap) applyRowCap(o, o.cap); return o }),
+    rows: linkRows.map((r) => { const o = {}; for (const k of Object.keys(r)) if (k === '_geoAuto' || !k.startsWith('_')) o[k] = r[k]; if (o.sla) applyRowSla(o, o.sla); if (o.cap) applyRowCap(o, o.cap); return o }),
     satScope: satScope.value,   // 卫星参数归属：'config' 配置级（satId）/ 'link' 链路级（各行 satelliteId）
     satId: satId.value,
     geoMode: geoMode.value,

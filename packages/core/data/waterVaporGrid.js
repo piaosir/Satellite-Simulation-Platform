@@ -4,7 +4,7 @@
 //   ① p836_v2.bin（2026-10-17 起，setDataV2）：年统计 18 个概率档 × (ρ, V, VSCH) + 格点海拔，
 //      由 scripts/build-itu-p836.mjs 从 ITU 官方 ZIP 打包（来源 URL 与 SHA-256 见该脚本）。
 //      getRhoP / getVP 按 P.836-6 Annex 1/2 步骤 a)~g) 取值：四格点按 VSCH 标高换算到站高 → 双线性 → 对 log p 线性插值。
-//      P.676-13 Annex 2 统计法（气体吸收）与 P.2041-1（机载）都从这里取。
+//      站点气体吸收 P.676-13 Annex 2 改用独立的 P.2145-0 地图。
 //   ② p836_rho_v1.bin（旧，setData）：只有 RHO_90 / RHO_10 两张图，作 v2 缺失时的兜底（getRhoWs 的读法原样保留）。
 // 两套都未注入时回退 ITU-R P.835 纬度带估算值。
 //
@@ -74,6 +74,7 @@ function getRhoWs(lat, lon, rainy) {
   if (lat == null || lon == null || !isFinite(lat) || !isFinite(lon)) {
     return rainy ? 20.0 : _p835(lat || 0);
   }
+  if (_v2) return getRhoP(lat, lon, rainy ? 10 : 90);
   const arr = rainy ? _rainy : _clear;
   if (!arr) return _p835(lat);  // 云数据未加载，回退 P.835
   return _bilinear(arr, lat, lon);
@@ -83,7 +84,7 @@ function getRhoWs(lat, lon, rainy) {
 // 格式见 scripts/build-itu-p836.mjs 文件头；网格与 ② 相同（行 0 = 90°N，列 0 = 0°E，0…360 排布）。
 
 const P836_PS = [0.1, 0.2, 0.3, 0.5, 1, 2, 3, 5, 10, 20, 30, 50, 60, 70, 80, 90, 95, 99];
-let _v2 = null;   // { rho: Float32Array[nP], v: [...], vsch: [...], alt: Float32Array }
+let _v2 = null;   // { rho: Float64Array[nP], v: [...], vsch: [...], alt: Float64Array }
 
 function setDataV2(arrayBuffer) {
   try {
@@ -91,7 +92,7 @@ function setDataV2(arrayBuffer) {
     const dv = new DataView(arrayBuffer);
     const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
     const ver = dv.getUint16(4, true), nP = dv.getUint16(6, true), rows = dv.getUint16(8, true), cols = dv.getUint16(10, true);
-    if (magic !== 'P836' || ver !== 2 || nP !== P836_PS.length || rows !== ROWS || cols !== COLS) {
+    if (magic !== 'P836' || ver !== 3 || nP !== P836_PS.length || rows !== ROWS || cols !== COLS) {
       throw new Error(`格式不符（${magic} v${ver} ${nP}档 ${rows}×${cols}）`);
     }
     if (dv.getFloat32(12, true) !== LAT_TOP || dv.getFloat32(16, true) !== 0 || dv.getFloat32(20, true) !== STEP) {
@@ -100,24 +101,16 @@ function setDataV2(arrayBuffer) {
     for (let i = 0; i < nP; i++) {
       if (Math.abs(dv.getFloat32(40 + 4 * i, true) - P836_PS[i]) > 1e-6) throw new Error('概率档不符');
     }
-    const sRho = dv.getFloat32(24, true), sV = dv.getFloat32(28, true), sVs = dv.getFloat32(32, true), sAlt = dv.getFloat32(36, true);
     const N = ROWS * COLS;
-    if (arrayBuffer.byteLength !== 128 + (nP * 3 * N + N) * 2) throw new Error('长度不符：' + arrayBuffer.byteLength);
-    const u16 = new Uint16Array(arrayBuffer, 128, nP * 3 * N);
-    const i16 = new Int16Array(arrayBuffer, 128 + nP * 3 * N * 2, N);
-    const deq = (src, off, scale) => {
-      const out = new Float32Array(N);
-      for (let i = 0; i < N; i++) { const q = src[off + i]; out[i] = q === 0xFFFF ? NaN : q / scale; }
-      return out;
-    };
+    if (arrayBuffer.byteLength !== 128 + (nP * 3 + 1) * N * 8) throw new Error('长度不符：' + arrayBuffer.byteLength);
+    const layer = i => new Float64Array(arrayBuffer, 128 + i * N * 8, N);
     const rho = [], v = [], vsch = [];
     for (let k = 0; k < nP; k++) {
-      rho.push(deq(u16, (3 * k) * N, sRho));
-      v.push(deq(u16, (3 * k + 1) * N, sV));
-      vsch.push(deq(u16, (3 * k + 2) * N, sVs));
+      rho.push(layer(3 * k));
+      v.push(layer(3 * k + 1));
+      vsch.push(layer(3 * k + 2));
     }
-    const alt = new Float32Array(N);
-    for (let i = 0; i < N; i++) alt[i] = i16[i] === -32768 ? NaN : i16[i] / sAlt;
+    const alt = layer(nP * 3);
     _v2 = { rho, v, vsch, alt };
     console.log('[P.836] v2 年统计数据已注入:', nP, '档 × (ρ, V, VSCH) +格点海拔');
     return true;
@@ -158,10 +151,11 @@ function _atIndex(maps, k, cell, altKm) {
   return wsum > 0 ? acc / wsum : NaN;
 }
 
-// P.836-6 步骤 a)~g)：相邻两概率档各自求值，再对 log p 线性插值；p 夹到 [0.1, 99]
+// P.836-6 步骤 a)~g)：相邻两概率档各自求值，再对 log p 线性插值；超出 [0.1, 99] 返回 NaN
 function _interpP(maps, lat, lon, p, altKm) {
   if (!_v2 || !Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(p)) return NaN;
-  const pp = Math.max(P836_PS[0], Math.min(P836_PS[P836_PS.length - 1], p));
+  if (p < P836_PS[0] || p > P836_PS[P836_PS.length - 1] || Math.abs(lat) > 90) return NaN;
+  const pp = p;
   const cell = _cell(lat, lon);
   let hi = P836_PS.findIndex((x) => x >= pp);
   if (P836_PS[hi] === pp) return _atIndex(maps, hi, cell, altKm);
@@ -175,7 +169,7 @@ function _interpP(maps, lat, lon, p, altKm) {
  * 地面水汽密度 ρ(p)，g/m³（P.836-6 Annex 1）
  * @param {number} lat  纬度（度）
  * @param {number} lon  经度（度，任意范围，内部归一到 0…360）
- * @param {number} p    年超越概率 %（夹到 0.1~99）
+ * @param {number} p    年超越概率 %（有效范围 0.1~99）
  * @param {number} [altKm] 站点海拔 km（缺省 = 不做标高换算，即取各格点自身海拔处的值）
  * @returns {number} v2 未注入时 NaN
  */
@@ -195,7 +189,7 @@ function gridAltitude(lat, lon) {
 
 /**
  * 年均地面水汽密度（g/m³）：对 P.836 年 CCDF 积分，E[ρ] = ∫ρ(p) dp / 100（梯形，两端按 0.1% / 99% 档外延）。
- * P.676-13 Annex 2 统计法的 γ_o / K_w 要的是「年均地面气象参数」，P.836 只给分位，故由分位积分得均值。
+ * 此积分只给出估计值，P.676-13 改用 P.2145-0 年均值。
  */
 function getRhoMean(lat, lon, altKm) {
   if (!_v2) return NaN;

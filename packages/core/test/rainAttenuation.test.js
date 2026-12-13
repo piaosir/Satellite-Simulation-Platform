@@ -6,17 +6,12 @@
 // 该软件用较旧 ITU 版本（云衰 P.840-8 等）；本平台用最新版（P.840-9 云衰更低，已验证正确，
 // 见记忆 cloud-p840-9-validated）。故几何 / 降雨率 / 雨衰 / 停时应逐项吻合，而气体 / 云 /
 // 闪烁 / XPD 因模型版本不同允许偏差——只校验其为有限且落在合理区间。
-const fs = require('fs');
 const path = require('path');
 const core = require('../index.js');
 
-// 注入全精度 ITU 数据（与 electron/main.js 一致），否则降雨率/云/气体走内嵌回退，与真机不符。
-const ituDir = path.join(__dirname, '..', '..', '..', 'resources', 'itu');
-const rd = (f) => { try { return fs.readFileSync(path.join(ituDir, f)); } catch (e) { return null; } };
-const rep = core.loadFullPrecisionData({
-  rain: rd('p837_r001_v2.bin'), elev: rd('topo_v1.bin'),
-  vapor: rd('p836_rho_v1.bin'), cloud: rd('p840_logn_v1.bin')
-});
+const RA = require('../utils/rainAttenuation.js');
+const itu = require('../utils/itu/index.js');
+core.loadFullPrecisionData({ mapDir: path.join(__dirname, '..', '..', '..', 'resources', 'itu') });
 
 let pass = 0, fail = 0;
 function approx(name, got, want, tol) {
@@ -37,13 +32,13 @@ function inRange(name, got, lo, hi) {
 }
 
 console.log('=== rainAttenuation 精度/回归测试 ===\n');
-ok('ITU 全精度数据注入', rep && rep.rain === true && rep.cloud === true);
+ok('P.840-9 年度地图可用', itu.isCloudReady());
 
-// —— SatMaster GEO 锚点（用 satLon 便捷路径反算仰角；rainRate=0 → 自动 P.837）——
+// —— SatMaster GEO 锚点（用 satLon 便捷路径反算仰角；留空 → 自动 P.837）——
 // feederLoss:0 → 不做馈线折算，与 SatMaster「System noise (clear)」口径可比
 const ANCHOR = {
   lat: 11, lon: 111, satLon: 125, freq: 14.5, pol: 'C', diameter: 13, efficiency: 60,
-  availability: 99, rainRate: 0, systemNoiseTemp: 121, direction: 'down', altitude: 0, feederLoss: 0
+  availability: 99, systemNoiseTemp: 121, direction: 'down', altitude: 0, feederLoss: 0
 };
 const r = core.calculateRainAttenuation(ANCHOR);
 ok('锚点计算无错误', !r.error);
@@ -63,8 +58,8 @@ approx('最坏月停时 ≈ 20.82 h', r.downtimeWorstMonth, 20.82, 0.1);
 inRange('气体吸收 合理', r.gasAtten, 0.05, 0.5);
 inRange('云衰 合理(P.840-9)', r.cloudAtten, 0, 1.5);
 inRange('对流层闪烁 合理', r.scintillation, 0, 0.5);
-inRange('雨致 XPD 合理', r.rainXPD, 25, 50);
-approx('合计=气体+云+雨', r.totalAtten, r.gasAtten + r.cloudAtten + r.rainAtten, 1e-6);
+ok('仰角 > 60° 不输出 XPD', r.rainXPD === null);
+approx('P.618 (65) 总大气衰减', r.totalAtten, r.gasAtten + Math.hypot(r.cloudAtten + r.rainAtten, r.scintillation), 1e-6);
 
 // 下行专属量存在
 ok('下行 G/T 衰减 有值', Number.isFinite(r.gtDegradation) && r.gtDegradation > 0);
@@ -72,7 +67,7 @@ ok('下行 DND 有值', Number.isFinite(r.dnd) && r.dnd > 0);
 
 // —— 统一噪声口径（T_sky(气体+云+雨) − T_sky(气体) · P.618-14 式(69)(70) · 经馈线折算）——
 approx('precipAtten = 雨衰 + 云衰', r.precipAtten, r.rainAtten + r.cloudAtten, 1e-9);
-approx('DND = (雨衰+云衰) + 降雨噪声G/T衰减', r.dnd, r.precipAtten + r.gtDegradation, 1e-9);
+approx('DND = 相对晴空信号衰减 + G/T 劣化量', r.dnd, r.totalAtten - r.propagation.clearGas + r.gtDegradation, 1e-9);
 ok('噪声增量与G/T衰减已统一为同一量', Math.abs(r.noiseIncrease - r.gtDegradation) < 1e-12);
 ok('气体吸收不计入 DND', Math.abs(r.dnd - (r.totalAtten + r.gtDegradation)) > 1e-6 || r.gasAtten === 0);
 // 馈线折算：馈线损耗越大 → 天空噪声折算到参考点后越小 → G/T 衰减越小
@@ -129,7 +124,7 @@ ok('雨衰随频率总体上升', swF.points[swF.points.length - 1].y > swF.poin
 // 那个小得多的雨衰（C 段 γ(6)/γ(4)≈6），CA 少算十几 dB、XPD 高报 16~17 dB。
 // ---------------------------------------------------------------------------
 {
-  const site = { lat: 23.13, lon: 113.26, elevation: 50.38, pol: 'C', availability: 99.9, rainRate: 80, diameter: 7.3, efficiency: 65, direction: 'down' };
+  const site = { altitude: 0, lat: 23.13, lon: 113.26, elevation: 50.38, pol: 'C', availability: 99.9, rainRate: 80, diameter: 7.3, efficiency: 65, direction: 'down' };
   const p = 100 - site.availability, tau = 45;             // 圆极化：τ=45°，与几何无关
   const at = (f) => core.calculateRainAttenuation({ ...site, freq: f }).rainXPD;
 
@@ -183,6 +178,21 @@ ok('雨衰随频率总体上升', swF.points[swF.points.length - 1].y > swF.poin
   ok('4~6 GHz 缺 rainCtx → 显式抛错（不静默沿用本频率雨衰）', threw);
   ok('f≥6 GHz 不需要 rainCtx（Ku/Ka 调用方零改动）',
     Number.isFinite(core.geo.calculateRainXPD_P618_14(3.5, 12.5, tau, site.elevation, p)));
+}
+
+{
+  const zenith = RA.calculateRainAttenuation({ ...ANCHOR, lat: 0, lon: 125 });
+  approx('GEO 星下点精确天顶', zenith.elevation, 90, 1e-12);
+  const linear = { ...ANCHOR, pol: 'V', tau: 20, availability: 99.9 };
+  const at = RA.calculateRainAttenuation(linear);
+  const sweep = RA.sweepRainAttenuation(linear, 'elevation', { min: at.elevation, max: 90, target: 'totalAtten', steps: 2 });
+  approx('线极化仰角扫描保持原倾角', sweep.points[0].y, at.totalAtten, 1e-12);
+  const q = { ...linear, ngsoStat: true, minElevDeg: 20, inclDeg: 53, orbitAltKm: 550 };
+  const n = RA.calculateRainAttenuation(q);
+  const eq = RA.s8EquivalentElevation({ ...q, altKm: q.altitude / 1000, p: 0.1 });
+  approx('§8 等效仰角同源', eq.elevEq, n.elevation, 1e-12);
+  approx('§8 总大气衰减同源', eq.info.atten, n.totalAtten, 1e-12);
+  ok('NGSO 不沿用 GEO 轨位或方位角', n.satLon === null && n.azimuth === null && n.slantRange === null);
 }
 
 console.log(`\n=== ${pass} passed, ${fail} failed ===`);

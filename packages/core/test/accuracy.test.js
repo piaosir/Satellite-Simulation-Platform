@@ -49,7 +49,7 @@ ok('NGSO 引擎可用', typeof core.calculateLinkBudgetNGSO === 'function')
 // 圆极化两套写法必须同口径：链路预算三窗的极化下拉存 'L'/'R'，早期配置与雨衰页存 'LHCP'/'RHCP'。
 // 只认后者时 'L'/'R' 会掉进线极化分支（τ 取极化偏转角而非 45°），P.618-14 §4.1 的雨致 XPD 虚高十几 dB。
 const POL_IN = {
-  rainRate: 60, uplinkAvailability: 99.5, rxRainRate: 60, rxDownlinkAvailability: 99.5,
+  rainRate: 60, uplinkAvailability: 99.9, rxRainRate: 60, rxDownlinkAvailability: 99.9,
   orbitAltitude: 1200, rxOrbitAltitude: 1200
 }
 const POL_KEYS = ['uplinkRainXPDResult', 'downlinkRainXPDResult',

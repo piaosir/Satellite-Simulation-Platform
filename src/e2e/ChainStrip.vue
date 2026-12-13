@@ -92,11 +92,11 @@ function doInsert(kind) { const i = ins.value.index; ins.value.open = false; emi
 
 const num = (v) => { const n = parseFloat(v); return isFinite(n) ? n : null }
 const marginCls = (v) => { const n = num(v); return n !== null && n < 0 ? 'bad' : '' }   // 只有负余量转危险色，正值中性
-// hop 下标的读数：射频跳报本跳 C/N，激光跳没有 C/N（光功率链只出 P_rx / P_req）⇒ 报光链余量
+// hop 下标的读数：射频跳报本跳 C/(N+I)，激光跳没有 C/N（光功率链只出 P_rx / P_req）⇒ 报光链余量
 const hopBot = (i) => {
   const r = hopRes(i)
   if (!r) return { v: '', t: null }
-  if (r.cnResult) return { v: r.cnResult, t: null }
+  if (r.cnResult) return { v: r.cnResult, t: '本跳 C/(N+I)' }
   return r.laserMarginResult ? { v: r.laserMarginResult, t: '光链余量 P_rx − P_req' } : { v: '', t: null }
 }
 </script>
@@ -157,7 +157,7 @@ const hopBot = (i) => {
           <div v-for="(sg, si) in segs" :key="si" class="cs-band"
                :class="{ weak: segRes(si) && segRes(si).weakest }"
                :style="{ flex: (sg.to - sg.from) }"
-               title="本段的 C/(N+I) 与余量：段内各跳噪声级联后与门限比较（起讫节点见上方链路行）">
+               :title="segRes(si)?.laser ? '接收光功率与光链路余量' : '本段 C/(N+I) 与链路余量'">
             <span class="cs-b-n">段<em class="cs-b-i">{{ si + 1 }}</em></span>
             <span v-if="segCarrier?.(si)" class="cs-b-c" data-i18n-skip title="本段载波体制（段起点节点可换）"><LbResourceIcon kind="carrier" />{{ segCarrier(si) }}</span>
             <!-- 纯激光段没有 C/(N+I)：这一格改报接收光功率（段余量格照旧） -->
@@ -175,11 +175,11 @@ const hopBot = (i) => {
           <span class="cs-c-v" :class="marginCls(result && result.e2eMarginResult)">{{ (result && result.e2eMarginResult) || '—' }}<i>dB</i></span>
         </div>
         <div class="cs-card">
-          <span class="cs-c-l" title="各星地跳站址可用度与各星间跳指定可用度之积（各跳独立假设）。地面转接站上下行同址同雨，独立乘积为保守包络">系统可用度</span>
+          <span class="cs-c-l" title="在各跳独立假设下，系统可用度为各跳可用度之积">系统可用度</span>
           <span class="cs-c-v">{{ (result && result.systemAvailabilityResult) || '—' }}<i>%</i></span>
         </div>
         <div class="cs-card">
-          <span class="cs-c-l" title="各段设计误码率之和：各段独立解调、比特透传，误码一旦产生下游无法恢复">端到端 BER</span>
+          <span class="cs-c-l" title="低误比特率下以各段设计误比特率之和近似">端到端 BER</span>
           <span class="cs-c-v">{{ (result && result.e2eBerResult) || '—' }}</span>
         </div>
         <div class="cs-card">

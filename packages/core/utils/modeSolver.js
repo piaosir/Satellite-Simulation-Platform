@@ -28,7 +28,7 @@ let BOOST = geoEngine.setOutputPrecisionBoost || null;
 
 // 以指定余量执行一次计算（高精度字符串传 margin，保留完整精度）
 function calcWithMargin(satParams, inputs, margin, options) {
-  const m = typeof margin === 'number' ? margin.toFixed(10) : String(margin);
+  const m = margin;
   return ENGINE(satParams, Object.assign({}, inputs, { margin: m }), options);
 }
 
@@ -59,11 +59,11 @@ function findBalanceMarginClosed(satParams, inputs) {
       const r = calcWithMargin(satParams, inputs, m);
       // ★ 引擎的报错原文一路往上带（同搜索那条路）：3GPP 载波参数越界一类的诊断要让用户看见
       if (!r.success) return { success: false, message: r.message || '计算过程出错' };
-      const alloc = parseFloat(r.data.allocBandwidthResult);
-      const pbw = parseFloat(r.data.PowerBWResult);
+      const alloc = r.data.exact.allocBandwidthResult;
+      const pbw = r.data.exact.PowerBWResult;
       if (!(alloc > 0) || !(pbw > 0)) return null;
       const step = 10 * Math.log10(alloc / pbw);
-      if (Math.abs(step) < 1e-7) return { success: true, margin: m };
+      if (Math.abs(step) < 1e-11) return { success: true, margin: m };
       m += step;
       if (!(Math.abs(m) <= 50)) return null;
     }
@@ -82,8 +82,8 @@ function findBalanceMarginSearch(satParams, inputs) {
   const test = (m) => {
     const r = calcWithMargin(satParams, inputs, m);
     if (!r.success) return { diff: Infinity, error: true, message: r.message };
-    const alloc = parseFloat(r.data.allocBandwidthResult) || 0;
-    const pbw = parseFloat(r.data.PowerBWResult) || 0;
+    const alloc = r.data.exact.allocBandwidthResult || 0;
+    const pbw = r.data.exact.PowerBWResult || 0;
     return { diff: Math.abs(alloc - pbw), error: false };
   };
   let mid = (lo + hi) / 2;
@@ -113,7 +113,7 @@ function findMarginByPower(satParams, inputs, targetPaPowerW) {
   const base = calcWithMargin(satParams, inputs, baseMargin);
   if (!base.success) return { success: false, message: base.message || '基准计算失败' };
   // P_dBW = 余量 + K → K = P_dBW − 余量
-  const K = parseFloat(base.data.paRecommendationdBResult) - baseMargin;
+  const K = base.data.exact.paRecommendationdBResult - baseMargin;
   const targetPaPowerdB = 10 * Math.log10(targetPaPowerW);
   return { success: true, margin: targetPaPowerdB - K };
 }

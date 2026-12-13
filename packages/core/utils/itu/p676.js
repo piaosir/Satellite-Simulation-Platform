@@ -8,7 +8,7 @@
 // 2026-10-17 订正（C-01）：比衰减由 P.676-9/10 已删除的旧闭式（式 22/23）改为 Annex 1 逐线求和——
 //   旧闭式在 12/90/130 GHz 的 γ_w 偏高 11.5~12.8%、90 GHz 的 γ_o 偏低 19%，ValEx 瞬时算例偏高 11.7~13.7%。
 //
-// 本模块只放公式（不碰数字图）；按站址取统计气象参数、机载修正在 gasSite.js。
+// 本模块只放公式（不碰数字图）；按站址取统计气象参数在 gasSite.js。
 
 const { P676_PART1, P676_PART2 } = require('../p676Data.js');
 const { OXYGEN_LINES, WATER_VAPOUR_LINES } = require('./p676Lines.js');
@@ -77,11 +77,12 @@ function specificAttenuation(f, Ptot, T, rho) {
 
 // ═══════════════════ Annex 2：斜路径（θ ≥ 5°） ═══════════════════
 
-// Part 1 / Part 2 系数按频率线性插值（Part 1 含 118.75 GHz 附加行；表外夹到端点）
+// Part 1 / Part 2 系数按频率线性插值（Part 1 含 118.75 GHz 附加行；超出 Annex 2 的 1~350 GHz 时拒绝）
 function interpPart(data, f) {
   const n = data.length;
-  if (f <= data[0][0]) return [data[0][1], data[0][2], data[0][3], data[0][4]];
-  if (f >= data[n - 1][0]) return [data[n - 1][1], data[n - 1][2], data[n - 1][3], data[n - 1][4]];
+  if (!(f >= data[0][0] && f <= data[n - 1][0])) throw new RangeError('P.676 Annex 2 频率超出范围');
+  if (f === data[0][0]) return [data[0][1], data[0][2], data[0][3], data[0][4]];
+  if (f === data[n - 1][0]) return [data[n - 1][1], data[n - 1][2], data[n - 1][3], data[n - 1][4]];
   let lo = 0, hi = n - 1;
   while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (data[mid][0] <= f) lo = mid; else hi = mid; }
   const t = (f - data[lo][0]) / (data[hi][0] - data[lo][0]);
@@ -184,7 +185,10 @@ function refractiveIndex(Pd, e, T) {
  */
 function slantPathLayered(f, elDeg, hLower, hUpper, profile) {
   const prof = profile || anchoredProfile();
-  const h1 = Math.max(0, hLower || 0), h2 = Math.min(100, Number.isFinite(hUpper) ? hUpper : 100);
+  const h1 = hLower ?? 0, h2 = hUpper ?? 100;
+  if (!(h1 >= 0 && h2 <= 100 && h1 <= h2 && elDeg >= 0 && elDeg <= 90 && f > 0 && f <= 1000)) {
+    throw new RangeError('P.676 Annex 1 分层射线路径超出范围');
+  }
   if (!(h2 > h1)) return { A: 0, Ao: 0, Aw: 0, layers: 0 };
   const E1 = Math.exp(1 / 100) - 1;
   let iLo, iHi, m, base;

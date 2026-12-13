@@ -72,11 +72,11 @@ function gsoModel(lang, pbw = CAP_PBW.SUM, opts = {}) {
   ok('② 两组明细', det.length === 2 && det[0].name === '甲星' && det[1].name === '乙星')
   ok('② 组带转发器带宽', det[0].tpBwMHz === 36 && det[1].tpBwMHz === 54)
   const g1 = det[0]
-  ok('② GSO 九列（含功率两列）', g1.head.length === 9 && /功率带宽/.test(g1.head[6]) && /功率占用/.test(g1.head[8]))
+  ok('② GSO 九列（含功率两列）', g1.head.length === 9 && /功率等效带宽/.test(g1.head[6]) && /功率占用率/.test(g1.head[8]))
   const sub = g1.rows[g1.keyRows.indexOf(true)]
   ok('② 小计是关键行、在逐行之后', sub[1] === '小计' && g1.keyRows.filter(Boolean).length === 1)
-  // 甲星：#1 2000 + #2 3000×4 = 14000 kbps；带宽 1350 + 1350×4 = 6750 kHz；功率 1800 + 900×4 = 5400
-  ok('② 小计容量 / 载波带宽 / 功率带宽＝逐行之和', sub[3] === '5' && sub[4] === '14000.000' && sub[5] === '6750.000' && sub[6] === '5400.000', sub.join(' | '))
+  // 甲星：#1 2000 + #2 3000×4 = 14000 kbit/s；带宽 1350 + 1350×4 = 6750 kHz；功率 1800 + 900×4 = 5400
+  ok('② 小计容量 / 分配带宽 / 功率等效带宽＝逐行之和', sub[3] === '5' && sub[4] === '14000.000' && sub[5] === '6750.000' && sub[6] === '5400.000', sub.join(' | '))
   ok('② 载波数倍数进逐行', g1.rows[1][3] === '4' && g1.rows[1][4] === '12000.000')
   ok('② 明细仅逐链路与小计，无可用 / 剩余行', g1.rows.length === 3 && g1.rows.at(-1) === sub && !det.some((g) => g.rows.some((x) => /^(可用|剩余)$/.test(x[1]))))
   const g2 = det[1]
@@ -100,12 +100,12 @@ function gsoModel(lang, pbw = CAP_PBW.SUM, opts = {}) {
 {
   const terms = (defs) => defs.map((d) => d.term)
   const gso = terms(gsoModel('zh').definitions)
-  ok('⑤ GSO：保留功率带宽 / 年费 / 合计，删除可用 / 剩余口径', ['功率带宽', '年费', '单位容量成本', '合计'].every((k) => gso.includes(k)) && !gso.some((k) => /^(可用|剩余)/.test(k)), gso.join('、'))
+  ok('⑤ GSO：保留功率等效带宽 / 年费 / 合计，删除可用 / 剩余口径', ['功率等效带宽', '年费', '单位容量成本', '合计'].every((k) => gso.includes(k)) && !gso.some((k) => /^(可用|剩余)/.test(k)), gso.join('、'))
   ok('⑤ GSO 结算带宽＝max', gsoModel('zh').definitions.find((d) => d.term === '结算带宽').formula.includes('max'))
   const ngso = gsoModel('zh', CAP_PBW.LIST)
   const nt = terms(ngso.definitions)
-  ok('⑤ NGSO：有功率带宽、无可用功率 / 剩余功率', nt.includes('功率带宽') && !nt.includes('可用功率') && !nt.includes('剩余功率'))
-  ok('⑤ NGSO 功率占用按转发器带宽折算', ngso.definitions.find((d) => d.term === '功率占用').formula.includes('B_转发器'))
+  ok('⑤ NGSO：有功率等效带宽、无可用功率 / 剩余功率', nt.includes('功率等效带宽') && !nt.includes('可用功率') && !nt.includes('剩余功率'))
+  ok('⑤ NGSO 功率占用率按转发器带宽折算', ngso.definitions.find((d) => d.term === '功率占用率').formula.includes('B_转发器'))
   ok('⑤ NGSO 明细小计不求功率', ngso.sections[0].detail[0].rows.find((x) => x[1] === '小计')[6] === '')
   const regen = terms(capDefinitions(CAP_PBW.NONE, { availDefault: false }, 'zh'))
   ok('⑤ 再生式：无功率两列、无资费、无合计', !regen.some((k) => /功率/.test(k)) && !regen.includes('年费') && !regen.includes('合计'))

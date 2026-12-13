@@ -2,9 +2,9 @@
 //
 // 外部金标准：ITU-R SG3 验证算例 ValEx Rev 8.3.0「P.836-6 WV」——年统计 ρ(p) 32 例、V(p) 32 例
 //   （8 个站点 × p = 0.1 / 0.15 / 0.3 / 0.35%，站高取 P.1511-3）。数据由 scripts/build-itu-p836.mjs 从
-//   ITU 官方 ZIP（SHA-256 beb4631e…6fc4e）打包，u16 量化（ρ 0.0005 g/m³、V 0.001 kg/m²、VSCH 0.0001 km）。
+//   ITU 官方 ZIP（SHA-256 beb4631e…6fc4e）打包，IEEE 754 Float64。
 // 关键不变式：
-//   ① ValEx ρ / V 64 例相对差 < 1e-4（量化级）——同时验了概率档插值（对 log p 线性）、四格点 VSCH 标高换算、
+//   ① ValEx ρ / V 64 例相对差 < 1e-9——同时验了概率档插值（对 log p 线性）、四格点 VSCH 标高换算、
 //      P.1144 双三次格点海拔、双线性插值四件事。
 //   ② 配准哨兵（2026-07 曾整张图偏 180°）：干湿分离成立，把经度推 180° 后分离必须垮掉；格点海拔青藏高、洋面低。
 //   ③ 标高换算方向：同一站点抬高 1 km，ρ 与 V 都按 e^(−1/VSCH) 变小。
@@ -50,11 +50,11 @@ if (existsSync(BIN)) {
   let mR = 0, mV = 0
   for (const [lat, lon, hs, p, want] of RHO) mR = Math.max(mR, Math.abs(wv.getRhoP(lat, lon, p, hs / 1000) - want) / want)
   for (const [lat, lon, hs, p, want] of V) mV = Math.max(mV, Math.abs(wv.getVP(lat, lon, p, hs / 1000) - want) / want)
-  ok('ValEx ρ(p) 年统计 32 例相对差 < 1e-4', mR < 1e-4, `max ${mR.toExponential(2)}`)
-  ok('ValEx V(p) 年统计 32 例相对差 < 1e-4', mV < 1e-4, `max ${mV.toExponential(2)}`)
+  ok('ValEx ρ(p) 年统计 32 例相对差 < 1e-9', mR < 1e-9, `max ${mR.toExponential(2)}`)
+  ok('ValEx V(p) 年统计 32 例相对差 < 1e-9', mV < 1e-9, `max ${mV.toExponential(2)}`)
 
   // 概率档端点与夹取
-  ok('p 夹到 [0.1, 99]：p=0.01 与 p=0.1 同值', wv.getRhoP(30, 110, 0.01, 0) === wv.getRhoP(30, 110, 0.1, 0))
+  ok('P.836 年度 p 超出 [0.1, 99] 不外推', Number.isNaN(wv.getRhoP(30, 110, 0.01, 0)) && Number.isNaN(wv.getVP(30, 110, 100, 0)))
   ok('ρ(p) 随 p 增大单调不增（广州 0.1→99%）', [0.1, 0.5, 1, 5, 10, 50, 90, 99].map((p) => wv.getRhoP(23.13, 113.26, p, 0.02))
     .every((x, i, a) => i === 0 || x <= a[i - 1] + 1e-9))
 

@@ -1,18 +1,18 @@
 <script setup>
-// 上行干扰几何 —— 离轴 EIRP 密度切面图。
+// 上行干扰几何 —— 离轴 EIRP 谱密度切面图。
 //
 // ─── 为什么不能拿下行那张图凑 ──────────────────────────────────────────────
 // 下行画的是**本站接收天线**的方向图：干扰漏进来多少，由「我这面天线在那个角度上给多少
 // 增益」决定。上行的施扰者不是我，是**邻网的发射站**——它朝自己的星发，旁瓣泼进本星。
-// 决定量的是那座站往外泼多少 EIRP 密度，用的是它自己的天线、它自己看到的夹角
+// 决定量的是那座站往外泼多少 EIRP 谱密度，用的是它自己的天线、它自己看到的夹角
 // （非共址时与本站看到的拓扑角不是一个数）。两件事，两张图。
 //
 // ─── 纵轴为什么取 dBW/Hz 而不是 dBi ────────────────────────────────────────
-// 三种干扰源模型只有在「离轴 EIRP 密度」上才对得起来：S.524 掩模模式根本没有天线，
+// 三种干扰源模型只有在「离轴 EIRP 谱密度」上才对得起来：S.524 掩模模式根本没有天线，
 // 建议书给的就是密度上限。统一到密度轴后，同一张图上能同时读出三件事：
 //   · 红虚线 = S.524 监管天花板（掩模模式的干扰源就取在这条线上）
 //   · 实线   = 对等站按一副真天线算出来的实际泼洒 —— 与天花板的落差就是那 27 dB
-//   · 水平线 = 本站上行 EIRP 密度，即 C；**它到干扰点的垂直距离就是该源的 C/I**
+//   · 水平线 = 本站上行 EIRP 谱密度，即 C；**它到干扰点的垂直距离就是该源的 C/I**
 // 右侧副轴直接把这段距离标成 C/I，读图不必心算——与下行图右轴标鉴别度是同一套做法。
 import { computed, ref } from 'vue'
 import { layoutLabels, textWidth } from './ciPlotLabels.js'
@@ -135,7 +135,7 @@ const yTicks = computed(() => {
 })
 
 // 干扰源落点。曲线上的那个点是**原始离轴密度**；卫星鉴别 / 极化 / 频谱重叠三项折减后落到
-// 等效密度上——两者不同就画一段虚线连起来，那段长度即这三项一共给了多少 dB。
+// 等效 EIRP 谱密度上——两者不同就画一段虚线连起来，那段长度即这三项一共给了多少 dB。
 //
 // 标签排布交给 ciPlotLabels：「逐站给定」模式下每座站可以填成同一个密度，五个落点严丝合缝
 // 叠在同一高度上——首版只会一路往下推，整叠压到横轴刻度和轴名上。
@@ -161,7 +161,7 @@ const ownY = computed(() => (Number.isFinite(Number(props.ownDensityDbWPerHz)) ?
 const legend = computed(() => {
   const items = [{ k: 'mask', text: 'S.524 掩模' + (props.maskBand ? ' · ' + props.maskBand : '') }]
   for (const c of peerPaths.value) items.push({ k: 'peer', text: '对等站 Ø' + fmt(c.diameterM, 1) + ' m' + (props.peerPatternName ? ' · ' + props.peerPatternName : '') })
-  if (ownY.value != null) items.push({ k: 'own', text: '本站上行密度（C）' })
+  if (ownY.value != null) items.push({ k: 'own', text: '本站上行 EIRP 谱密度（C）' })
   items.push({ k: 'src', text: '干扰源落点' })
   let x = M.l, row = 0
   for (const it of items) {
@@ -203,10 +203,10 @@ defineExpose({ svg: svgEl })
         <text :x="xOf(m.deg) + 2" :y="M.t + FS + (i % 2) * (FS + 2)" class="mark-lab">{{ m.label }}</text>
       </g>
 
-      <!-- 本站上行 EIRP 密度 = C。它到干扰点的垂直距离就是 C/I -->
+      <!-- 本站上行 EIRP 谱密度 = C。它到干扰点的垂直距离就是 C/I -->
       <template v-if="ownY != null">
         <line :x1="M.l" :y1="ownY" :x2="M.l + PW" :y2="ownY" class="own" />
-        <text :x="M.l + 3" :y="ownY - 4" class="own-lab">本站上行密度 {{ fmt(ownDensityDbWPerHz, 1) }} dBW/Hz</text>
+        <text :x="M.l + 3" :y="ownY - 4" class="own-lab">本站上行 EIRP 谱密度 {{ fmt(ownDensityDbWPerHz, 1) }} dBW/Hz</text>
       </template>
 
       <!-- S.524 掩模：监管天花板。φ<φ₀ 那段建议书不设限，点线示意 -->
@@ -221,7 +221,7 @@ defineExpose({ svg: svgEl })
         class="src" :class="{ hot: hoveredId && p.id === hoveredId }"
         @mouseenter="emit('hover', p.id)" @mouseleave="emit('hover', '')">
         <line :x1="p.x" :y1="p.yEff" :x2="p.x" :y2="M.t + PH" class="drop" />
-        <!-- 折减不为零：曲线上的原始密度 → 折减 → 等效密度 -->
+        <!-- 折减不为零：曲线上的原始密度 → 折减 → 等效 EIRP 谱密度 -->
         <template v-if="Math.abs(p.extraDb) > 0.05">
           <line :x1="p.x" :y1="p.yRaw" :x2="p.x" :y2="p.yEff" class="cut" />
           <circle :cx="p.x" :cy="p.yRaw" r="3" class="raw" />
@@ -234,15 +234,15 @@ defineExpose({ svg: svgEl })
         <text :x="p.labelX" :y="p.labelY" class="src-lab" :text-anchor="p.anchor" dominant-baseline="middle">{{ p.text }}</text>
         <title>{{ p.name }}
 干扰站离轴角 {{ fmtAng(p.deg) }}°<template v-if="p.belowScope">（在 S.524 的 φ₀ 以内，建议书对该角不设限）</template>
-离轴 EIRP 密度 {{ fmt(p.raw, 2) }} dBW/Hz<template v-if="Math.abs(p.extraDb) > 0.05">
+离轴 EIRP 谱密度 {{ fmt(p.raw, 2) }} dBW/Hz<template v-if="Math.abs(p.extraDb) > 0.05">
 卫星鉴别 / 极化 / 重叠折减 {{ fmt(p.extraDb, 2) }} dB
-等效密度 {{ fmt(p.eff, 2) }} dBW/Hz</template>
+等效 EIRP 谱密度 {{ fmt(p.eff, 2) }} dBW/Hz</template>
 C/I {{ fmt(p.ciDb, 2) }} dB<template v-if="Number.isFinite(p.sharePct)">
 占总干扰 {{ fmt(p.sharePct, 1) }}%</template></title>
       </g>
 
       <text :x="M.l + PW / 2" :y="H - 6" class="axis" text-anchor="middle">干扰站离轴角 φ (°)</text>
-      <text :x="14" :y="M.t + PH / 2" class="axis" text-anchor="middle" :transform="`rotate(-90 14 ${M.t + PH / 2})`">离轴 EIRP 密度 (dBW/Hz)</text>
+      <text :x="14" :y="M.t + PH / 2" class="axis" text-anchor="middle" :transform="`rotate(-90 14 ${M.t + PH / 2})`">离轴 EIRP 谱密度 (dBW/Hz)</text>
       <text :x="W - 12" :y="M.t + PH / 2" class="axis dim" text-anchor="middle" :transform="`rotate(90 ${W - 12} ${M.t + PH / 2})`">C/I (dB)</text>
     </svg>
 

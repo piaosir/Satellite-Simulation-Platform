@@ -1,8 +1,23 @@
 import { resolve } from 'path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
+import { normalizePath, transformWithEsbuild } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { viteStaticCopy } from 'vite-plugin-static-copy'
 import { writeIndex, SOURCES as CMD_INDEX_SOURCES } from './scripts/cmd-index.mjs'
+
+// 主进程和计算内核用 require，四个预算窗口共用的 lbSla 用 ESM。
+// 本地源码不会被 Vite 的依赖预构建转换，开发和生产都在导入分析前转换这一份模块。
+function linkProbabilityPlugin() {
+  const file = normalizePath(resolve('packages/core/utils/itu/probability.js'))
+  return {
+    name: 'satsim-link-probability',
+    enforce: 'pre',
+    transform(code, id) {
+      if (normalizePath(id.split('?')[0]) !== file) return
+      return transformWithEsbuild(code, file, { loader: 'js', format: 'esm' })
+    }
+  }
+}
 
 // 标题栏搜索框的分区 / 参数行索引：dev / build 起步时按模板重生成 src/shared/cmdIndex.data.js（内容没变不写盘），
 // dev 下模板一改随手刷新。生成的是真实文件而非虚拟模块 —— 各 harness 直接 import 也不需要本插件。
@@ -108,6 +123,7 @@ export default defineConfig({
       }
     },
     plugins: [
+      linkProbabilityPlugin(),
       vue(),
       cmdIndexPlugin(),
       monacoWorkerUrlStrip(),

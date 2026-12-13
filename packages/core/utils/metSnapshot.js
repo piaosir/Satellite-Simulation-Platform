@@ -1,6 +1,6 @@
 // metSnapshot.js — 气象快照：实时分支与数据源之间的唯一契约
 //
-// 平台里已有的传播链全部是 ITU 气候统计口径（R0.01% + 可用度 p，出「年 p% 时间不超过」）。
+// 平台里已有的传播链全部是 ITU 气候统计口径（R₀.₀₁ + 年超越概率 p，出「年 p% 时间超过的衰减」）。
 // 实时分支要的是另一件事：**某一时刻**的大气状态 → **该时刻**的链路劣化。两者永不混算，
 // 这个文件就是实时那一侧的入口数据结构。
 //
@@ -36,6 +36,7 @@
 // 适用 −40 ~ +50 °C。P.453 另给了冰面系数（a=6.1115, b=23.036, c=279.82, d=333.7），
 // 本模块**一律用水面式**，理由是输入本身就是水面参照的：气象业务的相对湿度与露点都按水面定义，
 // 混用冰面式会与输入口径打架（负温下 e 会偏低约 10%，N_wet 与 ρ 跟着一起错）。
+const { refPressure } = require('./itu/p835.js');
 const ES_A = 6.1121, ES_B = 18.678, ES_C = 257.14, ES_D = 234.5;
 
 /**
@@ -44,8 +45,9 @@ const ES_A = 6.1121, ES_B = 18.678, ES_C = 257.14, ES_D = 234.5;
  * @param {number} pHpa   环境气压 hPa（只进增强因子 EF，量级影响 <0.5%）
  */
 function satVapourPressure(tC, pHpa) {
-  if (!Number.isFinite(tC)) return NaN;
-  const p = Number.isFinite(pHpa) && pHpa > 0 ? pHpa : 1013.25;
+  if (!Number.isFinite(tC) || tC < -40 || tC > 50) return NaN;
+  if (!Number.isFinite(pHpa) || pHpa <= 0) return NaN;
+  const p = pHpa;
   const EF = 1 + 1e-4 * (7.2 + p * (0.0320 + 5.9e-6 * tC * tC));
   return EF * ES_A * Math.exp((ES_B - tC / ES_D) * tC / (tC + ES_C));
 }
@@ -55,14 +57,14 @@ function satVapourPressure(tC, pHpa) {
  * @param {MetSnapshot} met
  * @returns {number} hPa，输入不足时 NaN
  */
-function vapourPressure(met) {
+function vapourPressure(met, psHpa) {
   if (!met) return NaN;
-  const p = Number.isFinite(met.pMslHpa) ? met.pMslHpa : 1013.25;
+  const p = psHpa ?? met.pMslHpa;
   if (Number.isFinite(met.tdC)) return satVapourPressure(met.tdC, p);
   if (Number.isFinite(met.tC) && Number.isFinite(met.rh)) {
     // 湿度按 0~1 收；万一 provider 给的是百分数（0~100），这里不猜、不静默换算 ——
     // 猜错会让 ρ 差 100 倍而结果仍「像个数」，是最坏的一类错。adapter 负责归一化。
-    return Math.max(0, Math.min(1, met.rh)) * satVapourPressure(met.tC, p);
+    return met.rh >= 0 && met.rh <= 1 ? met.rh * satVapourPressure(met.tC, p) : NaN;
   }
   return NaN;
 }
@@ -73,23 +75,17 @@ function vapourDensity(eHpa, tC) {
   return 216.7 * eHpa / (tC + 273.15);
 }
 
-/** 湿项折射率 N_wet —— 喂 P.618 §2.4.1 闪烁，替掉引擎里写死的 42。P.453-14 式(9) */
+/** 无线电折射率湿分量 Nwet，P.453-14 式 (4)，供 P.618-14 §2.4.1 使用 */
 function nWet(eHpa, tC) {
   if (!Number.isFinite(eHpa) || !Number.isFinite(tC)) return NaN;
   const T = tC + 273.15;
   return 72 * eHpa / T + 3.75e5 * eHpa / (T * T);
 }
 
-/**
- * 海平面气压 → 站点气压（hPa）。与 linkCalculator.js 里 uplinkPs 同一式（P.835-6 标准大气
- * 的位势高度关系），差别仅在基准由写死的 1013.25 换成实测海平面值。
- * @param {number} pMslHpa 海平面气压 hPa
- * @param {number} altKm   站址海拔 km
- */
-function stationPressure(pMslHpa, altKm) {
-  const p0 = Number.isFinite(pMslHpa) && pMslHpa > 0 ? pMslHpa : 1013.25;
-  const h = Number.isFinite(altKm) ? altKm : 0;
-  return p0 * Math.pow(Math.max(0.01, 1 - 6.5 * h / 288.15), 5.2561);
+// 以实测海平面气压为锚点，按 P.835-7 式 (1a)、(3) 的气压比推算站址总气压。
+function stationPressure(pMslHpa, altKm = 0) {
+  if (!Number.isFinite(pMslHpa) || pMslHpa <= 0 || !Number.isFinite(altKm)) return NaN;
+  return pMslHpa * (refPressure(altKm) / refPressure(0));
 }
 
 /**
@@ -114,26 +110,25 @@ function rainModelApplies(precipType) {
  * @param {MetSnapshot} met
  * @param {number} altKm 站址海拔（km）
  * @returns {{ e:number, rho:number, nWet:number, psHpa:number, tsK:number,
- *             rainMmH:number, rainOk:boolean, warn:string[] }}
+ *             rainMmH:number|null, rainOk:boolean, warn:string[] }}
  */
 function derive(met, altKm) {
   const warn = [];
   const m = met || {};
-  const e = vapourPressure(m);
   const tsK = stationTempK(m.tC);
   const psHpa = stationPressure(m.pMslHpa, altKm);
+  const e = Number.isFinite(psHpa) ? vapourPressure(m, psHpa) : NaN;
   const rho = vapourDensity(e, m.tC);
   const nw = nWet(e, m.tC);
 
-  if (!Number.isFinite(tsK)) warn.push('缺气温：气体吸收退回标准大气');
-  if (!Number.isFinite(e)) warn.push('缺湿度与露点：水汽项退回标准大气');
+  if (!Number.isFinite(tsK)) warn.push('气温缺失');
+  if (!Number.isFinite(psHpa)) warn.push('气压缺失或无效');
+  else if (!Number.isFinite(e)) warn.push('湿度、露点或气温缺失或超出模型范围');
 
   const rainOk = rainModelApplies(m.precipType);
-  let rainMmH = Number.isFinite(m.rainMmH) ? Math.max(0, m.rainMmH) : 0;
-  if (!rainOk) {
-    warn.push(`降水类型「${m.precipType}」不适用 P.838（k/α 按雨滴谱拟合），雨衰不计算`);
-    rainMmH = 0;
-  }
+  const rainMmH = rainOk && Number.isFinite(m.rainMmH) && m.rainMmH >= 0 ? m.rainMmH : null;
+  if (!rainOk) warn.push(`降水类型「${m.precipType}」不适用 P.838`);
+  else if (rainMmH == null) warn.push('降雨率缺失或无效');
   return { e, rho, nWet: nw, psHpa, tsK, rainMmH, rainOk, warn };
 }
 
@@ -143,12 +138,12 @@ function derive(met, altKm) {
  */
 function manualSnapshot(f) {
   const o = f || {};
-  const num = (v) => { const x = Number(v); return Number.isFinite(x) ? x : undefined; };
+  const num = (v) => { if (v == null || String(v).trim() === '') return; const x = Number(v); return Number.isFinite(x) ? x : undefined; };
   return {
     t: Number.isFinite(o.t) ? o.t : 0,
     kind: 'obs',
     tC: num(o.tC), pMslHpa: num(o.pMslHpa), rh: num(o.rh), tdC: num(o.tdC),
-    rainMmH: Number.isFinite(Number(o.rainMmH)) ? Math.max(0, Number(o.rainMmH)) : 0,
+    rainMmH: num(o.rainMmH),
     precipType: o.precipType || (Number(o.rainMmH) > 0 ? 'rain' : 'none'),
     cloud: num(o.cloud), windMs: num(o.windMs), windDeg: num(o.windDeg),
     src: 'manual', attrib: []

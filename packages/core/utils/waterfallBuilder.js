@@ -42,7 +42,7 @@ const WF_DICT = {
   '雨致代价': 'Rain Cost',
   '合成 C/(N+I)': 'Combined C/(N+I)',
   'C/(N+I)': 'C/(N+I)',
-  '合成 C/N₀': 'Combined C/N₀',
+  '合成 C/N₀': 'Combined C/(N₀+I₀)',
   '门限 C/N₀': 'Threshold C/N₀',
   '上行 ACI C/N₀': 'Uplink ACI C/N₀',
   '上行 ASI C/N₀': 'Uplink ASI C/N₀',
@@ -52,28 +52,30 @@ const WF_DICT = {
   '下行 XPI C/N₀': 'Downlink XPI C/N₀',
   '功放互调 C/N₀': 'HPA Intermod C/N₀',
   '转发器互调 C/N₀': 'Transponder Intermod C/N₀',
-  '上行雨致 XPD': 'Uplink Rain XPD',
-  '下行雨致 XPD': 'Downlink Rain XPD',
-  '雨致 XPD': 'Rain XPD',
-  '上行雨衰（转嫁下行）': 'Uplink Rain (Charged to Downlink)',
+  '上行雨致交叉极化鉴别度 XPD': 'Uplink Rain XPD',
+  '下行雨致交叉极化鉴别度 XPD': 'Downlink Rain XPD',
+  '雨致交叉极化鉴别度 XPD': 'Rain XPD',
+  '总衰减增量': 'Increase in total attenuation',
+  '上行总衰减增量': 'Increase in uplink attenuation',
+  '下行总衰减增量': 'Increase in downlink attenuation',
   '上行 C/N（热噪声）': 'Uplink C/N (Thermal)',
   '下行 C/N（热噪声）': 'Downlink C/N (Thermal)',
   '链路时延(往返 RTT)': 'Link Delay (Round-trip RTT)',
-  'G/T 劣化（降雨）': 'G/T Degradation (Rain)',
+  '接收系统 G/T 劣化量': 'Receiving system G/T degradation',
   '雨衰': 'Rain Attenuation',
   '可用度与资源': 'Availability & Resources',
   // —— 载波与调制 ——
-  '载波带宽': 'Allocated Bandwidth',
-  '功率带宽': 'Power Bandwidth',
+  '分配带宽': 'Allocated Bandwidth',
+  '功率等效带宽': 'Power-equivalent bandwidth',
   '频谱效率': 'Spectral Efficiency',
-  '信息速率': 'Information Rate',
-  '载波速率': 'Carrier Rate',
+  '信息比特率': 'Information bit rate',
+  '编码后比特率': 'Coded bit rate',
   '符号速率': 'Symbol Rate',
   '码片速率': 'Chip Rate',
   '调制方式': 'Modulation',
-  '调制因子': 'Modulation Factor',
+  '每符号比特数': 'Modulation Factor',
   'FEC 码率': 'FEC Code Rate',
-  '误码率': 'BER',
+  '误比特率': 'BER',
   '门限 Eb/N₀': 'Threshold Eb/N₀',
   '门限 Es/N₀': 'Threshold Es/N₀',
   '门限 SNR': 'Threshold SNR',
@@ -90,7 +92,7 @@ const WF_DICT = {
   'RU 数': 'Resource Units',
   '重复次数': 'Repetitions',
   '传输块大小': 'Transport Block Size',
-  '载波噪声带宽': 'Carrier Noise Bandwidth',
+  '等效噪声带宽': 'Equivalent noise bandwidth',
   '系统余量': 'System Margin',
   // —— 几何与天线 ——
   '城市': 'City',
@@ -102,22 +104,27 @@ const WF_DICT = {
   '地球站纬度': 'Earth Station Latitude',
   '对卫星仰角': 'Elevation to Satellite',
   '对卫星方位角': 'Azimuth to Satellite',
-  '天线效率': 'Antenna Efficiency',
+  '天线口径效率': 'Antenna aperture efficiency',
   '波长': 'Wavelength',
-  '3dB 波束宽度': '3dB Beamwidth',
+  '半功率波束宽度': 'Half-power beamwidth',
   '天线增益': 'Antenna Gain',
   '星地距离': 'Slant Range',
   // —— 传播损耗 ——
   '自由空间损耗': 'Free Space Loss',
   '等效仰角 P.618§8': 'Equivalent Elevation P.618 §8',
-  '大气衰减 P.676': 'Atmospheric Attenuation P.676',
-  '雨衰 P.618': 'Rain Attenuation P.618',
-  '上行雨衰': 'Uplink Rain Attenuation',   // 主导降雨场景下计入下行列的那笔残余上行雨衰
-  '下行雨衰': 'Downlink Rain Attenuation', // 工况对照段的代价明细行（此前漏在字典外，英文报告里这一行是中文）
-  '云衰 P.840': 'Cloud Attenuation P.840',
-  '其他损耗': 'Other Losses',
-  '总衰减': 'Total Attenuation',
-  '雨层高度 P.839': 'Rain Height P.839',
+  '大气气体吸收衰减': 'Gaseous attenuation',
+  '降雨衰减': 'Rain attenuation',
+  '上行降雨衰减': 'Uplink Rain Attenuation',   // 主导降雨场景下计入下行列的那笔残余上行雨衰
+  '下行降雨衰减': 'Downlink Rain Attenuation', // 工况对照段的代价明细行（此前漏在字典外，英文报告里这一行是中文）
+  '云雾衰减': 'Cloud and fog attenuation',
+  '总大气衰减': 'Total Atmospheric Attenuation',
+  '氧气吸收衰减': 'Oxygen attenuation',
+  '水汽吸收衰减': 'Water vapour attenuation',
+  '其他路径损耗': 'Other path losses',
+  '总路径损耗': 'Total path loss',
+  '天空噪声温度': 'Sky noise temperature',
+  '载波输出功率回退': 'Carrier output back-off',
+  '年平均雨高': 'Mean rain height',
   // —— 卫星与转发器 ——
   '卫星轨道位置': 'Satellite Orbital Position',
   '轨道高度': 'Orbital Altitude',
@@ -129,21 +136,22 @@ const WF_DICT = {
   '链路时延(单程·端到端)': 'Link Delay (One-way, end-to-end)',
   '上行最大多普勒': 'Max Uplink Doppler',
   '下行最大多普勒': 'Max Downlink Doppler',
-  '卫星饱和 EIRP': 'Satellite Saturated EIRP',
+  '卫星饱和 EIRP': 'Satellite saturated EIRP',
+  '下行载波 EIRP': 'Downlink carrier EIRP',
   '卫星天线增益': 'Satellite Antenna Gain',
   '卫星天线单位面积增益': 'Satellite Antenna Gain per Unit Area',
   '卫星 SFD': 'Satellite SFD',
   'IBO': 'IBO',
   '转发器带宽': 'Transponder Bandwidth',
-  '卫星功率谱密度': 'Satellite PSD',
+  '下行 EIRP 谱密度': 'Downlink EIRP spectral density',
   // —— 功率谱·增益与噪声 ——
   '功放建议功率(W)': 'Recommended PA Power (W)',
-  '地球站功率谱密度': 'Earth Station PSD',
+  '上行 EIRP 谱密度': 'Uplink EIRP spectral density',
   '发射端功率谱密度': 'Tx-side PSD',
   '到达端通量密度': 'PFD at Rx Side',
   '到达通量密度（晴天）': 'PFD, Clear Sky',
-  '到达卫星通量密度': 'PFD at Satellite',
-  '到达卫星通量密度（晴天）': 'PFD at Satellite (Clear Sky)',
+  '到达卫星功率通量密度': 'PFD at Satellite',
+  '到达卫星功率通量密度（晴天）': 'PFD at Satellite (Clear Sky)',
   '卫星到地面 PFD': 'Satellite-to-Ground PFD',
   // RR Art.21 Table 21-4（RR 2024）：自由空间口径、参考带宽内（itu/art21.js）
   'ITU PFD 参考带宽': 'ITU PFD Reference Bandwidth',
@@ -153,9 +161,9 @@ const WF_DICT = {
   '接收馈线损耗': 'Rx Feeder Loss',
   'G/T 劣化': 'G/T Degradation',
   '天线噪声温度': 'Antenna Noise Temperature',
-  '接收机噪声温度': 'Receiver Noise Temperature',
-  '雨噪声温度': 'Rain Noise Temperature',
-  '云噪声温度': 'Cloud Noise Temperature',
+  '接收机等效输入噪声温度': 'Receiver Noise Temperature',
+  '降雨噪声温度增量': 'Rain noise temperature increment',
+  '云雾噪声温度增量': 'Cloud noise temperature increment',
   '系统噪声温度': 'System Noise Temperature',
   '系统噪声温度(dB)': 'System Noise Temperature (dB)',
   // —— 链路预算级联 ——
@@ -165,14 +173,12 @@ const WF_DICT = {
   '发射天线增益': 'Tx Antenna Gain',
   '地球站 EIRP': 'Earth Station EIRP',
   '到达卫星载波电平 C': 'Carrier Level at Satellite C',
-  '卫星 G/T': 'Satellite G/T',
+  '卫星接收 G/T': 'Satellite G/T',
   '上行 C/T': 'Uplink C/T',
   '−玻尔兹曼常数 k': '−Boltzmann Constant k',
   '上行 C/N₀': 'Uplink C/N₀',
-  '载波噪声带宽 10·lgB': 'Noise Bandwidth 10·lgB',
-  '上行 C/N（热噪声）': 'Uplink C/N (Thermal)',
+  '等效噪声带宽 10·lgB': 'Equivalent noise bandwidth 10·lgB',
   '上行干扰损失 ACI/ASI/XPI/IM': 'Uplink Interference Loss ACI/ASI/XPI/IM',
-  '上行 C/N': 'Uplink C/N',
   '上行 C/(N+I)': 'Uplink C/(N+I)',
   '上行 C/I': 'Uplink C/I',
   'OBO': 'OBO',
@@ -182,12 +188,9 @@ const WF_DICT = {
   '到达地面载波电平 C': 'Carrier Level at Ground C',
   '接收天线增益': 'Rx Antenna Gain',
   '地球站 G/T': 'Earth Station G/T',
-  'G/T 劣化（降雨）': 'G/T Degradation (Rain)',
   '下行 C/T': 'Downlink C/T',
   '下行 C/N₀': 'Downlink C/N₀',
-  '下行 C/N（热噪声）': 'Downlink C/N (Thermal)',
   '下行干扰损失 ACI/ASI/XPI/IM': 'Downlink Interference Loss ACI/ASI/XPI/IM',
-  '下行 C/N': 'Downlink C/N',
   '下行 C/(N+I)': 'Downlink C/(N+I)',
   '下行 C/I': 'Downlink C/I',
   'C/(N+I)（合成）': 'C/(N+I) (Combined)',
@@ -200,12 +203,12 @@ const WF_DICT = {
   '年中断(分钟)': 'Annual Outage (min)',
   '年中断(小时)': 'Annual Outage (h)',
   '最大载波数': 'Max Carrier Count',
-  '带宽占用比': 'Bandwidth Usage Ratio',
-  '功率占用比': 'Power Usage Ratio',
+  '带宽占用率比': 'Bandwidth Usage Ratio',
+  '功率占用率比': 'Power Usage Ratio',
   '上行功率占比': 'Uplink Power Ratio',
   '下行功率占比': 'Downlink Power Ratio',
-  '功放实际输出': 'Actual PA Output',
-  '功放实际输出(W)': 'Actual PA Output (W)',
+  '功放工作输出功率': 'Actual PA Output',
+  '功放工作输出功率(W)': 'Actual PA Output (W)',
   '功放建议值': 'Recommended PA Value',
   '功放建议值(W)': 'Recommended PA Value (W)',
   'UPC 上行功控余量': 'UPC Uplink Power Control Margin',
@@ -220,7 +223,7 @@ const WF_DICT = {
   'ISL 等效 C/T（并联）': 'ISL Equivalent C/T (Combined)',
   'ISL 等效 C/N（并联）': 'ISL Equivalent C/N (Combined)',
   'ISL 等效 C/N（计入总C/T）': 'ISL Equivalent C/N (into Total C/T)',
-  'ISL 对上行 C/N 代价': 'ISL Cost to Uplink C/N',
+  'ISL 对上行 C/N 代价': 'ISL Cost to Uplink C/(N+I)',
   '上行 C/(N+I)（含 ISL）': 'Uplink C/(N+I) (incl. ISL)',
   '跳': 'hops',
   // —— ISL 分链路展示（按 islMode）——
@@ -267,7 +270,6 @@ const WF_DICT = {
   '上行 C/(N+I)（再生·合计）': 'Uplink C/(N+I) (Regenerative Total)',
   // —— 再生式下行专属 ——
   '卫星（下行发射）': 'Satellite (Downlink Tx)',
-  '卫星下行 EIRP': 'Satellite Downlink EIRP',
   '链路预算级联（再生式下行）': 'Link Budget Cascade (Regenerative Downlink)',
   '几何与天线（下行）': 'Geometry & Antenna (Downlink)',
   '传播损耗（下行）': 'Propagation Loss (Downlink)',
@@ -282,8 +284,6 @@ const WF_DICT = {
   '收信站纬度': 'Rx Latitude',
   '收信站 G/T': 'Rx Station G/T',
   '雨致 G/T 劣化': 'Rain-induced G/T Degradation',
-  '天线噪温': 'Antenna Noise Temp',
-  '接收机噪温': 'Receiver Noise Temp',
   '下行 C/(N+I)（再生·合计）': 'Downlink C/(N+I) (Regenerative Total)',
   // —— 再生式星间（微波 ISL）——
   '星间几何（最差工况）': 'Inter-Satellite Geometry (Worst Case)',
@@ -331,11 +331,17 @@ const WF_DICT = {
   '发射指向损耗 LP_tx': 'Tx Pointing Loss LP_tx',
   '接收指向损耗 LP_rx': 'Rx Pointing Loss LP_rx',
   '自由空间损耗 L_PS': 'Free Space Loss L_PS',
-  '其他损耗 L': 'Other Losses L',
+  '其他路径损耗 L': 'Other Losses L',
   '接收光功率 P_rx': 'Rx Optical Power P_rx',
   '所需接收功率 P_req': 'Required Rx Power P_req',
   '可用度（激光星间）': 'Availability (Laser ISL)',
   // —— 端到端链路（多跳 / 混合转发）——
+  '对流层闪烁衰落深度': 'Tropospheric scintillation fade depth',
+  '卫星 G/T': 'Satellite receive G/T',
+  '饱和通量密度 SFD': 'Saturation power flux density (SFD)',
+  '输入回退 IBO': 'Input back-off (IBO)',
+  'G/T 劣化（降雨）': 'Receive system G/T degradation under rain conditions',
+  '其他损耗': 'Other losses',
   '端到端链路级联（正向电平递推）': 'End-to-End Cascade (Forward Power Ledger)',
   '逐跳几何与时延': 'Per-Hop Geometry & Delay',
   '收发链参数': 'Tx/Rx Chain Parameters',
@@ -355,7 +361,6 @@ const WF_DICT = {
   '收信站': 'Rx Station',
   '发信站 EIRP': 'Tx Station EIRP',
   '再生卫星 EIRP': 'Regenerative Satellite EIRP',
-  '发射卫星 EIRP': 'Transmit Satellite EIRP',
   '功放输出功率': 'PA Output Power',
   '功放输出功率(W)': 'PA Output Power (W)',
   'UPC 补偿': 'UPC Compensation',
@@ -375,13 +380,12 @@ const WF_DICT = {
   '到达载波电平 C': 'Received Carrier Level C',
   '卫星 SFD（标称）': 'Satellite SFD (Nominal)',
   'G/T 差（卫星 − 参考）': 'G/T Offset (Satellite − Reference)',
-  '饱和通量密度 SFD': 'Saturation Flux Density SFD',
-  '输入回退 IBO': 'Input Backoff IBO',
+  '饱和功率通量密度 SFD': 'Saturation Flux Density SFD',
+  '输入功率回退 IBO': 'Input Backoff IBO',
   '转发器工作点通量密度': 'Transponder Operating-Point Flux Density',
   '到达通量密度': 'Received Flux Density',
   '载波占转发器回退': 'Carrier Transponder Backoff',
   '转发器输出 EIRP（每载波）': 'Transponder Output EIRP (per Carrier)',
-  '收信站 G/T': 'Rx Station G/T',
   '星间发射 EIRP': 'ISL Tx EIRP',
   '星间接收 G/T': 'ISL Rx G/T',
   '附加损耗': 'Additional Losses',
@@ -394,7 +398,6 @@ const WF_DICT = {
   '干扰损失 星间C/I': 'Interference Loss ISL C/I',
   '段干扰损失（直接合并）': 'Segment Interference Loss (Direct Merge)',
   '多跳级联损失（前序跳并联）': 'Multi-Hop Cascade Loss (Prior Hops Combined)',
-  '星地距离': 'Slant Range',
   '星间距离': 'ISL Range',
   '节点数': 'Nodes',
   '跳数': 'Hops',
@@ -417,7 +420,10 @@ function createBuilder(ctx) {
   // 卫星 G/T 回填：部分（尤其是较早保存的）记录 calculationResults 中可能缺少
   // satelliteGTResult，此处用链路参数中的卫星 G/T 输入值（linkParams.G_Ts）补齐，
   // 与计算引擎 results.satelliteGTResult = G_Ts 的取值一致。
-  const results = Object.assign({}, ctx.results || {});
+  const results = Object.assign({}, ctx.results || {}, ctx.results?.exact);
+  if (results.downlinkAppliedAttenuationResult == null) {
+    results.downlinkAppliedAttenuationResult = results.downlinkTotalAttenuationResult;
+  }
   if (results.satelliteGTResult === undefined || results.satelliteGTResult === null || results.satelliteGTResult === '') {
     const gt = parseFloat(ctx.satelliteGT);
     if (!isNaN(gt)) results.satelliteGTResult = gt.toFixed(2);
@@ -466,6 +472,10 @@ function createBuilder(ctx) {
 
   // 透传引擎已格式化字符串（无值显示破折号；避免科学计数法被四舍五入）
   b._disp = function (raw) {
+    if (typeof raw === 'number') {
+      if (!Number.isFinite(raw)) return '—';
+      return String(Math.abs(raw) < 0.001 ? +raw.toPrecision(5) : +raw.toFixed(4));
+    }
     return (raw === undefined || raw === null || raw === '' || raw === '-') ? '—' : ('' + raw);
   };
 
@@ -565,26 +575,26 @@ function createBuilder(ctx) {
       //   NR 5/10/15/20/30 MHz），转发器占用比与频谱效率按它算。紧随其后的「占用带宽」才是真正
       //   有功率、也是定噪声的那一段（NB-IoT 180 kHz、NR 4.5 MHz）。两行并排且数不一样，名字
       //   必须分得开——都叫「载波带宽」「占用带宽」会被读成同义词。DVB 行没有这个区分，照旧。
-      [ntn ? '信道带宽' : '载波带宽', 'allocBandwidthResult', 'kHz'],
+      [ntn ? '信道带宽' : '分配带宽', 'allocBandwidthResult', 'kHz'],
       ['占用带宽', 'noiseBwResult', 'kHz']
     ];
-    if (o.full && o.power !== false) rows.push(['功率带宽', 'PowerBWResult', 'kHz']);
+    if (o.full && o.power !== false) rows.push(['功率等效带宽', 'PowerBWResult', 'kHz']);
     rows.push(
       ['频谱效率', 'spectralEfficiencyResult', 'bit/s/Hz'],
-      ['信息速率', 'infoRateResult', 'kbps'],
-      ['载波速率', 'carrierRateResult', 'kbps'],
-      ['符号速率', 'symbolRateResult', 'ksps']
+      ['信息比特率', 'infoRateResult', 'kbit/s'],
+      ['编码后比特率', 'carrierRateResult', 'kbit/s'],
+      ['符号速率', 'symbolRateResult', 'kBd']
     );
     if (o.full) rows.push(['码片速率', 'ChipRateResult', 'kcps']);
     rows.push(['调制方式', 'modulationResult', '']);
-    if (o.full) rows.push(['调制因子', 'modulationFactorResult', '']);
+    if (o.full) rows.push(['每符号比特数', 'modulationFactorResult', '']);
     rows.push(
       // NB-IoT 的码率由引擎按当前 I_SF / I_RU 与部署模式现算 =（TBS + 24 bit CRC）/ 每传输块编码比特数；
       // MODCOD 表那一列只是 I_SF/I_RU = 0 那一格的值。NR 行照旧回显表里的 R。
       ['FEC 码率', (ntn && !nr) ? 'phyCodeRateResult' : 'fecResult', ''],
       // ★ 3GPP 各表的门限按【BLER 10% 首传】给，误码率对它既无意义又误导（那个数来自 DVB 的表单
       //   缺省 1×10⁻⁷）。3GPP 行出目标 BLER，DVB 行出误码率，两者互斥。
-      ntn ? ['目标 BLER', 'phyBlerResult', '%'] : ['误码率', 'berResult', ''],
+      ntn ? ['目标 BLER', 'phyBlerResult', '%'] : ['误比特率', 'berResult', ''],
       // —— 3GPP NTN 物理层参数，逐项一行 ——
       // 原先压成「物理层配置：NB-IoT 下行 · 12 子载波 × 15 kHz · I_TBS 4 · ×1」一句，读者得自己
       // 拆开才对得上载波面板的那几格。标签随体制走（NR 是 PRB 数，NB-IoT 是子载波数），值全是
@@ -605,7 +615,7 @@ function createBuilder(ctx) {
     if (ntn && R.phyRepResult !== '1') rows.push(['门限 SNR（表值）', 'snrThresholdResult', 'dB']);
     rows.push(
       ['门限 SNR', 'snrThresholdEffResult', 'dB'],
-      ['载波噪声带宽', 'RXnoiseBW', 'dB-Hz']
+      ['等效噪声带宽', 'RXnoiseBW', 'dB·Hz']
     );
     return o.tail ? rows.concat(o.tail) : rows;
   };
@@ -738,18 +748,15 @@ function createBuilder(ctx) {
 
   // 工况对照段（三列：晴空 / 降雨 / 雨致代价）。upRain/dnRain/dnGtDeg 为该链路实际计入的雨致损失，
   // 由各构建器按自己的主导降雨口径传入（GEO 弯管有「上行主导时下行按晴空」的分支）。
-  // dnResidRain＝经弯管转嫁到下行账的上行残余雨衰（UPC 未补偿部分），晴空档同样归零，故一并加回。
-  b._weatherSeg = function (title, upCNRain, dnCNRain, totalCNRain, upRain, dnRain, dnGtDeg, dnResidRain, meta) {
+  b._weatherSeg = function (title, upCNRain, dnCNRain, totalCNRain, upRain, dnRain, dnGtDeg, meta) {
     const add = (base, ...deltas) => {
       if (base === null || !isFinite(base)) return null;
       let v = base;
       for (const d of deltas) if (d !== null && isFinite(d)) v += d;
       return v;
     };
-    const resid = (dnResidRain !== null && dnResidRain !== undefined && isFinite(dnResidRain) && dnResidRain > 0.005)
-      ? dnResidRain : null;
     const upClear = add(upCNRain, upRain);
-    const dnClear = add(dnCNRain, dnRain, dnGtDeg, resid);
+    const dnClear = add(dnCNRain, dnRain, dnGtDeg);
     // 合成档以引擎的 carrierTotalCN 为锚，只把「晴空 − 降雨」这个增量用并联式算出来叠上去。
     // 直接拿 _parallelCN(upClear, dnClear) 当绝对值会与引擎值差个舍入尾数（引擎的合成不是拿
     // 这两个已取整的量并联出来的），无雨时就会显示成「雨致代价 −0.01」这种假台阶。
@@ -762,10 +769,9 @@ function createBuilder(ctx) {
       b._cmpRow('上行 C/(N+I)', upClear, upCNRain, 'dB'),
       b._cmpRow('下行 C/(N+I)', dnClear, dnCNRain, 'dB'),
       b._cmpRow('合成 C/(N+I)', totalClear, totalCNRain, 'dB'),
-      b._costRow('上行雨衰', upRain, 'dB'),
-      b._costRow('下行雨衰', dnRain, 'dB'),
-      b._costRow('G/T 劣化（降雨）', dnGtDeg, 'dB'),
-      b._costRow('上行雨衰（转嫁下行）', resid, 'dB')
+      b._costRow('上行总衰减增量', upRain, 'dB'),
+      b._costRow('下行总衰减增量', dnRain, 'dB'),
+      b._costRow('接收系统 G/T 劣化量', dnGtDeg, 'dB')
     ].filter((row) => row.up !== '' || row.down !== '');
     const seg = b._seg(title, 2, rows, meta);
     // 覆盖默认的「上行/下行」列头。与段标题、行名一样按语言出字：屏幕、Excel、Word、PDF 四处都直接用它
@@ -779,8 +785,8 @@ function createBuilder(ctx) {
       : cnRain + ((rain !== null && isFinite(rain)) ? rain : 0) + ((gtDeg !== null && isFinite(gtDeg)) ? gtDeg : 0);
     const rows = [
       b._cmpRow('C/(N+I)', clear, cnRain, 'dB'),
-      b._costRow('雨衰', rain, 'dB'),
-      b._costRow('G/T 劣化（降雨）', gtDeg, 'dB')
+      b._costRow('总衰减增量', rain, 'dB'),
+      b._costRow('接收系统 G/T 劣化量', gtDeg, 'dB')
     ].filter((row) => row.up !== '' || row.down !== '');
     const seg = b._seg(title, 2, rows, meta);
     seg.heads = [b._t('晴空'), b._t('降雨')];
@@ -819,9 +825,9 @@ function createBuilder(ctx) {
       ['地球站纬度', 'earthLatitudeResult', 'rxLatitudeResult', '°N'],
       ['对卫星仰角', 'elevationResult', 'rxElevationResult', '°'],
       ['对卫星方位角', 'azimuthResult', 'rxAzimuthResult', '°'],
-      ['天线效率', 'earthAntennaEfficiencyResult', 'rxAntennaEfficiencyResult', '%'],
+      ['天线口径效率', 'earthAntennaEfficiencyResult', 'rxAntennaEfficiencyResult', '%'],
       ['波长', 'wavelengthResult', 'rxWavelengthResult', 'm'],
-      ['3dB 波束宽度', 'beamWidthResult', 'theta3', '°'],
+      ['半功率波束宽度', 'beamWidthResult', 'theta3', '°'],
       ['天线增益', 'txAntennaGainResult', 'rxAntennaGainResult', 'dBi'],
       ['星地距离', 'slantRangeResult', 'rxSlantRangeResult', 'km']
     ], { id: 'geometry', cls: 'param' });
@@ -836,12 +842,17 @@ function createBuilder(ctx) {
     // ③ 传播损耗（上行 / 下行 双列）
     segs.push(b._dualSeg('传播损耗（上行 / 下行）', [
       ['自由空间损耗', 'uplinkFSLResult', 'downlinkFSLResult', 'dB'],
-      ['大气衰减 P.676', 'uplinkAtmosphericAttenuationResult', 'downlinkAtmosphericAttenuationResult', 'dB'],
-      ['雨衰 P.618', 'uplinkRainAttenuation', 'downlinkRainAttenuationResult', 'dB'],
-      ['云衰 P.840', 'uplinkCloudAttenuation', 'downlinkCloudAttenuation', 'dB'],
-      ['其他损耗', 'uplinkMiscLossResult', 'downlinkMiscLossResult', 'dB'],
-      ['总衰减', 'uplinkTotalAttenuationResult', 'downlinkTotalAttenuationResult', 'dB'],
-      ['雨层高度 P.839', 'uplinkRainHeightResult', 'downlinkRainHeightResult', 'km']
+      ['氧气吸收衰减', 'uplinkOxygenAttenuationResult', 'downlinkOxygenAttenuationResult', 'dB'],
+      ['水汽吸收衰减', 'uplinkWaterVapourAttenuationResult', 'downlinkWaterVapourAttenuationResult', 'dB'],
+      ['大气气体吸收衰减', 'uplinkAtmosphericAttenuationResult', 'downlinkAtmosphericAttenuationResult', 'dB'],
+      ['降雨衰减', 'uplinkRainAttenuation', 'downlinkRainAttenuationResult', 'dB'],
+      ['云雾衰减', 'uplinkCloudAttenuation', 'downlinkCloudAttenuation', 'dB'],
+      ['对流层闪烁衰落深度', 'uplinkScintillationResult', 'downlinkScintillationResult', 'dB'],
+      ['总大气衰减', 'uplinkTotalAttenuationResult', 'downlinkTotalAttenuationResult', 'dB'],
+      ['其他路径损耗', 'uplinkMiscLossResult', 'downlinkMiscLossResult', 'dB'],
+      ['总路径损耗', 'uplinkTotalPathLossResult', 'downlinkTotalPathLossResult', 'dB'],
+      ['天空噪声温度', 'uplinkSkyTemperatureResult', 'downlinkSkyTemperatureResult', 'K'],
+      ['年平均雨高', 'uplinkRainHeightResult', 'downlinkRainHeightResult', 'km']
     ], { id: 'propagation', cls: 'param' }));
 
     // ④ 卫星与转发器（单列）——卫星侧的全部规格收在这一段：轨道、时延、功率、天线、转发器。
@@ -857,7 +868,7 @@ function createBuilder(ctx) {
       ['下行最大多普勒', 'maxDopplerDownlinkResult', 'kHz'],
       ['卫星饱和 EIRP', 'EIRPsResult', 'dBW'],
       ['卫星天线增益', 'antennaGainResult', 'dBi'],
-      ['卫星 G/T', 'satelliteGTResult', 'dB/K'],
+      ['卫星接收 G/T', 'satelliteGTResult', 'dB/K'],
       ['卫星 SFD', 'SFDsResult', 'dBW/m²'],
       ['IBO', 'BOiResult', 'dB'],
       ['OBO', 'BOoResult', 'dB'],
@@ -894,9 +905,9 @@ function createBuilder(ctx) {
       ['G/T', 'gOverTeResult', 'dB/K'],
       ['G/T 劣化', 'gOverTdegradationResult', 'dB'],
       ['天线噪声温度', 'antennaNoiseTempResult', 'K'],
-      ['接收机噪声温度', 'receiverNoiseTempResult', 'K'],
-      ['雨噪声温度', 'rainNoiseTempResult', 'K'],
-      ['云噪声温度', 'cloudNoiseTempResult', 'K'],
+      ['接收机等效输入噪声温度', 'receiverNoiseTempResult', 'K'],
+      ['降雨噪声温度增量', 'rainNoiseTempResult', 'K'],
+      ['云雾噪声温度增量', 'cloudNoiseTempResult', 'K'],
       ['系统噪声温度', 'systemNoiseTempKResult', 'K'],
       ['系统噪声温度(dB)', 'systemNoiseTempDbResult', 'dBK']
     ], { id: 'noise', cls: 'result' }));
@@ -914,24 +925,19 @@ function createBuilder(ctx) {
     // 功放回退：功放建议功率 − 回退 = 实际输出（selectedPower）
     const paBackoffDb = num('paRecommendationdBResult') - num('selectedPowerResult');
     // 上行：沿功率链得到到达卫星热噪声 C/N，再扣除上行干扰损失 → 引擎实际上行 C/N
-    const cUp = num('stationEIRPResult') - num('uplinkFSLResult') - num('uplinkAtmosphericAttenuationResult')
-      - num('uplinkRainAttenuation') - num('uplinkCloudAttenuation') - num('uplinkMiscLossResult');
+    const cUp = num('stationEIRPResult') - num('uplinkFSLResult') - num('uplinkTotalAttenuationResult') - num('uplinkMiscLossResult');
     const upThermalCN = cUp + num('satelliteGTResult') + KB - noiseBW;
     const upIntfLoss = upThermalCN - num('uplinkCN');
     // 主导降雨场景：上行降雨占主导时，下行按晴空（下行雨衰与 G/T 劣化不参与）
-    const uplinkRainDominant = num('uplinkPowerRatioResult') > num('downlinkPowerRatioResult');
-    const dnRainEff = uplinkRainDominant ? 0 : num('downlinkRainAttenuationResult');
-    const dnGtDegEff = uplinkRainDominant ? 0 : num('gOverTdegradationResult');
+    const uplinkRainDominant = r.uplinkRainDominant ?? (num('uplinkPowerRatioResult') > num('downlinkPowerRatioResult'));
+    const dnRainEff = uplinkRainDominant ? 0 : (num('downlinkFadeResult') ?? num('downlinkRainAttenuationResult'));
+    const dnGtDegEff = num('appliedGtLossResult') ?? (uplinkRainDominant ? 0 : num('gOverTdegradationResult'));
     // 下行：沿功率链得到到达地面热噪声 C/N，扣除 G/T 劣化（降雨）与下行干扰损失 → 引擎实际下行 C/N
-    const cDn = num('transponderOutputEIRP') - num('downlinkFSLResult') - num('downlinkAtmosphericAttenuationResult')
-      - dnRainEff - num('downlinkCloudAttenuation') - num('downlinkMiscLossResult');
+    const cDn = num('transponderOutputEIRP') - num('downlinkFSLResult') - num('downlinkAppliedAttenuationResult') - num('downlinkMiscLossResult');
     const dnThermalCN = cDn + num('gOverTeResult') + KB - noiseBW;
     // 下行干扰损失：取引擎真实四路干扰并联值（按主导场景口径），不再从反解 downlinkCN 取残差——
     // 残差在「上行主导 + UPC 未全补偿」时会把上行残余雨衰错计入本行（ACI/ASI/XPI/IM 标签失真可达数 dB）。
     const dnIntfLoss = num('downlinkInterferenceLossResult');
-    // 残差扣除真实干扰后的剩余 = 经弯管转嫁到下行侧资源账的上行残余雨衰（UPC 未补偿部分；
-    // 下行主导 / UPC 全补偿时 ≈ 0）。按构造闭合，保证「下行 C/N」检查点逐行加得通。
-    const dnResidualRain = (dnThermalCN - dnGtDegEff - num('downlinkCN')) - dnIntfLoss;
     segs.push(b._cascadeTriSeg('链路预算级联（上行 / 下行 / 合计）', [
       // —— 上行：地球站 → 到达卫星 → C/T → C/N₀ → C/N ——
       C('base', '功放建议功率', 'paRecommendationdBResult', 'dBW', 'up'),
@@ -940,47 +946,38 @@ function createBuilder(ctx) {
       C('gain', '发射天线增益', 'txAntennaGainResult', 'dBi', 'up'),
       C('sub', '地球站 EIRP', 'stationEIRPResult', 'dBW', 'up'),
       C('loss', '自由空间损耗', 'uplinkFSLResult', 'dB', 'up'),
-      C('loss', '大气衰减 P.676', 'uplinkAtmosphericAttenuationResult', 'dB', 'up'),
-      C('loss', '雨衰 P.618', 'uplinkRainAttenuation', 'dB', 'up'),
-      C('loss', '云衰 P.840', 'uplinkCloudAttenuation', 'dB', 'up'),
-      C('loss', '其他损耗', 'uplinkMiscLossResult', 'dB', 'up'),
+      C('loss', '总大气衰减', 'uplinkTotalAttenuationResult', 'dB', 'up'),
+      C('loss', '其他路径损耗', 'uplinkMiscLossResult', 'dB', 'up'),
       C('sub', '到达卫星载波电平 C', null, 'dBW', 'up'),
-      C('ref', '到达卫星通量密度', 'arrivalPFDAtSatelliteResult', 'dBW/m²', 'up'),
-      C('gain', '卫星 G/T', 'satelliteGTResult', 'dB/K', 'up'),
+      C('ref', '到达卫星功率通量密度', 'arrivalPFDAtSatelliteResult', 'dBW/m²', 'up'),
+      C('gain', '卫星接收 G/T', 'satelliteGTResult', 'dB/K', 'up'),
       C('chk', '上行 C/T', null, 'dBW/K', 'up'),
       C('gain', '−玻尔兹曼常数 k', KB, 'dB', 'up'),
-      C('chk', '上行 C/N₀', null, 'dBHz', 'up'),
-      C('loss', '载波噪声带宽 10·lgB', noiseBW, 'dB', 'up'),
+      C('chk', '上行 C/N₀', null, 'dB·Hz', 'up'),
+      C('loss', '等效噪声带宽 10·lgB', noiseBW, 'dB·Hz', 'up'),
       C('chk', '上行 C/N（热噪声）', null, 'dB', 'up'),
       C('loss', '上行干扰损失 ACI/ASI/XPI/IM', upIntfLoss, 'dB', 'up'),
       C('sub', '上行 C/(N+I)', null, 'dB', 'up'),
       // —— 下行：卫星转发器 → 到达地面 → C/T → C/N₀ → C/N ——
       C('base', '卫星饱和 EIRP', 'EIRPsResult', 'dBW', 'down'),
       C('loss', 'OBO', 'BOoResult', 'dB', 'down'),
-      C('loss', '转发器工作区回退', 'actualTransponderCapacityResult', 'dB', 'down'),
+      C('loss', '载波输出功率回退', 'operatingBackoffResult', 'dB', 'down'),
       C('sub', '转发器输出 EIRP', 'transponderOutputEIRP', 'dBW', 'down'),
-      C('ref', '卫星功率谱密度', 'satellitePSDResult', 'dBW/Hz', 'down'),
+      C('ref', '下行 EIRP 谱密度', 'satellitePSDResult', 'dBW/Hz', 'down'),
       C('loss', '自由空间损耗', 'downlinkFSLResult', 'dB', 'down'),
-      C('loss', '大气衰减 P.676', 'downlinkAtmosphericAttenuationResult', 'dB', 'down'),
-      C('loss', '雨衰 P.618', dnRainEff, 'dB', 'down'),
-      C('loss', '云衰 P.840', 'downlinkCloudAttenuation', 'dB', 'down'),
-      C('loss', '其他损耗', 'downlinkMiscLossResult', 'dB', 'down'),
+      C('loss', '总大气衰减', 'downlinkAppliedAttenuationResult', 'dB', 'down'),
+      C('loss', '其他路径损耗', 'downlinkMiscLossResult', 'dB', 'down'),
       C('sub', '到达地面载波电平 C', null, 'dBW', 'down'),
       C('ref', '卫星到地面 PFD', 'arrivalPFDAtGroundResult', 'dBW/m²', 'down'),
       C('ref', '接收天线增益', 'rxAntennaGainResult', 'dBi', 'down'),
       C('gain', '地球站 G/T', 'gOverTeResult', 'dB/K', 'down'),
-      C('loss', 'G/T 劣化（降雨）', dnGtDegEff, 'dB', 'down'),
+      C('loss', '接收系统 G/T 劣化量', dnGtDegEff, 'dB', 'down'),
       C('chk', '下行 C/T', null, 'dBW/K', 'down'),
       C('gain', '−玻尔兹曼常数 k', KB, 'dB', 'down'),
-      C('chk', '下行 C/N₀', null, 'dBHz', 'down'),
-      C('loss', '载波噪声带宽 10·lgB', noiseBW, 'dB', 'down'),
+      C('chk', '下行 C/N₀', null, 'dB·Hz', 'down'),
+      C('loss', '等效噪声带宽 10·lgB', noiseBW, 'dB·Hz', 'down'),
       C('chk', '下行 C/N（热噪声）', null, 'dB', 'down'),
       C('loss', '下行干扰损失 ACI/ASI/XPI/IM', dnIntfLoss, 'dB', 'down'),
-      // 「确有上行雨衰」门槛：残余由十余个 toFixed(2) 出参相加，量化噪声可越过 0.005，
-      // 晴空也会冒出一行 0.01~0.02 的假「上行雨衰」；上行雨衰 <0.05 dB 时本行无物理意义，不列。
-      ...(isFinite(dnResidualRain) && Math.abs(dnResidualRain) >= 0.005 && num('uplinkRainAttenuation') >= 0.05
-        ? [C('loss', '上行雨衰', dnResidualRain, 'dB', 'down')]
-        : []),
       C('sub', '下行 C/(N+I)', null, 'dB', 'down'),
       // —— 合成与余量：上行 ⊕ 下行（噪声并联）= 合计 ——
       T('kpi', 'C/(N+I)（合成）', 'uplinkCN', 'downlinkCN', 'carrierTotalCN', 'dB'),
@@ -997,8 +994,8 @@ function createBuilder(ctx) {
     // 上下行分项的 C/N₀ 引擎另有一套「转发器参考口径」的同名量（uplinkCN0Result 等，自 SFD 起算），
     // 与本段口径不同源，混列会让读者拿两套基准相减，故不放进来。
     segs.push(b._refSeg('性能与余量', [
-      ['Eb/N₀', 'ebnoActualResult', 'dB'],
-      ['Es/N₀', 'esnoActualResult', 'dB'],
+      ['Eb/(N₀+I₀)', 'ebnoActualResult', 'dB'],
+      ['Es/(N₀+I₀)', 'esnoActualResult', 'dB'],
       ['SNR', 'snrActualResult', 'dB'],
       ['上行 C/N（热噪声）', 'uplinkThermalCN', 'dB'],
       ['上行 C/I', 'uplinkInterferenceCN', 'dB'],
@@ -1007,9 +1004,9 @@ function createBuilder(ctx) {
       ['下行 C/I', 'downlinkInterferenceCN', 'dB'],
       ['下行 C/(N+I)', 'downlinkCN', 'dB'],
       ['C/(N+I)（合成）', 'carrierTotalCN', 'dB'],
-      ['合成 C/N₀', 'carrierTotalCN0', 'dBHz'],
+      ['合成 C/N₀', 'carrierTotalCN0', 'dB·Hz'],
       ['门限 C/N', 'thresholdCN', 'dB'],
-      ['门限 C/N₀', 'carrierThresholdCN0', 'dBHz'],
+      ['门限 C/N₀', 'carrierThresholdCN0', 'dB·Hz'],
       ['链路余量', 'linkmargin', 'dB'],
       ['系统余量', 'marginResult', 'dB'],
       ['系统可用度', 'systemAvailabilityResult', '%'],
@@ -1023,7 +1020,7 @@ function createBuilder(ctx) {
     // （口径与做法见 _weatherSeg）。这是链路预算最核心的对照之一：余量被雨吃掉多少，一眼可见。
     segs.push(b._weatherSeg('工况对照（晴空 / 降雨）',
       num('uplinkCN'), num('downlinkCN'), num('carrierTotalCN'),
-      num('uplinkRainAttenuation'), dnRainEff, dnGtDegEff, dnResidualRain,
+      num('uplinkFadeResult') ?? num('uplinkRainAttenuation'), dnRainEff, dnGtDegEff,
       { id: 'weather', cls: 'result' }));
 
     // ⑩ 干扰分项与极化（单列）——⑦ 级联把四路干扰压成「干扰损失」一行，这里摊开成明细账，
@@ -1031,16 +1028,16 @@ function createBuilder(ctx) {
     // 10·lg(转发器带宽) + k + 因子），是转发器参考口径，与 ⑧ 的本载波 C/(N+I) 不同源，
     // 只可组内横比、不可与 ⑧ 直接相减，故口径写进段名。
     segs.push(b._refSeg('干扰分项与极化（转发器参考口径）', [
-      ['上行 ACI C/N₀', 'aciUplinkCN0Result', 'dBHz'],
-      ['上行 ASI C/N₀', 'adjUplinkCN0Result', 'dBHz'],
-      ['上行 XPI C/N₀', 'xpolUplinkCN0Result', 'dBHz'],
-      ['功放互调 C/N₀', 'hpaIntermodCN0Result', 'dBHz'],
-      ['下行 ACI C/N₀', 'aciDownlinkCN0Result', 'dBHz'],
-      ['下行 ASI C/N₀', 'adjDownlinkCN0Result', 'dBHz'],
-      ['下行 XPI C/N₀', 'xpolDownlinkCN0Result', 'dBHz'],
-      ['转发器互调 C/N₀', 'xpdrIntermodCN0Result', 'dBHz'],
-      ['上行雨致 XPD', 'uplinkRainXPDResult', 'dB'],
-      ['下行雨致 XPD', 'downlinkRainXPDResult', 'dB']
+      ['上行 ACI C/N₀', 'aciUplinkCN0Result', 'dB·Hz'],
+      ['上行 ASI C/N₀', 'adjUplinkCN0Result', 'dB·Hz'],
+      ['上行 XPI C/N₀', 'xpolUplinkCN0Result', 'dB·Hz'],
+      ['功放互调 C/N₀', 'hpaIntermodCN0Result', 'dB·Hz'],
+      ['下行 ACI C/N₀', 'aciDownlinkCN0Result', 'dB·Hz'],
+      ['下行 ASI C/N₀', 'adjDownlinkCN0Result', 'dB·Hz'],
+      ['下行 XPI C/N₀', 'xpolDownlinkCN0Result', 'dB·Hz'],
+      ['转发器互调 C/N₀', 'xpdrIntermodCN0Result', 'dB·Hz'],
+      ['上行雨致交叉极化鉴别度 XPD', 'uplinkRainXPDResult', 'dB'],
+      ['下行雨致交叉极化鉴别度 XPD', 'downlinkRainXPDResult', 'dB']
     ], { id: 'interference', cls: 'result' }));
 
     // ⑨ 资源占用（单列）——这条链路吃掉多少转发器资源、功放要开多大。
@@ -1048,12 +1045,12 @@ function createBuilder(ctx) {
     // （paRecommendation）出现了两次，此处合并为一处。
     segs.push(b._refSeg('资源占用', [
       ['最大载波数', 'maxCarrierCount', ''],
-      ['带宽占用比', 'bandwidthUsageRatio', '%'],
-      ['功率占用比', 'powerUsageRatio', '%'],
+      ['带宽占用率比', 'bandwidthUsageRatio', '%'],
+      ['功率占用率比', 'powerUsageRatio', '%'],
       ['功放建议值', 'paRecommendationdBResult', 'dBW'],
       ['功放建议值(W)', 'paRecommendation', 'W'],
-      ['功放实际输出', 'selectedPowerResult', 'dBW'],
-      ['功放实际输出(W)', 'selectedPowerWResult', 'W'],
+      ['功放工作输出功率', 'selectedPowerResult', 'dBW'],
+      ['功放工作输出功率(W)', 'selectedPowerWResult', 'W'],
       ['UPC 上行功控余量', 'UPCmarginResult', 'dB']
     ], { id: 'resources', cls: 'result' }));
 
@@ -1083,9 +1080,9 @@ function createBuilder(ctx) {
       ['地球站经度', 'earthLongitudeResult', 'rxLongitudeResult', '°E'],
       ['地球站纬度', 'earthLatitudeResult', 'rxLatitudeResult', '°N'],
       ['对卫星仰角', 'elevationResult', 'rxElevationResult', '°'],
-      ['天线效率', 'earthAntennaEfficiencyResult', 'rxAntennaEfficiencyResult', '%'],
+      ['天线口径效率', 'earthAntennaEfficiencyResult', 'rxAntennaEfficiencyResult', '%'],
       ['波长', 'wavelengthResult', 'rxWavelengthResult', 'm'],
-      ['3dB 波束宽度', 'beamWidthResult', 'theta3', '°'],
+      ['半功率波束宽度', 'beamWidthResult', 'theta3', '°'],
       ['天线增益', 'txAntennaGainResult', 'rxAntennaGainResult', 'dBi'],
       ['星地距离', 'slantRangeResult', 'rxSlantRangeResult', 'km']
     ], { id: 'geometry', cls: 'param' });
@@ -1116,12 +1113,17 @@ function createBuilder(ctx) {
     segs.push(b._dualSeg('传播损耗（上行 / 下行）', [
       ['自由空间损耗', 'uplinkFSLResult', 'downlinkFSLResult', 'dB'],
       ['等效仰角 P.618§8', 'uplinkS8ElevResult', 'downlinkS8ElevResult', '°'],
-      ['大气衰减 P.676', 'uplinkAtmosphericAttenuationResult', 'downlinkAtmosphericAttenuationResult', 'dB'],
-      ['雨衰 P.618', 'uplinkRainAttenuation', 'downlinkRainAttenuationResult', 'dB'],
-      ['云衰 P.840', 'uplinkCloudAttenuation', 'downlinkCloudAttenuation', 'dB'],
-      ['其他损耗', 'uplinkMiscLossResult', 'downlinkMiscLossResult', 'dB'],
-      ['总衰减', 'uplinkTotalAttenuationResult', 'downlinkTotalAttenuationResult', 'dB'],
-      ['雨层高度 P.839', 'uplinkRainHeightResult', 'downlinkRainHeightResult', 'km']
+      ['氧气吸收衰减', 'uplinkOxygenAttenuationResult', 'downlinkOxygenAttenuationResult', 'dB'],
+      ['水汽吸收衰减', 'uplinkWaterVapourAttenuationResult', 'downlinkWaterVapourAttenuationResult', 'dB'],
+      ['大气气体吸收衰减', 'uplinkAtmosphericAttenuationResult', 'downlinkAtmosphericAttenuationResult', 'dB'],
+      ['降雨衰减', 'uplinkRainAttenuation', 'downlinkRainAttenuationResult', 'dB'],
+      ['云雾衰减', 'uplinkCloudAttenuation', 'downlinkCloudAttenuation', 'dB'],
+      ['对流层闪烁衰落深度', 'uplinkScintillationResult', 'downlinkScintillationResult', 'dB'],
+      ['总大气衰减', 'uplinkTotalAttenuationResult', 'downlinkTotalAttenuationResult', 'dB'],
+      ['其他路径损耗', 'uplinkMiscLossResult', 'downlinkMiscLossResult', 'dB'],
+      ['总路径损耗', 'uplinkTotalPathLossResult', 'downlinkTotalPathLossResult', 'dB'],
+      ['天空噪声温度', 'uplinkSkyTemperatureResult', 'downlinkSkyTemperatureResult', 'K'],
+      ['年平均雨高', 'uplinkRainHeightResult', 'downlinkRainHeightResult', 'km']
     ], { id: 'propagation', cls: 'param' }));
 
     // ④ 卫星参数（NGSO：无轨道位置；上下行轨道高度/速度/时延/多普勒可不同 → 双列；
@@ -1135,7 +1137,7 @@ function createBuilder(ctx) {
       ['链路时延(往返 RTT)', rttMs, '_none', 'ms', true],
       ['最大多普勒', 'maxDopplerUplinkResult', 'maxDopplerDownlinkResult', 'kHz'],
       ['卫星天线单位面积增益', 'antennaGainResult', '_none', 'dBi/m²'],
-      ['卫星 G/T', 'satelliteGTResult', '_none', 'dB/K'],
+      ['卫星接收 G/T', 'satelliteGTResult', '_none', 'dB/K'],
       ['卫星 SFD', 'SFDsResult', '_none', 'dBW/m²'],
       ['IBO', 'BOiResult', '_none', 'dB'],
       ['卫星饱和 EIRP', '_none', 'EIRPsResult', 'dBW'],
@@ -1168,9 +1170,9 @@ function createBuilder(ctx) {
       ['G/T', 'gOverTeResult', 'dB/K'],
       ['G/T 劣化', 'gOverTdegradationResult', 'dB'],
       ['天线噪声温度', 'antennaNoiseTempResult', 'K'],
-      ['接收机噪声温度', 'receiverNoiseTempResult', 'K'],
-      ['雨噪声温度', 'rainNoiseTempResult', 'K'],
-      ['云噪声温度', 'cloudNoiseTempResult', 'K'],
+      ['接收机等效输入噪声温度', 'receiverNoiseTempResult', 'K'],
+      ['降雨噪声温度增量', 'rainNoiseTempResult', 'K'],
+      ['云雾噪声温度增量', 'cloudNoiseTempResult', 'K'],
       ['系统噪声温度', 'systemNoiseTempKResult', 'K'],
       ['系统噪声温度(dB)', 'systemNoiseTempDbResult', 'dBK']
     ], { id: 'noise', cls: 'result' }));
@@ -1184,22 +1186,17 @@ function createBuilder(ctx) {
     const KB = 228.6;
     const noiseBW = num('RXnoiseBW');
     const paBackoffDb = num('paRecommendationdBResult') - num('selectedPowerResult');
-    const cUp = num('stationEIRPResult') - num('uplinkFSLResult') - num('uplinkAtmosphericAttenuationResult')
-      - num('uplinkRainAttenuation') - num('uplinkCloudAttenuation') - num('uplinkMiscLossResult');
+    const cUp = num('stationEIRPResult') - num('uplinkFSLResult') - num('uplinkTotalAttenuationResult') - num('uplinkMiscLossResult');
     const upThermalCN = cUp + num('satelliteGTResult') + KB - noiseBW;
     const upIntfLoss = upThermalCN - num('uplinkCN');
-    const uplinkRainDominant = num('uplinkPowerRatioResult') > num('downlinkPowerRatioResult');
-    const dnRainEff = uplinkRainDominant ? 0 : num('downlinkRainAttenuationResult');
-    const dnGtDegEff = uplinkRainDominant ? 0 : num('gOverTdegradationResult');
-    const cDn = num('transponderOutputEIRP') - num('downlinkFSLResult') - num('downlinkAtmosphericAttenuationResult')
-      - dnRainEff - num('downlinkCloudAttenuation') - num('downlinkMiscLossResult');
+    const uplinkRainDominant = r.uplinkRainDominant ?? (num('uplinkPowerRatioResult') > num('downlinkPowerRatioResult'));
+    const dnRainEff = uplinkRainDominant ? 0 : (num('downlinkFadeResult') ?? num('downlinkRainAttenuationResult'));
+    const dnGtDegEff = num('appliedGtLossResult') ?? (uplinkRainDominant ? 0 : num('gOverTdegradationResult'));
+    const cDn = num('transponderOutputEIRP') - num('downlinkFSLResult') - num('downlinkAppliedAttenuationResult') - num('downlinkMiscLossResult');
     const dnThermalCN = cDn + num('gOverTeResult') + KB - noiseBW;
     // 下行干扰损失：取引擎真实四路干扰并联值（按主导场景口径），不再从反解 downlinkCN 取残差——
     // 残差在「上行主导 + UPC 未全补偿」时会把上行残余雨衰错计入本行（ACI/ASI/XPI/IM 标签失真可达数 dB）。
     const dnIntfLoss = num('downlinkInterferenceLossResult');
-    // 残差扣除真实干扰后的剩余 = 经弯管转嫁到下行侧资源账的上行残余雨衰（UPC 未补偿部分；
-    // 下行主导 / UPC 全补偿时 ≈ 0）。按构造闭合，保证「下行 C/N」检查点逐行加得通（含 ISL 场景）。
-    const dnResidualRain = (dnThermalCN - dnGtDegEff - num('downlinkCN')) - dnIntfLoss;
 
     const cascadeRows = [
       // —— 上行：地球站 → 到达卫星 → C/T → C/N₀ → C/N ——
@@ -1209,48 +1206,39 @@ function createBuilder(ctx) {
       C('gain', '发射天线增益', 'txAntennaGainResult', 'dBi', 'up'),
       C('sub', '地球站 EIRP', 'stationEIRPResult', 'dBW', 'up'),
       C('loss', '自由空间损耗', 'uplinkFSLResult', 'dB', 'up'),
-      C('loss', '大气衰减 P.676', 'uplinkAtmosphericAttenuationResult', 'dB', 'up'),
-      C('loss', '雨衰 P.618', 'uplinkRainAttenuation', 'dB', 'up'),
-      C('loss', '云衰 P.840', 'uplinkCloudAttenuation', 'dB', 'up'),
-      C('loss', '其他损耗', 'uplinkMiscLossResult', 'dB', 'up'),
+      C('loss', '总大气衰减', 'uplinkTotalAttenuationResult', 'dB', 'up'),
+      C('loss', '其他路径损耗', 'uplinkMiscLossResult', 'dB', 'up'),
       C('sub', '到达卫星载波电平 C', null, 'dBW', 'up'),
-      C('ref', '到达卫星通量密度', 'arrivalPFDAtSatelliteResult', 'dBW/m²', 'up'),
-      C('gain', '卫星 G/T', 'satelliteGTResult', 'dB/K', 'up'),
+      C('ref', '到达卫星功率通量密度', 'arrivalPFDAtSatelliteResult', 'dBW/m²', 'up'),
+      C('gain', '卫星接收 G/T', 'satelliteGTResult', 'dB/K', 'up'),
       C('chk', '上行 C/T', null, 'dBW/K', 'up'),
       C('gain', '−玻尔兹曼常数 k', KB, 'dB', 'up'),
-      C('chk', '上行 C/N₀', null, 'dBHz', 'up'),
-      C('loss', '载波噪声带宽 10·lgB', noiseBW, 'dB', 'up'),
+      C('chk', '上行 C/N₀', null, 'dB·Hz', 'up'),
+      C('loss', '等效噪声带宽 10·lgB', noiseBW, 'dB·Hz', 'up'),
       C('chk', '上行 C/N（热噪声）', null, 'dB', 'up'),
       C('loss', '上行干扰损失 ACI/ASI/XPI/IM', upIntfLoss, 'dB', 'up'),
       C('sub', '上行 C/(N+I)', null, 'dB', 'up'),
       // —— 下行：卫星转发器 → 到达地面 → C/T → C/N₀ → C/N ——
       C('base', '卫星饱和 EIRP', 'EIRPsResult', 'dBW', 'down'),
       C('loss', 'OBO', 'BOoResult', 'dB', 'down'),
-      C('loss', '转发器工作区回退', 'actualTransponderCapacityResult', 'dB', 'down'),
+      C('loss', '载波输出功率回退', 'operatingBackoffResult', 'dB', 'down'),
       C('sub', '转发器输出 EIRP', 'transponderOutputEIRP', 'dBW', 'down'),
-      C('ref', '卫星功率谱密度', 'satellitePSDResult', 'dBW/Hz', 'down'),
+      C('ref', '下行 EIRP 谱密度', 'satellitePSDResult', 'dBW/Hz', 'down'),
       C('loss', '自由空间损耗', 'downlinkFSLResult', 'dB', 'down'),
-      C('loss', '大气衰减 P.676', 'downlinkAtmosphericAttenuationResult', 'dB', 'down'),
-      C('loss', '雨衰 P.618', dnRainEff, 'dB', 'down'),
-      C('loss', '云衰 P.840', 'downlinkCloudAttenuation', 'dB', 'down'),
-      C('loss', '其他损耗', 'downlinkMiscLossResult', 'dB', 'down'),
+      C('loss', '总大气衰减', 'downlinkAppliedAttenuationResult', 'dB', 'down'),
+      C('loss', '其他路径损耗', 'downlinkMiscLossResult', 'dB', 'down'),
       C('sub', '到达地面载波电平 C', null, 'dBW', 'down'),
       C('ref', '卫星到地面 PFD', 'arrivalPFDAtGroundResult', 'dBW/m²', 'down'),
       C('ref', '接收天线增益', 'rxAntennaGainResult', 'dBi', 'down'),
       C('gain', '地球站 G/T', 'gOverTeResult', 'dB/K', 'down'),
-      C('loss', 'G/T 劣化（降雨）', dnGtDegEff, 'dB', 'down'),
+      C('loss', '接收系统 G/T 劣化量', dnGtDegEff, 'dB', 'down'),
       C('chk', '下行 C/T', null, 'dBW/K', 'down'),
       C('gain', '−玻尔兹曼常数 k', KB, 'dB', 'down'),
-      C('chk', '下行 C/N₀', null, 'dBHz', 'down'),
-      C('loss', '载波噪声带宽 10·lgB', noiseBW, 'dB', 'down'),
+      C('chk', '下行 C/N₀', null, 'dB·Hz', 'down'),
+      C('loss', '等效噪声带宽 10·lgB', noiseBW, 'dB·Hz', 'down'),
       C('chk', '下行 C/N（热噪声）', null, 'dB', 'down'),
       C('loss', '下行干扰损失 ACI/ASI/XPI/IM', dnIntfLoss, 'dB', 'down'),
-      // 「确有上行雨衰」门槛：残余由十余个 toFixed(2) 出参相加，量化噪声可越过 0.005，
-      // 晴空也会冒出一行 0.01~0.02 的假「上行雨衰」；上行雨衰 <0.05 dB 时本行无物理意义，不列。
-      ...(isFinite(dnResidualRain) && Math.abs(dnResidualRain) >= 0.005 && num('uplinkRainAttenuation') >= 0.05
-        ? [C('loss', '上行雨衰', dnResidualRain, 'dB', 'down')]
-        : []),
-      C('sub', '下行 C/N', null, 'dB', 'down')
+      C('sub', '下行 C/(N+I)', null, 'dB', 'down')
     ];
     // —— 星间链路 ISL 并入「上行侧」：弯管端到端落地前噪声逐段累加，上行 C/N ⊕ ISL = 有效上行 C/N ——
     // 插在「上行 C/N」之后、下行段之前，得到「上行 C/N（含 ISL）」，使合成 上行(含ISL)⊕下行=合计 逐行算得通
@@ -1262,7 +1250,7 @@ function createBuilder(ctx) {
         C('ref', 'ISL 等效 C/N（计入总C/T）', 'islCascadeCNResult', 'dB', 'up'),
         C('sub', '上行 C/(N+I)（含 ISL）', 'uplinkWithIslCN', 'dB', 'up')
       ];
-      const idx = cascadeRows.findIndex((row) => row.key === 'up·上行 C/N');
+      const idx = cascadeRows.findIndex((row) => row.key === 'up·上行 C/(N+I)');
       if (idx >= 0) cascadeRows.splice(idx + 1, 0, ...islUpRows);
       else cascadeRows.push(...islUpRows);
     }
@@ -1288,7 +1276,7 @@ function createBuilder(ctx) {
           ['ISL EIRP', 'islRfEirpResult', 'dBW'],
           ['ISL 自由空间损耗', 'islRfFslResult', 'dB'],
           ['ISL G/T', 'islRfGtResult', 'dB/K'],
-          ['其他损耗', 'islRfMiscLossResult', 'dB']
+          ['其他路径损耗', 'islRfMiscLossResult', 'dB']
         );
       } else if (islMode === 'optical') {
         islRows.push(
@@ -1303,10 +1291,10 @@ function createBuilder(ctx) {
           ['接收望远镜增益', 'islOptGRxResult', 'dBi'],
           ['接收光功率', 'islOptPRxResult', 'dBm'],
           ['接收灵敏度', 'islOptSensResult', 'dBm'],
-          ['灵敏度参考速率', 'islOptSensRateResult', 'Mbps'],
+          ['灵敏度参考速率', 'islOptSensRateResult', 'Mbit/s'],
           ['灵敏度 Eb/N₀', 'islOptSensEbN0Result', 'dB'],
           ['等效噪声谱密度 N₀', 'islOptN0Result', 'dBm/Hz'],
-          ['单跳 C/N₀', 'islOptCN0Result', 'dBHz']
+          ['单跳 C/N₀', 'islOptCN0Result', 'dB·Hz']
         );
       } else {
         islRows.push(
@@ -1328,8 +1316,8 @@ function createBuilder(ctx) {
     // ⑧ 性能与余量（单列）——结论汇总，口径同 GEO（本载波工作点；热噪声档与等效 C/I 分列）。
     // NGSO 多一行「上行 C/(N+I)（含 ISL）」，有星间跳时合成用的是它而不是裸上行值（与级联表合成行一致）。
     segs.push(b._refSeg('性能与余量', [
-      ['Eb/N₀', 'ebnoActualResult', 'dB'],
-      ['Es/N₀', 'esnoActualResult', 'dB'],
+      ['Eb/(N₀+I₀)', 'ebnoActualResult', 'dB'],
+      ['Es/(N₀+I₀)', 'esnoActualResult', 'dB'],
       ['SNR', 'snrActualResult', 'dB'],
       ['上行 C/N（热噪声）', 'uplinkThermalCN', 'dB'],
       ['上行 C/I', 'uplinkInterferenceCN', 'dB'],
@@ -1339,9 +1327,9 @@ function createBuilder(ctx) {
       ['下行 C/I', 'downlinkInterferenceCN', 'dB'],
       ['下行 C/(N+I)', 'downlinkCN', 'dB'],
       ['C/(N+I)（合成）', 'carrierTotalCN', 'dB'],
-      ['合成 C/N₀', 'carrierTotalCN0', 'dBHz'],
+      ['合成 C/N₀', 'carrierTotalCN0', 'dB·Hz'],
       ['门限 C/N', 'thresholdCN', 'dB'],
-      ['门限 C/N₀', 'carrierThresholdCN0', 'dBHz'],
+      ['门限 C/N₀', 'carrierThresholdCN0', 'dB·Hz'],
       ['链路余量', 'linkmargin', 'dB'],
       ['系统余量', 'marginResult', 'dB'],
       ['系统可用度', 'systemAvailabilityResult', '%'],
@@ -1354,33 +1342,33 @@ function createBuilder(ctx) {
     // ⑨ 工况对照（晴空 / 降雨 / 雨致代价）——口径与做法同 GEO，见 _weatherSeg
     segs.push(b._weatherSeg('工况对照（晴空 / 降雨）',
       num('uplinkCN'), num('downlinkCN'), num('carrierTotalCN'),
-      num('uplinkRainAttenuation'), dnRainEff, dnGtDegEff, dnResidualRain,
+      num('uplinkFadeResult') ?? num('uplinkRainAttenuation'), dnRainEff, dnGtDegEff,
       { id: 'weather', cls: 'result' }));
 
     // ⑩ 干扰分项与极化（转发器参考口径，同 GEO）——把级联里压成一行的「干扰损失」摊成明细账
     segs.push(b._refSeg('干扰分项与极化（转发器参考口径）', [
-      ['上行 ACI C/N₀', 'aciUplinkCN0Result', 'dBHz'],
-      ['上行 ASI C/N₀', 'adjUplinkCN0Result', 'dBHz'],
-      ['上行 XPI C/N₀', 'xpolUplinkCN0Result', 'dBHz'],
-      ['功放互调 C/N₀', 'hpaIntermodCN0Result', 'dBHz'],
-      ['下行 ACI C/N₀', 'aciDownlinkCN0Result', 'dBHz'],
-      ['下行 ASI C/N₀', 'adjDownlinkCN0Result', 'dBHz'],
-      ['下行 XPI C/N₀', 'xpolDownlinkCN0Result', 'dBHz'],
-      ['转发器互调 C/N₀', 'xpdrIntermodCN0Result', 'dBHz'],
-      ['上行雨致 XPD', 'uplinkRainXPDResult', 'dB'],
-      ['下行雨致 XPD', 'downlinkRainXPDResult', 'dB']
+      ['上行 ACI C/N₀', 'aciUplinkCN0Result', 'dB·Hz'],
+      ['上行 ASI C/N₀', 'adjUplinkCN0Result', 'dB·Hz'],
+      ['上行 XPI C/N₀', 'xpolUplinkCN0Result', 'dB·Hz'],
+      ['功放互调 C/N₀', 'hpaIntermodCN0Result', 'dB·Hz'],
+      ['下行 ACI C/N₀', 'aciDownlinkCN0Result', 'dB·Hz'],
+      ['下行 ASI C/N₀', 'adjDownlinkCN0Result', 'dB·Hz'],
+      ['下行 XPI C/N₀', 'xpolDownlinkCN0Result', 'dB·Hz'],
+      ['转发器互调 C/N₀', 'xpdrIntermodCN0Result', 'dB·Hz'],
+      ['上行雨致交叉极化鉴别度 XPD', 'uplinkRainXPDResult', 'dB'],
+      ['下行雨致交叉极化鉴别度 XPD', 'downlinkRainXPDResult', 'dB']
     ], { id: 'interference', cls: 'result' }));
 
     // ⑪ 资源占用（单列）——「功放建议值(W)」与旧 ⑤ 段的「功放建议功率(W)」是同一字段
     // （paRecommendation）列了两遍，此处合并为一处（同 GEO）。
     segs.push(b._refSeg('资源占用', [
       ['最大载波数', 'maxCarrierCount', ''],
-      ['带宽占用比', 'bandwidthUsageRatio', '%'],
-      ['功率占用比', 'powerUsageRatio', '%'],
+      ['带宽占用率比', 'bandwidthUsageRatio', '%'],
+      ['功率占用率比', 'powerUsageRatio', '%'],
       ['功放建议值', 'paRecommendationdBResult', 'dBW'],
       ['功放建议值(W)', 'paRecommendation', 'W'],
-      ['功放实际输出', 'selectedPowerResult', 'dBW'],
-      ['功放实际输出(W)', 'selectedPowerWResult', 'W'],
+      ['功放工作输出功率', 'selectedPowerResult', 'dBW'],
+      ['功放工作输出功率(W)', 'selectedPowerWResult', 'W'],
       ['UPC 上行功控余量', 'UPCmarginResult', 'dB']
     ], { id: 'resources', cls: 'result' }));
 
@@ -1418,9 +1406,9 @@ function createBuilder(ctx) {
       ['地球站经度', 'earthLongitudeResult', '°E'],
       ['地球站纬度', 'earthLatitudeResult', '°N'],
       ['对卫星仰角', 'elevationResult', '°'],
-      ['天线效率', 'earthAntennaEfficiencyResult', '%'],
+      ['天线口径效率', 'earthAntennaEfficiencyResult', '%'],
       ['波长', 'wavelengthResult', 'm'],
-      ['3dB 波束宽度', 'beamWidthResult', '°'],
+      ['半功率波束宽度', 'beamWidthResult', '°'],
       ['天线增益', 'txAntennaGainResult', 'dBi'],
       ['星地距离', 'slantRangeResult', 'km'],
       ['轨道周期', 'orbitPeriodUpResult', 'min'],
@@ -1435,12 +1423,17 @@ function createBuilder(ctx) {
     segs.push(b._refSeg('传播损耗（上行）', [
       ['自由空间损耗', 'uplinkFSLResult', 'dB'],
       ['等效仰角 P.618§8', 'uplinkS8ElevResult', '°'],
-      ['大气衰减 P.676', 'uplinkAtmosphericAttenuationResult', 'dB'],
-      ['雨衰 P.618', 'uplinkRainAttenuation', 'dB'],
-      ['云衰 P.840', 'uplinkCloudAttenuation', 'dB'],
-      ['其他损耗', 'uplinkMiscLossResult', 'dB'],
-      ['总衰减', 'uplinkTotalAttenuationResult', 'dB'],
-      ['雨层高度 P.839', 'uplinkRainHeightResult', 'km']
+      ['氧气吸收衰减', 'uplinkOxygenAttenuationResult', 'dB'],
+      ['水汽吸收衰减', 'uplinkWaterVapourAttenuationResult', 'dB'],
+      ['大气气体吸收衰减', 'uplinkAtmosphericAttenuationResult', 'dB'],
+      ['降雨衰减', 'uplinkRainAttenuation', 'dB'],
+      ['云雾衰减', 'uplinkCloudAttenuation', 'dB'],
+      ['对流层闪烁衰落深度', 'uplinkScintillationResult', 'dB'],
+      ['总大气衰减', 'uplinkTotalAttenuationResult', 'dB'],
+      ['其他路径损耗', 'uplinkMiscLossResult', 'dB'],
+      ['总路径损耗', 'uplinkTotalPathLossResult', 'dB'],
+      ['天空噪声温度', 'uplinkSkyTemperatureResult', 'K'],
+      ['年平均雨高', 'uplinkRainHeightResult', 'km']
     ], { id: 'propagation', cls: 'param' }));
 
     // ④ 卫星（上行接收侧，单列）——再生无转发器：只列轨道运动与卫星接收 G/T
@@ -1454,14 +1447,14 @@ function createBuilder(ctx) {
       ['链路时延(单程)', 'linkDelayResult', 'ms'],
       ['链路时延(往返 RTT)', rttMs, 'ms', true],
       ['最大多普勒', 'maxDopplerUplinkResult', 'kHz'],
-      ['卫星 G/T', 'satelliteGTResult', 'dB/K']
+      ['卫星接收 G/T', 'satelliteGTResult', 'dB/K']
     ], { id: 'satellite', cls: 'param' }));
 
     // ⑤ 功率谱与噪声（上行，单列）——功放建议功率移入「资源占用」（同 GEO，功放类归一处）。
     // 再生式上行的接收端在星上，故这里的系统噪温是卫星接收系统的，不另立地球站噪声段。
     segs.push(b._refSeg('功率谱与噪声（上行）', [
-      ['地球站功率谱密度', 'stationPSDResult', 'dBW/Hz'],
-      ['到达卫星通量密度', 'arrivalPFDAtSatelliteResult', 'dBW/m²'],
+      ['上行 EIRP 谱密度', 'stationPSDResult', 'dBW/Hz'],
+      ['到达卫星功率通量密度', 'arrivalPFDAtSatelliteResult', 'dBW/m²'],
       ['到达通量密度（晴天）', 'PFDcResult', 'dBW/m²'],
       ['系统噪声温度', 'systemNoiseTempKResult', 'K'],
       ['系统噪声温度(dB)', 'systemNoiseTempDbResult', 'dBK']
@@ -1473,8 +1466,7 @@ function createBuilder(ctx) {
     const KB = 228.6;
     const noiseBW = num('RXnoiseBW');
     const paBackoffDb = num('paRecommendationdBResult') - num('selectedPowerResult');
-    const cUp = num('stationEIRPResult') - num('uplinkFSLResult') - num('uplinkAtmosphericAttenuationResult')
-      - num('uplinkRainAttenuation') - num('uplinkCloudAttenuation') - num('uplinkMiscLossResult');
+    const cUp = num('stationEIRPResult') - num('uplinkFSLResult') - num('uplinkTotalAttenuationResult') - num('uplinkMiscLossResult');
     const upThermalCN = cUp + num('satelliteGTResult') + KB - noiseBW;
     const upIntfLoss = upThermalCN - num('uplinkCN');
     segs.push(b._cascadeSingleSeg('链路预算级联（再生式上行）', [
@@ -1484,17 +1476,15 @@ function createBuilder(ctx) {
       C('gain', '发射天线增益', 'txAntennaGainResult', 'dBi', 'up'),
       C('sub', '地球站 EIRP', 'stationEIRPResult', 'dBW', 'up'),
       C('loss', '自由空间损耗', 'uplinkFSLResult', 'dB', 'up'),
-      C('loss', '大气衰减 P.676', 'uplinkAtmosphericAttenuationResult', 'dB', 'up'),
-      C('loss', '雨衰 P.618', 'uplinkRainAttenuation', 'dB', 'up'),
-      C('loss', '云衰 P.840', 'uplinkCloudAttenuation', 'dB', 'up'),
-      C('loss', '其他损耗', 'uplinkMiscLossResult', 'dB', 'up'),
+      C('loss', '总大气衰减', 'uplinkTotalAttenuationResult', 'dB', 'up'),
+      C('loss', '其他路径损耗', 'uplinkMiscLossResult', 'dB', 'up'),
       C('sub', '到达卫星载波电平 C', null, 'dBW', 'up'),
-      C('ref', '到达卫星通量密度', 'arrivalPFDAtSatelliteResult', 'dBW/m²', 'up'),
-      C('gain', '卫星 G/T', 'satelliteGTResult', 'dB/K', 'up'),
+      C('ref', '到达卫星功率通量密度', 'arrivalPFDAtSatelliteResult', 'dBW/m²', 'up'),
+      C('gain', '卫星接收 G/T', 'satelliteGTResult', 'dB/K', 'up'),
       C('chk', '上行 C/T', null, 'dBW/K', 'up'),
       C('gain', '−玻尔兹曼常数 k', KB, 'dB', 'up'),
-      C('chk', '上行 C/N₀', null, 'dBHz', 'up'),
-      C('loss', '载波噪声带宽 10·lgB', noiseBW, 'dB', 'up'),
+      C('chk', '上行 C/N₀', null, 'dB·Hz', 'up'),
+      C('loss', '等效噪声带宽 10·lgB', noiseBW, 'dB·Hz', 'up'),
       C('chk', '上行 C/N（热噪声）', null, 'dB', 'up'),
       C('loss', '上行干扰损失 ACI/ASI/XPI/IM', upIntfLoss, 'dB', 'up'),
       C('sub', '上行 C/(N+I)（再生·合计）', null, 'dB', 'up'),
@@ -1505,8 +1495,8 @@ function createBuilder(ctx) {
     // ⑦ 性能与余量（上行，单列）——结论汇总。再生式上下行解耦：只列上行可用度
     //（＝该向的系统可用度），不重复列联合可用度。
     segs.push(b._refSeg('性能与余量（上行）', [
-      ['Eb/N₀', 'ebnoActualResult', 'dB'],
-      ['Es/N₀', 'esnoActualResult', 'dB'],
+      ['Eb/(N₀+I₀)', 'ebnoActualResult', 'dB'],
+      ['Es/(N₀+I₀)', 'esnoActualResult', 'dB'],
       ['SNR', 'snrActualResult', 'dB'],
       ['上行 C/N（热噪声）', 'uplinkThermalCN', 'dB'],
       ['上行 C/I', 'uplinkInterferenceCN', 'dB'],
@@ -1522,15 +1512,15 @@ function createBuilder(ctx) {
     // 工况对照（晴空 / 降雨 / 雨致代价）——单向链路只有一条链，做法见 _weatherSegSingle。
     // 再生式上行的接收端在星上，地面降雨只衰减信号、不抬高星上噪温，故无 G/T 劣化项。
     segs.push(b._weatherSegSingle('工况对照（晴空 / 降雨，上行）',
-      b._num(r.uplinkCN), b._num(r.uplinkRainAttenuation), null,
+      b._num(r.uplinkCN), b._num(r.uplinkFadeResult), null,
       { id: 'weather', cls: 'result' }));
 
     // ⑨ 资源占用（上行，单列）
     segs.push(b._refSeg('资源占用（上行）', [
       ['功放建议值', 'paRecommendationdBResult', 'dBW'],
       ['功放建议值(W)', 'paRecommendation', 'W'],
-      ['功放实际输出', 'selectedPowerResult', 'dBW'],
-      ['功放实际输出(W)', 'selectedPowerWResult', 'W'],
+      ['功放工作输出功率', 'selectedPowerResult', 'dBW'],
+      ['功放工作输出功率(W)', 'selectedPowerWResult', 'W'],
       ['UPC 上行功控余量', 'UPCmarginResult', 'dB']
     ], { id: 'resources', cls: 'result' }));
 
@@ -1559,7 +1549,7 @@ function createBuilder(ctx) {
       ['收信站经度', 'rxLongitudeResult', '°E'],
       ['收信站纬度', 'rxLatitudeResult', '°N'],
       ['对卫星仰角', 'rxElevationResult', '°'],
-      ['天线效率', 'rxAntennaEfficiencyResult', '%'],
+      ['天线口径效率', 'rxAntennaEfficiencyResult', '%'],
       ['波长', 'rxWavelengthResult', 'm'],
       ['接收天线增益', 'rxAntennaGainResult', 'dBi'],
       ['星地距离', 'rxSlantRangeResult', 'km'],
@@ -1575,12 +1565,17 @@ function createBuilder(ctx) {
     segs.push(b._refSeg('传播损耗（下行）', [
       ['自由空间损耗', 'downlinkFSLResult', 'dB'],
       ['等效仰角 P.618§8', 'downlinkS8ElevResult', '°'],
-      ['大气衰减 P.676', 'downlinkAtmosphericAttenuationResult', 'dB'],
-      ['雨衰 P.618', 'downlinkRainAttenuationResult', 'dB'],
-      ['云衰 P.840', 'downlinkCloudAttenuation', 'dB'],
-      ['其他损耗', 'downlinkMiscLossResult', 'dB'],
-      ['总衰减', 'downlinkTotalAttenuationResult', 'dB'],
-      ['雨层高度 P.839', 'downlinkRainHeightResult', 'km']
+      ['氧气吸收衰减', 'downlinkOxygenAttenuationResult', 'dB'],
+      ['水汽吸收衰减', 'downlinkWaterVapourAttenuationResult', 'dB'],
+      ['大气气体吸收衰减', 'downlinkAtmosphericAttenuationResult', 'dB'],
+      ['降雨衰减', 'downlinkRainAttenuationResult', 'dB'],
+      ['云雾衰减', 'downlinkCloudAttenuation', 'dB'],
+      ['对流层闪烁衰落深度', 'downlinkScintillationResult', 'dB'],
+      ['总大气衰减', 'downlinkTotalAttenuationResult', 'dB'],
+      ['其他路径损耗', 'downlinkMiscLossResult', 'dB'],
+      ['总路径损耗', 'downlinkTotalPathLossResult', 'dB'],
+      ['天空噪声温度', 'downlinkSkyTemperatureResult', 'K'],
+      ['年平均雨高', 'downlinkRainHeightResult', 'km']
     ], { id: 'propagation', cls: 'param' }));
 
     // ④ 卫星（下行发射侧，单列）——再生无转发器：只列轨道运动与卫星下行 EIRP。
@@ -1593,13 +1588,13 @@ function createBuilder(ctx) {
       ['链路时延(单程)', 'linkDelayResult', 'ms'],
       ['链路时延(往返 RTT)', rttMs, 'ms', true],
       ['最大多普勒', 'maxDopplerDownlinkResult', 'kHz'],
-      ['卫星下行 EIRP', 'EIRPsResult', 'dBW']
+      ['下行载波 EIRP', 'EIRPsResult', 'dBW']
     ], { id: 'satellite', cls: 'param' }));
 
     // ⑤ 功率谱与通量密度（下行，单列）——发射端 PSD 与到达端 PFD；RR Art.21 四行同 GEO / NGSO（再生口径：
     // 卫星下行 EIRP 直发，见 linkCalculatorRegen._art21RegenDownlink），RR 无限值 / 缺参时不出行
     segs.push(b._refSeg('功率谱与通量密度（下行）', [
-      ['卫星功率谱密度', 'satellitePSDResult', 'dBW/Hz'],
+      ['下行 EIRP 谱密度', 'satellitePSDResult', 'dBW/Hz'],
       ['卫星到地面 PFD', 'arrivalPFDAtGroundResult', 'dBW/m²'],
       ['ITU PFD 参考带宽', 'ituPfdRefBandwidth', 'kHz'],
       ['自由空间到达 PFD（参考带宽内）', 'pfdFreeSpaceRefBwResult', 'dBW/m²'],
@@ -1610,9 +1605,9 @@ function createBuilder(ctx) {
     // ⑥ 接收增益与噪声（收信站，单列）——G/T 的完整分解
     segs.push(b._refSeg('接收增益与噪声（收信站）', [
       ['收信站 G/T', 'gOverTeResult', 'dB/K'],
-      ['雨致 G/T 劣化', 'gOverTdegradationResult', 'dB'],
-      ['天线噪温', 'antennaNoiseTempResult', 'K'],
-      ['接收机噪温', 'receiverNoiseTempResult', 'K'],
+      ['接收系统 G/T 劣化量', 'gOverTdegradationResult', 'dB'],
+      ['天线噪声温度', 'antennaNoiseTempResult', 'K'],
+      ['接收机等效输入噪声温度', 'receiverNoiseTempResult', 'K'],
       ['馈线损耗', 'rxFeederLossResult', 'dB'],
       ['系统噪声温度', 'systemNoiseTempKResult', 'K'],
       ['系统噪声温度(dB)', 'systemNoiseTempDbResult', 'dBK']
@@ -1625,21 +1620,19 @@ function createBuilder(ctx) {
     const noiseBW = num('RXnoiseBW');
     const dnIntfLoss = num('downlinkThermalCN') - num('downlinkCN');
     segs.push(b._cascadeSingleSeg('链路预算级联（再生式下行）', [
-      C('base', '卫星下行 EIRP', 'EIRPsResult', 'dBW', 'up'),
-      C('ref', '卫星功率谱密度', 'satellitePSDResult', 'dBW/Hz', 'up'),
+      C('base', '下行载波 EIRP', 'EIRPsResult', 'dBW', 'up'),
+      C('ref', '下行 EIRP 谱密度', 'satellitePSDResult', 'dBW/Hz', 'up'),
       C('loss', '自由空间损耗', 'downlinkFSLResult', 'dB', 'up'),
-      C('loss', '大气衰减 P.676', 'downlinkAtmosphericAttenuationResult', 'dB', 'up'),
-      C('loss', '雨衰 P.618', 'downlinkRainAttenuationResult', 'dB', 'up'),
-      C('loss', '云衰 P.840', 'downlinkCloudAttenuation', 'dB', 'up'),
-      C('loss', '其他损耗', 'downlinkMiscLossResult', 'dB', 'up'),
+      C('loss', '总大气衰减', 'downlinkAppliedAttenuationResult', 'dB', 'up'),
+      C('loss', '其他路径损耗', 'downlinkMiscLossResult', 'dB', 'up'),
       C('sub', '到达地面载波电平 C', null, 'dBW', 'up'),
       C('ref', '卫星到地面 PFD', 'arrivalPFDAtGroundResult', 'dBW/m²', 'up'),
       C('gain', '收信站 G/T', 'gOverTeResult', 'dB/K', 'up'),
-      C('loss', '雨致 G/T 劣化', 'gOverTdegradationResult', 'dB', 'up'),
+      C('loss', '接收系统 G/T 劣化量', 'gOverTdegradationResult', 'dB', 'up'),
       C('chk', '下行 C/T', null, 'dBW/K', 'up'),
       C('gain', '−玻尔兹曼常数 k', KB, 'dB', 'up'),
-      C('chk', '下行 C/N₀', null, 'dBHz', 'up'),
-      C('loss', '载波噪声带宽 10·lgB', noiseBW, 'dB', 'up'),
+      C('chk', '下行 C/N₀', null, 'dB·Hz', 'up'),
+      C('loss', '等效噪声带宽 10·lgB', noiseBW, 'dB·Hz', 'up'),
       C('chk', '下行 C/N（热噪声）', null, 'dB', 'up'),
       C('loss', '下行干扰损失 ACI/ASI/XPI/IM', dnIntfLoss, 'dB', 'up'),
       C('sub', '下行 C/(N+I)（再生·合计）', null, 'dB', 'up'),
@@ -1649,8 +1642,8 @@ function createBuilder(ctx) {
 
     // ⑧ 性能与余量（下行，单列）——结论汇总。再生式上下行解耦：只列下行可用度（＝该向的系统可用度）
     segs.push(b._refSeg('性能与余量（下行）', [
-      ['Eb/N₀', 'ebnoActualResult', 'dB'],
-      ['Es/N₀', 'esnoActualResult', 'dB'],
+      ['Eb/(N₀+I₀)', 'ebnoActualResult', 'dB'],
+      ['Es/(N₀+I₀)', 'esnoActualResult', 'dB'],
       ['SNR', 'snrActualResult', 'dB'],
       ['下行 C/N（热噪声）', 'downlinkThermalCN', 'dB'],
       ['下行 C/I', 'downlinkInterferenceCN', 'dB'],
@@ -1665,12 +1658,12 @@ function createBuilder(ctx) {
 
     // 工况对照（晴空 / 降雨 / 雨致代价）——下行接收端在地面，雨衰与雨噪温（已折算进 G/T 劣化）都计入
     segs.push(b._weatherSegSingle('工况对照（晴空 / 降雨，下行）',
-      b._num(r.downlinkCN), b._num(r.downlinkRainAttenuationResult), b._num(r.gOverTdegradationResult),
+      b._num(r.downlinkCN), b._num(r.downlinkFadeResult), b._num(r.gOverTdegradationResult),
       { id: 'weather', cls: 'result' }));
 
     // ⑩ 资源占用（下行，单列）——再生下行无地面功放账，两端的收发能力就是这一向的资源口径
     segs.push(b._refSeg('资源占用（下行）', [
-      ['卫星下行 EIRP', 'EIRPsResult', 'dBW'],
+      ['下行载波 EIRP', 'EIRPsResult', 'dBW'],
       ['收信站 G/T', 'gOverTeResult', 'dB/K']
     ], { id: 'resources', cls: 'result' }));
 
@@ -1727,11 +1720,11 @@ function createBuilder(ctx) {
       C('base', '发射卫星 EIRP', 'islRfEirpResult', 'dBW', 'up'),
       C('loss', '自由空间损耗', 'islRfFslResult', 'dB', 'up'),
       C('gain', '接收卫星 G/T', 'islRfGtResult', 'dB/K', 'up'),
-      C('loss', '其他损耗', 'islRfMiscLossResult', 'dB', 'up'),   // 与本文件星间微波逐跳表（同一字段）同名
+      C('loss', '其他路径损耗', 'islRfMiscLossResult', 'dB', 'up'),   // 与本文件星间微波逐跳表（同一字段）同名
       C('chk', '星间 C/T', 'islPerHopCTResult', 'dBW/K', 'up'),
       C('gain', '−玻尔兹曼常数 k', KB, 'dB', 'up'),
-      C('chk', '星间 C/N₀', null, 'dBHz', 'up'),
-      C('loss', '载波噪声带宽 10·lgB', noiseBW, 'dB', 'up'),
+      C('chk', '星间 C/N₀', null, 'dB·Hz', 'up'),
+      C('loss', '等效噪声带宽 10·lgB', noiseBW, 'dB·Hz', 'up'),
       ...islIntfRows,
       C('ref', '门限 C/N', 'thresholdCN', 'dB', 'up'),
       C('margin', '链路余量', 'linkmargin', 'dB', 'up')
@@ -1739,8 +1732,8 @@ function createBuilder(ctx) {
 
     // ④ 性能与余量（星间，单列）——结论汇总。ISL 无雨衰：系统可用度 = 互视可见度
     segs.push(b._refSeg('性能与余量（星间）', [
-      ['Eb/N₀', 'ebnoActualResult', 'dB'],
-      ['Es/N₀', 'esnoActualResult', 'dB'],
+      ['Eb/(N₀+I₀)', 'ebnoActualResult', 'dB'],
+      ['Es/(N₀+I₀)', 'esnoActualResult', 'dB'],
       ['SNR', 'snrActualResult', 'dB'],
       // 填了星间 C/I 时这个数已是 C/(N+I)，行名跟着口径走（没填时仍是那一行「星间 C/N」）
       [islCI !== null ? '星间 C/(N+I)' : '星间 C/N', 'islPerHopCNResult', 'dB'],
@@ -1805,7 +1798,7 @@ function createBuilder(ctx) {
       C('loss', '发射指向损耗 LP_tx', 'laserPointLossTxResult', 'dB', 'up'),
       C('loss', '接收指向损耗 LP_rx', 'laserPointLossRxResult', 'dB', 'up'),
       C('loss', '自由空间损耗 L_PS', 'laserFslResult', 'dB', 'up'),
-      C('loss', '其他损耗 L', 'laserOtherLossResult', 'dB', 'up'),
+      C('loss', '其他路径损耗 L', 'laserOtherLossResult', 'dB', 'up'),
       C('chk', '接收光功率 P_rx', 'laserPrxResult', 'dBm', 'up'),
       C('ref', '所需接收功率 P_req', 'laserPreqResult', 'dBm', 'up'),
       C('margin', '链路余量', 'linkmargin', 'dB', 'up')
@@ -1930,10 +1923,15 @@ function createBuilder(ctx) {
         ['对卫星仰角', h.elevationResult, '°'],
         ['链路时延(单程·分段)', h.delayResult, 'ms'],
         ['自由空间损耗', h.fslResult, 'dB'],
-        ['大气衰减 P.676', air ? h.atmResult : '', 'dB'],
-        ['雨衰 P.618', air ? h.rainResult : '', 'dB'],
-        ['云衰 P.840', air ? h.cloudResult : '', 'dB'],
-        ['其他损耗', h.miscResult, 'dB'],
+        ['大气气体吸收衰减', air ? h.atmResult : '', 'dB'],
+        ['氧气吸收衰减', air ? h.oxygenResult : '', 'dB'],
+        ['水汽吸收衰减', air ? h.waterResult : '', 'dB'],
+        ['对流层闪烁衰落深度', air ? h.scintResult : '', 'dB'],
+        ['总大气衰减', air ? h.totalAttenResult : '', 'dB'],
+        ['总路径损耗', h.pathLossResult, 'dB'],
+        ['降雨衰减', air ? h.rainResult : '', 'dB'],
+        ['云雾衰减', air ? h.cloudResult : '', 'dB'],
+        ['其他路径损耗', h.miscResult, 'dB'],
         ['本跳 C/N', h.cnResult, 'dB']
       ], 'geo');
     });
@@ -1948,7 +1946,7 @@ function createBuilder(ctx) {
       if (h.type === 'up') {
         groupOf(rfRows, title, [
           ['天线口径', h.txDiameterResult, 'm'],
-          ['天线效率', h.txEffResult, '%'],
+          ['天线口径效率', h.txEffResult, '%'],
           ['功放输出功率(W)', h.paWResult, 'W'],
           // UPC 补偿为 0（没开上行功率控制）时不占一行——原级联列也是有值才摆
           ['UPC 补偿', b._num(h.upcMarginResult) ? h.upcMarginResult : '', 'dB']
@@ -1956,13 +1954,13 @@ function createBuilder(ctx) {
       } else if (h.type === 'down') {
         groupOf(rfRows, title, [
           ['天线口径', h.rxDiameterResult, 'm'],
-          ['天线效率', h.rxEffResult, '%'],
+          ['天线口径效率', h.rxEffResult, '%'],
           ['接收天线增益', h.rxAntennaGainResult, 'dBi'],
           ['接收馈线损耗', h.rxFeederLossResult, 'dB'],
           ['天线噪声温度', h.antennaNoiseTempResult, 'K'],
-          ['接收机噪声温度', h.receiverNoiseTempResult, 'K'],
-          ['雨噪声温度', h.rainNoiseTempResult, 'K'],
-          ['云噪声温度', h.cloudNoiseTempResult, 'K'],
+          ['接收机等效输入噪声温度', h.receiverNoiseTempResult, 'K'],
+          ['降雨噪声温度增量', h.rainNoiseTempResult, 'K'],
+          ['云雾噪声温度增量', h.cloudNoiseTempResult, 'K'],
           ['系统噪声温度', h.sysNoiseTempKResult, 'K'],
           ['系统噪声温度(dB)', h.sysNoiseTempDbResult, 'dBK']
         ], 'rfc');
@@ -1977,9 +1975,9 @@ function createBuilder(ctx) {
     (r.transponders || []).forEach((t, i) => {
       groupOf(txpRows, (i + 1) + ' ' + (t.name || ''), [
         ['转发器带宽', t.transponderBandwidthResult, 'MHz'],
-        ['载波带宽', t.carrierBandwidthResult, 'kHz'],
+        ['分配带宽', t.carrierBandwidthResult, 'kHz'],
         ['转发器带宽占比', t.bandwidthRatioResult, '%'],
-        ['饱和通量密度 SFD', t.sfdsResult, 'dBW/m²'],
+        ['饱和功率通量密度 SFD', t.sfdsResult, 'dBW/m²'],
         ['转发器工作点通量密度', t.opPFDResult, 'dBW/m²'],
         ['到达通量密度', t.arrivalPFDResult, 'dBW/m²'],
         ['载波占转发器回退', t.capacityResult, 'dB'],

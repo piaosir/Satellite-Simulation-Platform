@@ -1099,9 +1099,6 @@ defineExpose({ exportSvgString, svgSize, toCSV, svg: svgEl })
           <text class="sf-flat" :x="plotW / 2" :y="plotH / 2 - fs * 0.4">
             {{ flatText }}
           </text>
-          <text class="sf-flat sf-flat-sub" :x="plotW / 2" :y="plotH / 2 + fs * 1.2">
-            {{ t('该量多由当前计算方式约束为定值 · 可改选随两轴变化的量或更换轴') }}
-          </text>
         </template>
 
         <!-- 悬停游标 -->
@@ -1247,7 +1244,6 @@ defineExpose({ exportSvgString, svgSize, toCSV, svg: svgEl })
   fill: var(--text); text-anchor: middle; font-weight: 700;
   paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round;
 }
-.sf-flat-sub { fill: var(--text-muted); font-weight: 400; font-size: calc(var(--lb-fs, 11px) - 1px); }
 
 .sf-mark line { stroke: var(--text); stroke-width: 1.3; }
 /* 地图上：墨色由 markInk 逐次算（脚下深就用浅墨、浅就用深墨），故这里不写 stroke */

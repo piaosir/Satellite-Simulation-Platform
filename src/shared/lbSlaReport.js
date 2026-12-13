@@ -37,11 +37,11 @@ export function slaReportTitle(satName, band, lang, orbitType) {
 const D = (zh, en) => ({ zh, en })
 const DEFS = {
   propAvail: {
-    def: D('链路在给定时间百分比内不因传播（雨衰、云衰、大气吸收）中断的时间占比。',
-      'Fraction of time the link is not interrupted by propagation effects (rain, cloud and gaseous attenuation).'),
+    def: D('链路在给定时间百分比内不因传播（降雨衰减、云雾衰减、大气气体吸收衰减和对流层闪烁）中断的时间占比。',
+      'Fraction of time the link is not interrupted by propagation effects (rain, cloud and gaseous attenuation and tropospheric scintillation).'),
     fml: 'A_传播 = A_上行 × A_下行',
     fmlEn: 'A_prop = A_up × A_down',
-    basis: 'ITU-R P.618-14 / P.837-7 / P.838-3 / P.839-4 / P.840-9 / P.676-13'
+    basis: 'ITU-R P.618-14 / P.837-8 / P.838-3 / P.839-4 / P.840-9 / P.676-13 / P.2145-0 / P.453-14'
   },
   visAvail: {
     def: D('星间链路两端卫星几何互视的时间占比。', 'Fraction of time the two satellites of an inter-satellite link see each other geometrically.'),
@@ -61,15 +61,15 @@ const DEFS = {
   },
   settledBw: {
     def: D('转发器上按带宽与功率两本账取大者结算的带宽。', 'Transponder bandwidth billed as the larger of the bandwidth-limited and power-limited demands.'),
-    fml: 'B_结算 = max(B_载波, 功率占用比 × B_转发器)', fmlEn: 'B_settled = max(B_carrier, power ratio × B_transponder)', basis: '—'
+    fml: 'B_结算 = max(B_载波, 功率占用率比 × B_转发器)', fmlEn: 'B_settled = max(B_carrier, power ratio × B_transponder)', basis: '—'
   },
   cir: {
     def: D('设计可用度下、链路余量不小于零时的信息速率。', 'Information rate at the design availability with a link margin of not less than zero.'),
-    fml: 'CIR = 符号率 × 组合效率', fmlEn: 'CIR = symbol rate × combined efficiency',
+    fml: 'CIR = 符号速率 × 组合效率', fmlEn: 'CIR = symbol rate × combined efficiency',
     basis: 'ETSI EN 302 307-1/-2'
   },
   mir: {
-    def: D('ACM 在同一符号率内切到晴空可支撑的最高效率档时的信息速率，保留同样的系统余量。',
+    def: D('ACM 在同一符号速率内切到晴空可支撑的最高效率档时的信息速率，保留同样的系统余量。',
       'Information rate when ACM switches, at the same symbol rate, to the highest-efficiency mode the clear-sky condition supports, keeping the same system margin.'),
     fml: 'Es/N₀(晴空) − 系统余量 ≥ 门限(档)', fmlEn: 'Es/N₀(clear sky) − system margin ≥ threshold(mode)',
     basis: 'ETSI EN 302 307-1/-2'
@@ -126,7 +126,7 @@ const DEFS = {
   },
   txBw: {
     def: D('上行载波的分配带宽。', 'Allocated bandwidth of the uplink carrier.'),
-    fml: 'B = 符号率 × 带宽系数', fmlEn: 'B = symbol rate × bandwidth factor', basis: '—'
+    fml: 'B = 符号速率 × 带宽系数', fmlEn: 'B = symbol rate × bandwidth factor', basis: '—'
   },
   txEirp: {
     def: D('发信站在雨衰工况下的最大等效全向辐射功率，含上行功率控制抬升与容差。',
@@ -183,7 +183,7 @@ export function slaExclusions(lang) {
 // —— 引用标准 ——
 // 只列这份报告真用到的：传播那几项恒有；月口径才有 P.841；有 DVB / NTN 链路才有各自的标准。
 // 编号 / 版本 / 名称 / 用途一律从标准台账出（packages/core/data/standards.json 的 report.sla 与 sla 两栏，
-// 经 shared/stdLedger.js），与链路预算报告的参考文献同一份；2026-10-17 删去 P.453-14（链路预算没用到），
+// 经 shared/stdLedger.js），与链路预算报告的参考文献同一份。
 // DVB 一条拆成 EN 302 307-1 V1.4.1（PER 10⁻⁷）与 -2 V1.4.1（FER 10⁻⁵）两份——两种 QEF 判据出自两份标准。
 
 /** 引用标准表：只列真用到的（分组已铺平，报告里就是一张三列表） */

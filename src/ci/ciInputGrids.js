@@ -37,10 +37,10 @@ export const SRC_COLS = [
   bool('enabled', '启用', 54),
   txt('name', '名称', 168),
   num('lonDeg', '轨位', '°E', 92, { tip: '轨位（东经为正，西经为负）' }),
-  num('eirpDensityDbWPerHz', '下行 EIRP 密度', 'dBW/Hz', 156, { tip: '邻星朝本站方向的下行 EIRP 密度' }),
+  num('eirpDensityDbWPerHz', '下行 EIRP 谱密度', 'dBW/Hz', 156, { tip: '邻星朝本站方向的下行 EIRP 谱密度' }),
   pol('polarization', 84, { label: '下行极化' }),
-  // 上行 C/ASI 的干扰量：邻网发端站朝本星方向的离轴 EIRP 密度（引擎 ciAsi.uplinkCAsi 的 explicit 口径）
-  num('offAxisEirpDensityDbWPerHz', '上行离轴 EIRP 密度', 'dBW/Hz', 176, { tip: '邻网发端站朝本星方向的离轴 EIRP 密度', blankTip: '留空 = 上行不计这一源' }),
+  // 上行 C/ASI 的干扰量：邻网发端站朝本星方向的离轴 EIRP 谱密度（引擎 ciAsi.uplinkCAsi 的 explicit 口径）
+  num('offAxisEirpDensityDbWPerHz', '上行离轴 EIRP 谱密度', 'dBW/Hz', 176, { tip: '邻网发端站朝本星方向的离轴 EIRP 谱密度', blankTip: '留空 = 上行不计这一源' }),
   // 上行 C/ASI 比的是干扰载波的上行极化；留空由引擎按下行的同/反极化关系推定（ciAsi.resolveUplinkPolarization）
   pol('upPolarization', 84, { label: '上行极化', tip: '留空 = 按下行的同/反极化关系推定', blankTip: '留空 = 按下行的同/反极化关系推定' }),
   num('xpdDb', 'XPD', 'dB', 80, { tip: '留空 = 25', blankTip: '留空 = 25' }),
@@ -59,7 +59,7 @@ export const NG_COLS = [
   num('planes', '轨道面数', '', 76, ORBIT),
   num('perPlane', '每面星数', '', 76, ORBIT),
   num('phase', '相位因子 F', '', 84, ORBIT),
-  num('eirpDensityDbWPerHz', 'EIRP 密度', 'dBW/Hz', 132),
+  num('eirpDensityDbWPerHz', 'EIRP 谱密度', 'dBW/Hz', 132),
   pol('polarization', 66),
   bool('selfSystem', '自系统', 66, { tip: '同星座内的其他星（服务星自身不计为干扰）' })
 ]

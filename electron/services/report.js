@@ -19,35 +19,51 @@ const ROWS = [
   ['斜距', 'slantRangeResult', 'km'],
   ['单向时延', 'linkDelayResult', 'ms'],
   ['—— 上行链路', null, ''],
-  ['上行站 EIRP', 'stationEIRPResult', 'dBW'],
+  ['发信地球站 EIRP', 'stationEIRPResult', 'dBW'],
   ['上行自由空间损耗', 'uplinkFSLResult', 'dB'],
-  ['上行雨衰 (P.618)', 'uplinkRainAttenuation', 'dB'],
-  ['上行大气衰减 (P.676)', 'uplinkAtmosphericAttenuationResult', 'dB'],
-  ['上行云衰 (P.840)', 'uplinkCloudAttenuation', 'dB'],
-  ['上行 C/N', 'uplinkCN', 'dB'],
+  ['上行降雨衰减 (P.618)', 'uplinkRainAttenuation', 'dB'],
+  ['上行大气气体吸收衰减', 'uplinkAtmosphericAttenuationResult', 'dB'],
+  ['上行云雾衰减', 'uplinkCloudAttenuation', 'dB'],
+  ['上行氧气吸收衰减', 'uplinkOxygenAttenuationResult', 'dB'],
+  ['上行水汽吸收衰减', 'uplinkWaterVapourAttenuationResult', 'dB'],
+  ['上行对流层闪烁衰落深度', 'uplinkScintillationResult', 'dB'],
+  ['上行总大气衰减', 'uplinkTotalAttenuationResult', 'dB'],
+  ['上行其他路径损耗', 'uplinkMiscLossResult', 'dB'],
+  ['上行总路径损耗', 'uplinkTotalPathLossResult', 'dB'],
+  ['上行天空噪声温度', 'uplinkSkyTemperatureResult', 'K'],
+  ['上行 C/(N+I)', 'uplinkCN', 'dB'],
   ['—— 卫星', null, ''],
-  ['卫星下行 EIRP', 'EIRPsResult', 'dBW'],
-  ['卫星 G/T', 'satelliteGTResult', 'dB/K'],
-  ['饱和通量密度 SFD', 'SFDsResult', 'dBW/m²'],
+  ['卫星饱和 EIRP', 'EIRPsResult', 'dBW'],
+  ['卫星接收 G/T', 'satelliteGTResult', 'dB/K'],
+  ['饱和功率通量密度 SFD', 'SFDsResult', 'dBW/m²'],
   ['转发器带宽', 'transponderBandwidthResult', 'MHz'],
   ['—— 下行链路', null, ''],
   ['下行自由空间损耗', 'downlinkFSLResult', 'dB'],
-  ['下行雨衰 (P.618)', 'downlinkRainAttenuationResult', 'dB'],
-  ['下行大气衰减 (P.676)', 'downlinkAtmosphericAttenuationResult', 'dB'],
-  ['下行云衰 (P.840)', 'downlinkCloudAttenuation', 'dB'],
-  ['接收 G/Te', 'gOverTeResult', 'dB/K'],
-  ['下行 C/N', 'downlinkCN', 'dB'],
+  ['下行降雨衰减 (P.618)', 'downlinkRainAttenuationResult', 'dB'],
+  ['下行大气气体吸收衰减', 'downlinkAtmosphericAttenuationResult', 'dB'],
+  ['下行云雾衰减', 'downlinkCloudAttenuation', 'dB'],
+  ['晴空接收系统 G/T', 'gOverTeResult', 'dB/K'],
+  ['下行氧气吸收衰减', 'downlinkOxygenAttenuationResult', 'dB'],
+  ['下行水汽吸收衰减', 'downlinkWaterVapourAttenuationResult', 'dB'],
+  ['下行对流层闪烁衰落深度', 'downlinkScintillationResult', 'dB'],
+  ['下行总大气衰减', 'downlinkTotalAttenuationResult', 'dB'],
+  ['下行其他路径损耗', 'downlinkMiscLossResult', 'dB'],
+  ['下行总路径损耗', 'downlinkTotalPathLossResult', 'dB'],
+  ['下行天空噪声温度', 'downlinkSkyTemperatureResult', 'K'],
+  ['工作点下行总大气衰减', 'downlinkAppliedAttenuationResult', 'dB'],
+  ['工作点接收系统 G/T 劣化量', 'appliedGtLossResult', 'dB'],
+  ['下行 C/(N+I)', 'downlinkCN', 'dB'],
   ['—— 合成与余量', null, ''],
-  ['合成 C/N', 'carrierTotalCN', 'dB'],
+  ['合成 C/(N+I)', 'carrierTotalCN', 'dB'],
   ['门限 C/N', 'thresholdCN', 'dB'],
   ['链路余量', 'linkmargin', 'dB'],
   ['系统可用度', 'systemAvailabilityResult', '%'],
   ['—— 通信参数', null, ''],
-  ['信息速率', 'infoRateResult', 'kbps'],
+  ['信息比特率', 'infoRateResult', 'kbit/s'],
   ['调制方式', 'modulationResult', ''],
   ['FEC 码率', 'fecResult', ''],
-  ['符号率', 'symbolRateResult', 'kbaud'],
-  ['频谱效率', 'spectralEfficiencyResult', 'bps/Hz']
+  ['符号速率', 'symbolRateResult', 'kBd'],
+  ['频谱效率', 'spectralEfficiencyResult', 'bit/s/Hz']
 ]
 
 function val(results, key) {
@@ -152,22 +168,22 @@ const STR = {
   zh: {
     // 汇总表头两行：载波套的标准 + 调制编码（文本行，不参与单位自适应）
     carrierStd: '标准', modcod: '调制编码',
-    paRecW: '功放建议 (W)', paRecDbw: '功放建议 (dBW)', paActW: '功放实际输出 (W)',
-    linkMargin: '链路余量 (dB)', allocBw: '载波带宽 (kHz)', powerBw: '功率带宽 (kHz)',
-    bwUsage: '带宽占用 (%)', pwUsage: '功率占用 (%)',
-    upCN: '上行 C/N (dB)', downCN: '下行 C/N (dB)', totalCN: '合计 C/N (dB)', thresholdCN: '门限 C/N (dB)',
-    ebno: 'Eb/N₀ (dB)', esno: 'Es/N₀ (dB)', snr: 'SNR (dB)', psd: '载波功率谱密度 (dBW/Hz)', avail: '系统可用度 (%)', availUp: '上行可用度 (%)',
-    specEff: '频谱效率 (bps/Hz)', capacity: '容量 (Mbps)',
+    paRecW: '功放建议功率 (W)', paRecDbw: '功放建议功率电平 (dBW)', paActW: '功放工作输出功率 (W)',
+    linkMargin: '链路余量 (dB)', allocBw: '分配带宽 (kHz)', powerBw: '功率等效带宽 (kHz)',
+    bwUsage: '带宽占用率 (%)', pwUsage: '功率占用率 (%)',
+    upCN: '上行 C/(N+I) (dB)', downCN: '下行 C/(N+I) (dB)', totalCN: '合计 C/(N+I) (dB)', thresholdCN: '门限 C/N (dB)',
+    ebno: 'Eb/(N₀+I₀) (dB)', esno: 'Es/(N₀+I₀) (dB)', snr: 'SNR (dB)', psd: '下行 EIRP 谱密度 (dBW/Hz)', avail: '系统可用度 (%)', availUp: '上行可用度 (%)',
+    specEff: '频谱效率 (bit/s/Hz)', capacity: '容量 (Mbit/s)',
     calcFailed: '计算失败：',
     capHeader: (n, failed) => `容量汇总（${n} 条链路${failed ? ` · ${failed} 条失败已排除` : ''}）`,
-    totalCap: '总容量', totalBw: '总带宽', totalPbw: '总功率带宽', avgEff: '平均频谱效率',
+    totalCap: '总容量', totalBw: '总带宽', totalPbw: '总功率等效带宽', avgEff: '平均频谱效率',
     param: '参数', uplink: '上行', downlink: '下行', total: '合计', value: '数值', unit: '单位',
     // 再生式各体制汇总表专属列头（上行/下行/星间微波/星间激光按信号流向裁剪，避免整列空白）
-    satGtDn: '收信站 G/T (dB/K)', satEirpDn: '卫星下行 EIRP (dBW)', availDown: '下行可用度 (%)',
+    satGtDn: '收信站 G/T (dB/K)', satEirpDn: '下行载波 EIRP (dBW)', availDown: '下行可用度 (%)',
     islFreq: '星间频率 (GHz)', islDist: '星间距离 (km)', islTxEirp: '发射卫星 EIRP (dBW)',
-    islRxGt: '接收卫星 G/T (dB/K)', islCN: '星间 C/N (dB)', islVis: '互视可见度 (%)', availSys: '系统可用度 (%)',
+    islRxGt: '接收卫星 G/T (dB/K)', islCN: '星间 C/(N+I) (dB)', islVis: '互视可见度 (%)', availSys: '系统可用度 (%)',
     laserDist: '星间距离 (km)', laserTxPower: '发射光功率 (dBm)', laserPrx: '接收光功率 (dBm)',
-    laserPreq: '所需接收功率 (dBm)', laserDoppler: '相干多普勒 (GHz)', dataRate: '信息速率 (kbps)',
+    laserPreq: '所需接收功率 (dBm)', laserDoppler: '相干多普勒 (GHz)', dataRate: '信息比特率 (kbit/s)',
     // 端到端（第四窗）汇总列头：链是一串节点，指标按「构成 → 段结算 → 链级性能 → 时延」四段排
     e2eNodes: '节点数', e2eHops: '跳数', e2eSegs: '段数', e2eWeakest: '最弱段',
     e2eWeakCN: '最弱段 C/(N+I) (dB)', e2eMargin: '端到端余量 (dB)', e2eBer: '端到端 BER',
@@ -200,22 +216,22 @@ const STR = {
   },
   en: {
     carrierStd: 'Standard', modcod: 'MODCOD',
-    paRecW: 'Recommended PA Power (W)', paRecDbw: 'Recommended PA Power (dBW)', paActW: 'Actual PA Output (W)',
-    linkMargin: 'Link Margin (dB)', allocBw: 'Allocated Bandwidth (kHz)', powerBw: 'Power Bandwidth (kHz)',
+    paRecW: 'Recommended PA Power (W)', paRecDbw: 'Recommended PA power level (dBW)', paActW: 'Actual PA Output (W)',
+    linkMargin: 'Link Margin (dB)', allocBw: 'Allocated Bandwidth (kHz)', powerBw: 'Power-equivalent bandwidth (kHz)',
     bwUsage: 'Bandwidth Usage Ratio (%)', pwUsage: 'Power Usage Ratio (%)',
-    upCN: 'Uplink C/N (dB)', downCN: 'Downlink C/N (dB)', totalCN: 'Combined C/N (dB)', thresholdCN: 'Threshold C/N (dB)',
-    ebno: 'Eb/N₀ (dB)', esno: 'Es/N₀ (dB)', snr: 'SNR (dB)', psd: 'Satellite PSD (dBW/Hz)', avail: 'System Availability (%)', availUp: 'Uplink Availability (%)',
-    specEff: 'Spectral Efficiency (bps/Hz)', capacity: 'Capacity (Mbps)',
+    upCN: 'Uplink C/(N+I) (dB)', downCN: 'Downlink C/(N+I) (dB)', totalCN: 'Combined C/(N+I) (dB)', thresholdCN: 'Threshold C/N (dB)',
+    ebno: 'Eb/(N₀+I₀) (dB)', esno: 'Es/(N₀+I₀) (dB)', snr: 'SNR (dB)', psd: 'Downlink EIRP spectral density (dBW/Hz)', avail: 'System Availability (%)', availUp: 'Uplink Availability (%)',
+    specEff: 'Spectral Efficiency (bit/s/Hz)', capacity: 'Capacity (Mbit/s)',
     calcFailed: 'Calculation Failed: ',
     capHeader: (n, failed) => `Capacity Summary (${n} link${n > 1 ? 's' : ''}${failed ? `, ${failed} failed excluded` : ''})`,
-    totalCap: 'Total Capacity', totalBw: 'Total Bandwidth', totalPbw: 'Total Power Bandwidth', avgEff: 'Average Spectral Efficiency',
+    totalCap: 'Total Capacity', totalBw: 'Total Bandwidth', totalPbw: 'Total Power-equivalent bandwidth', avgEff: 'Average Spectral Efficiency',
     param: 'Parameter', uplink: 'Uplink', downlink: 'Downlink', total: 'Total', value: 'Value', unit: 'Unit',
     // Per-scheme regenerative summary column heads (trimmed by signal flow to avoid all-blank columns)
-    satGtDn: 'Rx Station G/T (dB/K)', satEirpDn: 'Sat Downlink EIRP (dBW)', availDown: 'Downlink Availability (%)',
+    satGtDn: 'Rx Station G/T (dB/K)', satEirpDn: 'Downlink carrier EIRP (dBW)', availDown: 'Downlink Availability (%)',
     islFreq: 'ISL Frequency (GHz)', islDist: 'Inter-Sat Range (km)', islTxEirp: 'Tx Sat EIRP (dBW)',
-    islRxGt: 'Rx Sat G/T (dB/K)', islCN: 'ISL C/N (dB)', islVis: 'Mutual Visibility (%)', availSys: 'System Availability (%)',
+    islRxGt: 'Rx Sat G/T (dB/K)', islCN: 'ISL C/(N+I) (dB)', islVis: 'Mutual Visibility (%)', availSys: 'System Availability (%)',
     laserDist: 'Inter-Sat Range (km)', laserTxPower: 'Tx Optical Power (dBm)', laserPrx: 'Rx Optical Power (dBm)',
-    laserPreq: 'Required Rx Power (dBm)', laserDoppler: 'Coherent Doppler (GHz)', dataRate: 'Information Rate (kbps)',
+    laserPreq: 'Required Rx Power (dBm)', laserDoppler: 'Coherent Doppler (GHz)', dataRate: 'Information bit rate (kbit/s)',
     // End-to-end (fourth workbench) summary column heads
     e2eNodes: 'Nodes', e2eHops: 'Hops', e2eSegs: 'Segments', e2eWeakest: 'Weakest Segment',
     e2eWeakCN: 'Weakest-Segment C/(N+I) (dB)', e2eMargin: 'End-to-End Margin (dB)', e2eBer: 'End-to-End BER',
@@ -339,10 +355,10 @@ function capKbpsOf(d) {
 // 汇总块自适应单位（与工作台 UI 同规则）：容量 kbps→Mbps→Gbps；带宽 kHz→MHz→GHz
 function fmtCapText(kbps) {
   const n = Number(kbps)
-  if (!isFinite(n) || n <= 0) return '0 kbps'
-  if (n >= 1e6) return (n / 1e6).toFixed(3) + ' Gbps'
-  if (n >= 1e3) return (n / 1e3).toFixed(3) + ' Mbps'
-  return n.toFixed(n >= 100 ? 1 : 2) + ' kbps'
+  if (!isFinite(n) || n <= 0) return '0 kbit/s'
+  if (n >= 1e6) return (n / 1e6).toFixed(3) + ' Gbit/s'
+  if (n >= 1e3) return (n / 1e3).toFixed(3) + ' Mbit/s'
+  return n.toFixed(n >= 100 ? 1 : 2) + ' kbit/s'
 }
 function fmtBwText(khz) {
   const n = Number(khz)
@@ -1248,7 +1264,7 @@ function summarize(links, orbitType, regenMode, t, lang, adaptive) {
     stats.push({ label: t.totalBw, value: fmtBwText(bwKHz) })
     // 总功率带宽：转发器资源占用的另一维，与总带宽并列（口径同工作台「容量汇总」）
     if (pbwN) stats.push({ label: t.totalPbw, value: fmtBwText(pbwKHz) })
-    stats.push({ label: t.avgEff, value: bwKHz > 0 ? (capKbps / bwKHz).toFixed(3) + ' bps/Hz' : '—' })
+    stats.push({ label: t.avgEff, value: bwKHz > 0 ? (capKbps / bwKHz).toFixed(3) + ' bit/s/Hz' : '—' })
   }
   return {
     metrics,
@@ -2072,63 +2088,66 @@ function soF107Note(stations, en) {
 // ============================ 雨衰计算 批量结果 Excel（通用，面向各类卫星）============================
 // payload：{ direction:'down'|'up', rainModel:'auto'|'manual', rows:[算例输入行], results:[core 结果] }。
 // Sheet1「雨衰批量结果」= 每行一个算例（输入 + 计算结果就地并排）；每算例再出一张 SatMaster 版详情表。
-const POL_CN = { V: '垂直 (V)', H: '水平 (H)', C: '圆极化 (C)', RHCP: '右旋圆极化 (RHCP)', LHCP: '左旋圆极化 (LHCP)' }
+const POL_CN = { V: '垂直线极化 (V)', H: '水平线极化 (H)', C: '圆极化 (C)', RHCP: '右旋圆极化 (RHCP)', LHCP: '左旋圆极化 (LHCP)' }
 const POL_EN = { V: 'Vertical (V)', H: 'Horizontal (H)', C: 'Circular (C)', RHCP: 'Right-hand circular (RHCP)', LHCP: 'Left-hand circular (LHCP)' }
+const rainFields = require('../../src/rain/resultFields.json')
+const rainFmt = digits => digits ? '0.' + '0'.repeat(digits) : '0'
+
 function rainDetailRows(r, row, down, en) {
   const L = (zh, e) => (en ? e : zh)
   const POL = en ? POL_EN : POL_CN
-  const f = (v, d = 2) => (v == null || !Number.isFinite(+v)) ? '—' : (+v).toFixed(d)
-  const s = r.s8 || null   // NGSO 统计口径（ITU-R P.618-14 §8）
-  // 卫星视角段：NGSO 展开 §8 的分箱/加权诊断，GEO 保持原样
-  const lookRows = s ? [
-    [L('卫星视角（ITU-R P.618-14 §8）', 'Satellite view (ITU-R P.618-14 §8)'), null, null],
-    [L('最低工作仰角', 'Minimum operating elevation'), f(s.minElevDeg, 2), '°'],
-    [L('可达最高仰角', 'Maximum reachable elevation'), f(s.maxElevDeg, 2), '°'],
-    [L('卫星可见时间占比', 'Satellite visible time fraction'), f(s.visFrac * 100, 3), '%'],
-    [L('仰角增量宽度', 'Elevation increment width'), f(s.binDeg, 1), '°'],
-    [L('仰角增量个数', 'Number of elevation increments'), s.binCount, ''],
-    [L('§8 等效仰角', '§8 equivalent elevation'), f(r.elevation, 2), '°'],
-    [L('雨衰 @ 最低仰角', 'Rain attenuation @ minimum elevation'), f(s.attenAtMinElev, 2), 'dB'],
-    [L('§8 加权后修正', '§8 weighting correction'), s.degenerate ? '—' : ('−' + f(s.overestimateAtMinElev, 2)), s.degenerate ? '' : 'dB'],
-    [L('降雨高度 hR', 'Rain height hR'), f(r.rainHeight, 3), 'km']
-  ] : [
-    [L('卫星视角', 'Satellite view'), null, null],
-    [L('仰角', 'Elevation'), f(r.elevation, 2), '°'],
-    [L('方位角', 'Azimuth'), r.azimuth != null ? f(r.azimuth, 2) : '—', r.azimuth != null ? '°' : ''],
-    [L('星地斜距', 'Slant range'), r.slantRange != null ? f(r.slantRange, 2) : '—', r.slantRange != null ? 'km' : ''],
-    [L('降雨高度 hR', 'Rain height hR'), f(r.rainHeight, 3), 'km']
-  ]
+  const s = r.s8
+  const fields = schema => schema.filter(([key]) => down || !['dnd', 'gtDegradation'].includes(key))
+    .map(([key, zh, english, unit, digits]) => {
+      const value = key.split('.').reduce((obj, k) => obj?.[k], r)
+      return [L(zh, english), Number.isFinite(value) ? value : '—', unit, rainFmt(digits)]
+    })
   return [
     [L('输入参数', 'Inputs'), null, null],
     [L('地球站', 'Earth station'), row.stationName || '—', ''],
-    [L('纬度', 'Latitude'), f(r.lat, 4), '°'],
-    [L('经度', 'Longitude'), f(r.lon, 4), '°'],
-    [L('海拔', 'Altitude'), (row.altitude === '' || row.altitude == null) ? 0 : row.altitude, 'm'],
-    ...(s
-      ? [[L('轨道高度（近圆）', 'Orbit altitude (near-circular)'), f(s.orbitAltKm, 0), 'km'], [L('轨道倾角', 'Orbit inclination'), f(s.inclDeg, 2), '°']]
-      : [[L('GEO 轨位', 'GEO orbital slot'), r.satLon != null ? f(r.satLon, 2) : '—', r.satLon != null ? '°E' : '']]),
-    [L('频率', 'Frequency'), f(r.freq, 3), 'GHz'],
+    [L('地球站纬度', 'Earth station latitude'), r.lat, '°', '0.00000'],
+    [L('地球站经度', 'Earth station longitude'), r.lon, '°', '0.00000'],
+    [L('海拔高度', 'Height above mean sea level'), r.altitude, 'm', '0.000'],
+    ...(s ? [
+      [L('轨道高度', 'Orbital altitude'), s.orbitAltKm, 'km'],
+      [L('轨道倾角', 'Orbital inclination'), s.inclDeg, '°']
+    ] : [[L('GEO 轨位', 'GEO orbital slot'), r.satLon ?? '—', '°E']]),
+    [L('频率', 'Frequency'), r.freq, 'GHz', '0.0000##'],
     [L('极化', 'Polarization'), POL[r.polDisplay] || POL[r.pol] || r.polDisplay || r.pol || '—', ''],
-    [L('R0.01% 降雨率', 'R0.01% rain rate'), f(r.rainRate, 3), 'mm/h'],
-    [L('年可用度', 'Annual availability'), f(r.availability, 3), '%'],
-    [L('系统噪温（晴空）', 'System noise temperature (clear sky)'), down ? f(r.systemNoiseTemp, 0) : '—', down ? 'K' : ''],
-    [L('馈线损耗', 'Feeder loss'), down ? f(r.feederLoss, 2) : '—', down ? 'dB' : ''],
+    [L('极化倾角', 'Polarization tilt angle'), r.tau, '°', '0.000'],
+    [L('天线口径', 'Antenna diameter'), r.diameter, 'm'],
+    [L('天线口径效率', 'Antenna aperture efficiency'), r.efficiency, '%'],
+    [L('降雨率 R₀.₀₁', 'Rain rate R₀.₀₁'), r.rainRate, 'mm/h', '0.0000##'],
+    [L('年可用度', 'Annual availability'), r.availability, '%', '0.000#####'],
+    [L('年超越概率', 'Annual exceedance probability'), r.unavailPct, '%', '0.000#####'],
+    ...(down ? [
+      [L('晴空系统噪声温度', 'Clear-sky system noise temperature'), r.systemNoiseTemp, 'K'],
+      [L('接收馈线损耗', 'Receive feeder loss'), r.feederLoss, 'dB', '0.000']
+    ] : []),
     [L('链路方向', 'Link direction'), down ? L('下行', 'Downlink') : L('上行', 'Uplink'), ''],
-    ...lookRows,
+    [L('链路几何', 'Link geometry'), null, null],
+    ...(s ? [
+      [L('最小工作仰角', 'Minimum operating elevation'), s.minElevDeg, '°'],
+      [L('可达最高仰角', 'Maximum reachable elevation'), s.maxElevDeg, '°'],
+      [L('卫星可见时间占比', 'Satellite visibility'), Number.isFinite(s.visFrac) ? s.visFrac * 100 : null, '%', '0.00000'],
+      [L('可见期间传播可用度', 'Propagation availability during visibility'), s.conditionalAvailability, '%', '0.000#####'],
+      [L('全时段系统可用度', 'Overall system availability'), s.systemAvailability, '%', '0.000#####'],
+      [L('仰角增量宽度', 'Elevation bin width'), s.binDeg, '°'],
+      [L('仰角增量个数', 'Elevation bin count'), s.binCount, ''],
+      [L('总大气衰减等效仰角', 'Equivalent elevation for total atmospheric attenuation'), r.elevation, '°', '0.000'],
+      [L('最小仰角总大气衰减', 'Total atmospheric attenuation at minimum elevation'), s.attenAtMinElev, 'dB', '0.000']
+    ] : [
+      [L('仰角', 'Elevation'), r.elevation, '°', '0.000'],
+      [L('方位角', 'Azimuth'), r.azimuth ?? '—', '°', '0.000'],
+      [L('星地斜距', 'Slant range'), r.slantRange ?? '—', 'km', '0.000']
+    ]),
     [L('传播结果', 'Propagation results'), null, null],
-    [L('气体吸收 (P.676)', 'Gaseous absorption (P.676)'), f(r.gasAtten, 2), 'dB'],
-    [L('对流层闪烁', 'Tropospheric scintillation'), f(r.scintillation, 2), 'dB'],
-    [L('云衰减 (P.840-9)', 'Cloud attenuation (P.840-9)'), f(r.cloudAtten, 2), 'dB'],
-    [L('雨衰 (P.618-14)', 'Rain attenuation (P.618-14)'), f(r.rainAtten, 2), 'dB'],
-    [L('合计衰减（气体+云+雨）', 'Total attenuation (gas + cloud + rain)'), f(r.totalAtten, 2), 'dB'],
-    [L('降雨噪声致 G/T 衰减', 'G/T degradation from rain noise'), down ? f(r.gtDegradation, 2) : '—', down ? 'dB' : ''],
-    [L('下行链路劣化 DND', 'Downlink degradation DND'), down ? f(r.dnd, 2) : '—', down ? 'dB' : ''],
-    [L('雨致去极化 XPD', 'Rain-induced depolarization XPD'), f(r.rainXPD, 2), 'dB'],
-    [L('年不可用时长', 'Annual outage time'), f(r.downtimeYear, 2), 'h'],
-    [L('最坏月可用度', 'Worst-month availability'), f(r.worstMonthAvail, 3), '%'],
-    [L('最坏月不可用时长', 'Worst-month outage time'), f(r.downtimeWorstMonth, 2), 'h']
+    ...fields(rainFields.main),
+    [L('传播模型参数', 'Propagation model parameters'), null, null],
+    ...fields(rainFields.details)
   ]
 }
+
 // 《三线表模板_TimesNewRoman_11pt.xlsx》（用户 Excel 文档模板）口径的表格工厂 —— 雨衰导出全簿统一用这一套：
 // 全表 11 磅；表题在表上方居中加粗（表 N  标题，表号逐 sheet 自增）；顶线/底线 medium、表头下栏目线 thin；
 // 无竖线、无表体内部横线、无底纹；表注在底线下方以「注：」起首；首列左对齐缩进 1，其余列居中；同列小数位一致。
@@ -2172,7 +2191,7 @@ function tplSheet(ws, startNo, lang) {
     dataRow(vals, fmts) {
       vals.forEach((v, i) => {
         const c = ws.getCell(rn, i + 1)
-        c.value = v
+        c.value = typeof v === 'number' && !Number.isFinite(v) ? '—' : v
         if (fmts && fmts[i] && (typeof v === 'number' || v instanceof Date)) c.numFmt = fmts[i]
         c.font = { name: typeof v === 'number' ? FNT : CJK, size: 11 }
         c.alignment = i === 0
@@ -2214,31 +2233,22 @@ async function buildRainAttenuationExcel(payload) {
   if (!hasDiv) {
     // 冻结线钉在表头行（页首标题 1 + 空行 2 + 表题 3 + 表头 4）
     const ws = wb.addWorksheet(L('雨衰批量结果', 'Rain Batch Results'), { views: [{ showGridLines: false, state: 'frozen', ySplit: 4, xSplit: 1 }] })
-    const round2 = (v) => (typeof v === 'number' && Number.isFinite(v)) ? Math.round(v * 100) / 100 : v
     const isNgso = orbitMode === 'ngso'
-    // 几何输入已上提为全局（工具栏）→ 写进表注；表内只留每站的仰角结果列
-    const geomCols = [isNgso ? { k: '_elev', h: L('§8等效仰角 (°)', '§8 equiv. elevation (°)'), w: 14, fmt: '0.00' } : { k: '_elev', h: L('仰角 (°)', 'Elevation (°)'), w: 10, fmt: '0.00' }]
     const cols = [
       { k: 'stationName', h: L('地球站', 'Earth station'), w: 14, text: true },
-      { k: 'latitude', h: L('纬度 (°)', 'Latitude (°)'), w: 10 },
-      { k: 'longitude', h: L('经度 (°)', 'Longitude (°)'), w: 10 },
-      { k: 'altitude', h: L('海拔 (m)', 'Altitude (m)'), w: 10 },
-      ...geomCols,
-      { k: 'frequency', h: L('频率 (GHz)', 'Frequency (GHz)'), w: 10 },
-      { k: 'polarization', h: L('极化', 'Polarization'), w: 8, text: true },
-      { k: '_rain', h: 'R0.01 (mm/h)', w: 12, fmt: '0.000' },
-      { k: 'availability', h: L('可用度 (%)', 'Availability (%)'), w: 10 },
-      { k: 'systemNoiseTemp', h: L('系统噪温 (K)', 'System noise temp. (K)'), w: 12 },
-      { k: 'gasAtten', h: L('气体 (dB)', 'Gas (dB)'), w: 10, res: true, fmt: '0.00' },
-      { k: 'cloudAtten', h: L('云衰 (dB)', 'Cloud (dB)'), w: 10, res: true, fmt: '0.00' },
-      { k: 'rainAtten', h: L('雨衰 (dB)', 'Rain (dB)'), w: 10, res: true, fmt: '0.00' },
-      { k: 'totalAtten', h: L('合计 (dB)', 'Total (dB)'), w: 10, res: true, fmt: '0.00' },
-      { k: 'gtDegradation', h: L('G/T衰减 (dB)', 'G/T degradation (dB)'), w: 12, res: true, dl: true, fmt: '0.00' },
-      { k: 'rainXPD', h: L('雨致XPD (dB)', 'Rain XPD (dB)'), w: 12, res: true, fmt: '0.00' },
-      // 停时不进 round2、格式留尾随可选位：可用度上到 5 个 9 以后年停时是 0.0009 h 量级，
-      // 「0.00」等于把这一列抹平（同列小数位一致的模板口径在这里让位于「别显示成 0」）
-      { k: 'downtimeYear', h: L('年停时 (h)', 'Annual outage (h)'), w: 10, res: true, raw: true, fmt: '0.00####' },
-      { k: 'downtimeWorstMonth', h: L('最坏月停时 (h)', 'Worst-month outage (h)'), w: 14, res: true, raw: true, fmt: '0.00####' }
+      { k: 'latitude', h: L('纬度 (°)', 'Latitude (°)'), w: 12 },
+      { k: 'longitude', h: L('经度 (°)', 'Longitude (°)'), w: 12 },
+      { k: 'altitude', h: L('海拔高度 (m)', 'Height above mean sea level (m)'), w: 16, res: true, fmt: '0.000' },
+      { k: 'elevation', h: isNgso ? L('总大气衰减等效仰角 (°)', 'Equivalent elevation for total atmospheric attenuation (°)') : L('仰角 (°)', 'Elevation (°)'), w: 15, res: true, fmt: '0.000' },
+      { k: 'frequency', h: L('频率 (GHz)', 'Frequency (GHz)'), w: 12 },
+      { k: 'polarization', h: L('极化', 'Polarization'), w: 12, text: true },
+      { k: 'tau', h: L('极化倾角 (°)', 'Polarization tilt angle (°)'), w: 12, res: true, fmt: '0.000' },
+      { k: 'rainRate', h: L('降雨率 R₀.₀₁ (mm/h)', 'Rain rate R₀.₀₁ (mm/h)'), w: 18, res: true, fmt: '0.0000##' },
+      { k: 'availability', h: L('年可用度 (%)', 'Annual availability (%)'), w: 14, fmt: '0.000#####' },
+      { k: 'unavailPct', h: L('年超越概率 (%)', 'Annual exceedance probability (%)'), w: 16, res: true, fmt: '0.000#####' },
+      ...(down ? [{ k: 'systemNoiseTemp', h: L('晴空系统噪声温度 (K)', 'Clear-sky system noise temperature (K)'), w: 18 }] : []),
+      ...rainFields.main.filter(([key]) => down || !['dnd', 'gtDegradation'].includes(key))
+        .map(([k, zh, english, unit, digits]) => ({ k, h: L(zh, english) + ' (' + unit + ')', w: 18, res: true, fmt: rainFmt(digits) }))
     ]
     const ncol = cols.length
     cols.forEach((c, i) => { ws.getColumn(i + 1).width = c.w })
@@ -2250,11 +2260,7 @@ async function buildRainAttenuationExcel(payload) {
     rows.forEach((row, ri) => {
       const r = results[ri] || {}
       const vals = cols.map((c) => {
-        let v
-        if (c.res) { v = r.error ? '✕' : (c.raw ? r[c.k] : round2(r[c.k])); if (c.dl && !down) v = '—' }
-        else if (c.k === '_elev') v = (r.elevation != null ? round2(r.elevation) : row.elevation)
-        else if (c.k === '_rain') v = (r.rainRate != null ? round2(r.rainRate) : row.rainRate)
-        else v = row[c.k]
+        const v = c.res ? (r.error ? '✕' : (r[c.k] ?? '—')) : row[c.k]
         return c.text ? (v == null ? '' : v) : numOrText(v)
       })
       T.dataRow(vals, fmts)
@@ -2267,52 +2273,30 @@ async function buildRainAttenuationExcel(payload) {
     const gv = (v, d) => (v == null || !Number.isFinite(+v)) ? '—' : (+v).toFixed(d)
     const geomTxt = en
       ? (isNgso
-        ? `NGSO near-circular ${gv(gm.orbitAltKm != null ? gm.orbitAltKm : s8i.orbitAltKm, 0)} km, inclination ${gv(gm.inclDeg != null ? gm.inclDeg : s8i.inclDeg, 1)}°, minimum elevation ${gv(gm.minElevDeg != null ? gm.minElevDeg : s8i.minElevDeg, 1)}° (ITU-R P.618-14 §8 elevation weighting → equivalent elevation)`
+        ? `NGSO near-circular ${gv(gm.orbitAltKm != null ? gm.orbitAltKm : s8i.orbitAltKm, 0)} km, inclination ${gv(gm.inclDeg != null ? gm.inclDeg : s8i.inclDeg, 1)}°, minimum elevation ${gv(gm.minElevDeg != null ? gm.minElevDeg : s8i.minElevDeg, 1)}° (ITU-R P.618-14 §8 weighted exceedance probability of total atmospheric attenuation)`
         : `GEO ${gv(gm.satLon != null ? gm.satLon : firstOk.satLon, 1)}°E (elevation from orbital slot)`)
       : isNgso
-      ? `NGSO 近圆 ${gv(gm.orbitAltKm != null ? gm.orbitAltKm : s8i.orbitAltKm, 0)} km、倾角 ${gv(gm.inclDeg != null ? gm.inclDeg : s8i.inclDeg, 1)}°、最低仰角 ${gv(gm.minElevDeg != null ? gm.minElevDeg : s8i.minElevDeg, 1)}°（ITU-R P.618-14 §8 仰角加权 → 等效仰角）`
+      ? `NGSO 近圆 ${gv(gm.orbitAltKm != null ? gm.orbitAltKm : s8i.orbitAltKm, 0)} km、倾角 ${gv(gm.inclDeg != null ? gm.inclDeg : s8i.inclDeg, 1)}°、最低仰角 ${gv(gm.minElevDeg != null ? gm.minElevDeg : s8i.minElevDeg, 1)}°（ITU-R P.618-14 §8 总大气衰减超越概率加权）`
       : `GEO ${gv(gm.satLon != null ? gm.satLon : firstOk.satLon, 1)}°E（按轨位计算仰角）`
-    if (en) T.note(`Orbit: ${geomTxt}; link direction: ${down ? 'downlink' : 'uplink'}; rain model: ${rainModel === 'auto' ? 'ITU-R P.837 automatic' : 'manual'}; ${rows.length} cases.`, ncol)
-    else T.note(`轨道：${geomTxt}；链路方向：${down ? '下行' : '上行'}；降雨模型：${rainModel === 'auto' ? 'ITU-R P.837 自动' : '手动'}；共 ${rows.length} 个算例。`, ncol)
+    if (en) T.note(`Orbit: ${geomTxt}; link direction: ${down ? 'downlink' : 'uplink'}; rain model: ${rainModel === 'auto' ? 'ITU-R P.837-8 automatic' : 'manual'}; ${rows.length} cases.`, ncol)
+    else T.note(`轨道：${geomTxt}；链路方向：${down ? '下行' : '上行'}；降雨模型：${rainModel === 'auto' ? 'ITU-R P.837-8 自动' : '手动'}；共 ${rows.length} 个算例。`, ncol)
   }
 
   // —— 多站汇总 sheet（「多站汇总」打开并算出时才有 payload.div）——
   // 版式按《三线表模板_TimesNewRoman_11pt》（用户 Excel 文档模板）：全表 11 磅；表题在表上方
   // 居中加粗（表 N  标题）；顶线/底线 medium、表头下栏目线 thin；无竖线、无表体内部横线、无底纹；
   // 表注在底线下方以「注：」起首、左对齐缩进 1；首列左对齐缩进 1，其余列居中；同列小数位一致。
-  // 内容四张表镜像结果页：逐站 / 系统级联 / 中断站数分布 / 切换。数字格式函数与
-  // src/rain/RainDiversity.vue 里的 pct/yearly/pmfPct 是手工镜像，改动须两处同步。
+  // 概率和时长以原始数值写入，精度、科学计数法仅由 Excel 数字格式控制。
   if (hasDiv) {
     const sys = dv.system
     const sw = dv.switch || null
     const byAvail = dv.inputMode === 'avail'
     const dsites = Array.isArray(dv.sites) ? dv.sites : []
     const TGT = en
-      ? { rainAtten: 'rain attenuation only', totalAtten: 'gaseous absorption + cloud + rain', dnd: 'rain + cloud + noise rise' }
-      : { rainAtten: '单独雨衰', totalAtten: '气体吸收 + 云衰 + 雨衰', dnd: '雨衰 + 云衰 + 噪声抬升' }
+      ? { rainAtten: 'rain attenuation', totalAtten: 'total atmospheric attenuation', dnd: 'total downlink degradation' }
+      : { rainAtten: '降雨衰减', totalAtten: '总大气衰减', dnd: '下行总劣化量' }
     const HOURS = 8766
-    const pctS = (v) => {
-      if (v == null || !Number.isFinite(v)) return '—'
-      if (v === 0) return '0'
-      const p = v * 100
-      return p >= 1e-4 ? p.toFixed(6) : p.toExponential(3)
-    }
-    const yearlyS = (v) => {
-      if (v == null || !Number.isFinite(v) || v <= 0) return '0'
-      const h = v * HOURS
-      const yr = L('/年', '/yr')
-      if (h >= 1) return h.toFixed(2) + ' h' + yr
-      const m = h * 60
-      return m >= 1 ? m.toFixed(2) + ' min' + yr : (m * 60).toFixed(2) + ' s' + yr
-    }
-    const pmfS = (v) => {
-      if (v == null || !Number.isFinite(v) || v <= 0) return '0'
-      const p = v * 100
-      if (p >= 100) return '100'
-      const d = Math.min(8, Math.max(0, 2 - Math.floor(Math.log10(p))))
-      const s = p.toFixed(d)
-      return parseFloat(s) === 0 ? '0' : s
-    }
+    const fineFmt = v => v > 0 && v < 1e-4 ? '0.000E+00' : '0.000000'
     const fx2 = (v, d) => (v == null || !Number.isFinite(+v)) ? '—' : (+v).toFixed(d)
     const nOrDash = (v) => (v == null || !Number.isFinite(+v)) ? '—' : +v
     const mcols = Math.max(byAvail ? 6 : 7, (Array.isArray(sys.pmf) ? sys.pmf.length : 0) + 1, 5)
@@ -2321,18 +2305,20 @@ async function buildRainAttenuationExcel(payload) {
     mws.getColumn(2).width = 24
     for (let ci = 3; ci <= mcols; ci++) mws.getColumn(ci).width = 14
     const T = tplSheet(mws, 0, lang)
-    T.heading(L('多站总可用度', 'Multi-site total availability'))
+    T.heading(L('多站可用度（独立中断）', 'Multi-site availability (independent outages)'))
 
     // —— 表 1  逐站可用度 ——
     const siteHead = [L('站', 'Site')]
     if (!byAvail) siteHead.push(L('可承受 (dB)', 'Margin (dB)'))
-    siteHead.push(L('可用度 (%)', 'Availability (%)'), L('年停时 (h)', 'Annual outage (h)'), L('雨衰 (dB)', 'Rain (dB)'), L('合计 (dB)', 'Total (dB)'), L('下行总劣化 (dB)', 'Downlink total degradation (dB)'))
+    siteHead.push(L('可用度 (%)', 'Availability (%)'), L('年不可用时间 (h)', 'Annual outage (h)'), L('降雨衰减 (dB)', 'Rain attenuation (dB)'), L('总大气衰减 (dB)', 'Total atmospheric attenuation (dB)'))
+    if (down) siteHead.push(L('下行总劣化量 (dB)', 'Total downlink degradation (dB)'))
     T.caption(L('逐站可用度', 'Per-site availability'), siteHead.length)
     T.headRow(siteHead)
     // 小数位与结果页逐列同口径（可用度 5 位——2 位会把 99.99 与 99.999 显示成同一个数）
     const siteFmts = ['']
-    if (!byAvail) siteFmts.push('0.00')
-    siteFmts.push('0.00000', '0.000', '0.00', '0.00', '0.00')
+    if (!byAvail) siteFmts.push('0.000')
+    siteFmts.push('0.00000', '0.000', '0.000', '0.000')
+    if (down) siteFmts.push('0.000')
     dsites.forEach((s) => {
       const okS = s.solve && s.solve.state !== 'err'
       const vals = [s.name]
@@ -2341,9 +2327,9 @@ async function buildRainAttenuationExcel(payload) {
         okS ? nOrDash(s.solve.availability) : '—',
         okS ? nOrDash(s.solve.downtimeYear) : '—',
         s.atten ? nOrDash(s.atten.rain) : '—',
-        s.atten ? nOrDash(s.atten.total) : '—',
-        s.atten ? nOrDash(s.atten.dnd) : '—'
+        s.atten ? nOrDash(s.atten.total) : '—'
       )
+      if (down) vals.push(nOrDash(s.atten?.dnd))
       T.dataRow(vals, siteFmts)
     })
     T.endTable(siteHead.length)
@@ -2352,14 +2338,12 @@ async function buildRainAttenuationExcel(payload) {
 
     // —— 表 2  系统可用度（级联：P(S≥L) 逐项 → Σ → 切换 → 合计；闭账规则与结果页一致）——
     T.caption(en ? `System availability (${sys.M} sites · at least ${sys.nMin} available)` : `系统可用度（参与 ${sys.M} 站 · 最少可用 ${sys.nMin}）`, 5)
-    T.headRow([L('项', 'Item'), L('算式', 'Formula'), L('不可用度 (%)', 'Unavailability (%)'), L('可用度 (%)', 'Availability (%)'), L('年停时', 'Annual outage')])
+    T.headRow([L('项', 'Item'), L('算式', 'Formula'), L('不可用度 (%)', 'Unavailability (%)'), L('可用度 (%)', 'Availability (%)'), L('年不可用时间 (h)', 'Annual outage (h)')])
     const casRow = (label, formula, v) => {
       const num = v != null && Number.isFinite(v)
-      // 不可用度：≥1e-4 % 定点 6 位（同 pctS），更小走 Excel 科学计数（页面 e 记法的等价形态）
-      const uFmt = num && !(v === 0 || v * 100 >= 1e-4) ? '0.000E+00' : '0.000000'
       T.dataRow(
-        [label, formula, num ? v * 100 : '—', num ? 100 - v * 100 : '—', yearlyS(v)],
-        ['', '', uFmt, '0.000000', '']
+        [label, formula, num ? v * 100 : '—', num ? 100 - v * 100 : '—', num ? v * HOURS : '—'],
+        ['', '', fineFmt(v * 100), '0.000000', fineFmt(v * HOURS)]
       )
     }
     if (Array.isArray(sys.pmf) && sys.unavail > 0) {
@@ -2374,7 +2358,7 @@ async function buildRainAttenuationExcel(payload) {
       if (rest >= sys.unavail * 1e-4) casRow(en ? `Remaining j ≥ ${lastJ + 1}` : `其余 j ≥ ${lastJ + 1}`, `ΣP(S≥${lastJ + 1})`, rest)
     }
     casRow(L('站点中断', 'Site outage'), `P(S≥${sys.L}) = Σ`, sys.unavail)
-    if (sw && sw.unavail != null) casRow(L('切换', 'Switchover'), `${fx2(sw.nSwPerYear, 0)} × ${fx2(sw.tSwMin, 0)} min ÷ 525960`, sw.unavail)
+    if (sw && sw.unavail != null) casRow(L('切换', 'Switchover'), `${fx2(sw.nSwPerYear, 0)} × ${fx2(sw.tSwMin, 3)} min ÷ 525960`, sw.unavail)
     if (sw && sw.total != null) casRow(L('合计', 'Total'), L('站点中断 + 切换', 'site outage + switchover'), sw.total)
     T.endTable(5)
     if (en) T.note('System unavailability = P(number of simultaneously failed sites ≥ L), L = participating sites − minimum available sites + 1; site outages are treated as independent (Poisson–binomial tail probability).'
@@ -2390,11 +2374,8 @@ async function buildRainAttenuationExcel(payload) {
       const distFmts = ['']
       const distVals = [L('占比 (%)', 'Share (%)')]
       sys.pmf.forEach((v) => {
-        // 值存真数、显示按 pmfS 的定点位数（禁科学计数，与结果页一致）
-        const s = pmfS(v)
-        const dec = (s.split('.')[1] || '').length
-        distVals.push(s === '0' ? 0 : v * 100)
-        distFmts.push(dec ? ('0.' + '0'.repeat(dec)) : '0')
+        distVals.push(Number.isFinite(v) ? v * 100 : '—')
+        distFmts.push(fineFmt(v * 100))
       })
       T.dataRow(distVals, distFmts)
       T.endTable(sys.pmf.length + 1)
@@ -2406,10 +2387,10 @@ async function buildRainAttenuationExcel(payload) {
     if (sw) {
       T.caption(L('切换预算', 'Switchover budget'), 3)
       T.headRow([L('项', 'Item'), L('数值', 'Value'), L('单位', 'Unit')])
-      T.dataRow([L('切换时间', 'Switchover time'), nOrDash(sw.tSwMin), 'min'], ['', '0.00', ''])
+      T.dataRow([L('切换时间', 'Switchover time'), nOrDash(sw.tSwMin), 'min'], ['', '0.000', ''])
       T.dataRow([L('切换次数', 'Switchovers'), nOrDash(sw.nSwPerYear), L('次/年', '/yr')], ['', '0', ''])
-      T.dataRow([L('切换不可用度', 'Switchover unavailability'), sw.unavail == null ? '—' : pctS(sw.unavail), '%'])
-      T.dataRow([L('切换年停时', 'Switchover annual outage'), sw.unavail == null ? '—' : yearlyS(sw.unavail), ''])
+      T.dataRow([L('切换不可用度', 'Switchover unavailability'), sw.unavail == null ? '—' : sw.unavail * 100, '%'], ['', fineFmt(sw.unavail * 100), ''])
+      T.dataRow([L('切换年不可用时间', 'Switchover annual outage'), sw.unavail == null ? '—' : sw.unavail * HOURS, 'h'], ['', fineFmt(sw.unavail * HOURS), ''])
       T.endTable(3)
     }
   }
@@ -2423,11 +2404,11 @@ async function buildRainAttenuationExcel(payload) {
     while (used[name]) { name = ((ri + 1) + ' ' + base).slice(0, 28) + '~' + k; k++ }
     used[name] = true
     const ds = wb.addWorksheet(name, { views: [{ showGridLines: false }] })
-    ds.getColumn(1).width = 26; ds.getColumn(2).width = 20; ds.getColumn(3).width = 10
+    ds.getColumn(1).width = en ? 58 : 32; ds.getColumn(2).width = 20; ds.getColumn(3).width = 10
     const T = tplSheet(ds, 0, lang)
     T.heading(L('雨衰详细计算结果 · ', 'Rain attenuation details · ') + (row.stationName || (L('算例', 'Case ') + (ri + 1))))
     let open = false
-    for (const [label, value, unit] of rainDetailRows(r, row, down, en)) {
+    for (const [label, value, unit, format] of rainDetailRows(r, row, down, en)) {
       if (value === null && unit === null) {          // 分段标记 → 上一张表收底线，起新表
         if (open) { T.endTable(3); T.skip() }
         T.caption(label, 3)
@@ -2435,23 +2416,13 @@ async function buildRainAttenuationExcel(payload) {
         open = true
         continue
       }
-      T.dataRow([label, numOrText(value), unit || ''])
+      T.dataRow([label, numOrText(value), unit || ''], ['', format || '', ''])
     }
     if (open) T.endTable(3)
-    // 口径注（避免读者把 DND 和合计衰减混起来；NGSO 的等效仰角不是「某一时刻的仰角」）
-    const dndNote = en
-      ? (down
-        ? 'DND = (rain + cloud) + G/T degradation from rain noise. Rain noise = T_sky(gas + cloud + rain) − T_sky(gas), with T_sky per ITU-R P.618-14 eqs. (69)(70) (T_mr = 37.34 + 0.81·T_s), referred through the feeder; scintillation is excluded (refraction, no radiated noise).'
-        : 'No rain noise on the uplink: G/T degradation and DND apply to the downlink only.')
-      : down
-      ? 'DND = (雨衰+云衰) + 降雨噪声致 G/T 衰减。降雨噪声 = T_sky(气体+云+雨) − T_sky(气体)，T_sky 按 ITU-R P.618-14 式(69)(70)（T_mr = 37.34 + 0.81·T_s），经馈线折算；闪烁不计入（折射，不辐射噪声）。'
-      : '上行不计降雨噪声：G/T 衰减与 DND 为下行专属。'
-    const s8Note = r.s8 && en
-      ? 'NGSO method (ITU-R P.618-14 §8): the elevation range is binned in increments; for each increment the visible time fraction × the exceedance time fraction at that elevation is summed; the equivalent elevation is the elevation at which the single-elevation method gives the same rain attenuation, not any instantaneous geometry. Statistics refer to the satellite service period. Gas/cloud/scintillation/XPD/rain noise temperature are evaluated at that equivalent elevation (rain-equivalent, an engineering approximation). The elevation distribution is the analytic one for near-circular orbits and does not apply to highly eccentric orbits. '
-      : r.s8
-      ? 'NGSO 口径（ITU-R P.618-14 §8）：仰角范围按增量分箱，各增量的可见时间占比 × 该仰角下的超越时间占比再求和；等效仰角 = 使单仰角法给出同一雨衰的仰角，非任何瞬时几何。统计口径为卫星可服务期间。气体/云/闪烁/XPD/降雨噪温按该等效仰角求值（雨衰等效，属工程近似）。仰角分布为近圆轨道解析式，不适用于大偏心率轨道。'
-      : ''
-    T.note(s8Note + dndNote, 3)
+    if (r.warning) T.note(r.warning, 3)
+    if (r.propagation?.scint?.status === 'total-only') {
+      T.note(L('式 (48) 外推，仅用于总大气衰减。', 'Equation (48) extrapolated for total attenuation only.'), 3)
+    }
   })
 
   return applyBookFont(wb).xlsx.writeBuffer()

@@ -300,15 +300,15 @@ onMounted(async () => {
 
 // C/XPI 各段的来源标签（source 由引擎 ciXpi.resolveXpd 给出，算式在 term.note 里，挂 title）
 const XPI_SRC = {
-  grd: 'GRD 实测', p618: 'P.618-14 §4.1', manual: '手填',
+  grd: 'GRD 方向图', p618: 'P.618-14 §4.1', manual: '手填',
   axialRatio: '轴比换算', levels: '共/交实测', align: '对准误差'
 }
 const XPI_SEG = { satellite: '卫星天线', earthStation: '地球站天线', rain: '降雨去极化' }
 // 某一段实际按什么来源进的合成；这一段没给（缺失）就是「—」，不写成「手填」
 const xpiSrcOf = (key) => { const t = xpi.result && (xpi.result.terms || []).find((x) => x.key === key); return t ? (XPI_SRC[t.source] || '手填') : '—' }
 // C/XPI 随时间百分比（引擎按 P.618-14 §4.1 逐档算雨致 XPD、其余两段不变）：交给 CDF 图画，横轴 XPI、纵轴 p%
-const xpiCdf = computed(() => ((xpi.curve || []).filter((c) => Number.isFinite(Number(c.xpiDb))).map((c) => ({ pct: c.pct, ciDb: c.xpiDb }))))
-const xpiCdfMark = computed(() => (xpi.rainInfo && xpi.result && Number.isFinite(Number(xpi.rainInfo.pPct)) ? { [xpi.rainInfo.pPct]: xpi.result.xpiDb } : null))
+const xpiCdf = computed(() => ((xpi.curve || []).filter((c) => Number.isFinite(c.xpiDb)).map((c) => ({ pct: c.pct, ciDb: c.xpiDb }))))
+const xpiCdfMark = computed(() => (xpi.rainInfo && xpi.result && Number.isFinite(xpi.rainInfo.pPct) ? { [xpi.rainInfo.pPct]: xpi.result.xpiDb } : null))
 
 // ─── 地球站方向图（C/ASI）的悬停口径与读数 ───
 const ES_PATTERN_TIP = '下行收信站用。ITU-R S.465-6：协调与干扰评估用参考方向图（缺省）；RR 附录 8 附件 3：附录 8 规定的地球站方向图；ITU-R S.580-6：新建天线的设计目标，D/λ < 50 不适用；旧版：AP8 分段 + S.580 旁瓣（平台 v1.5.3 及之前的包络），近旁瓣比附录 8 附件 3 低 3–9 dB'
@@ -548,24 +548,24 @@ const run = () => {
 
           <div class="ci-bcol">
             <h3>收信链（下行）</h3>
-            <div class="srow"><label>口径</label><input v-model.number="site.rxDiameterM" class="ci" type="number" step="0.1" /><span class="u">m</span></div>
-            <div class="srow"><label>效率</label><input v-model.number="site.rxEfficiency" class="ci" type="number" /><span class="u">%</span></div>
+            <div class="srow"><label>天线直径</label><input v-model.number="site.rxDiameterM" class="ci" type="number" step="0.1" /><span class="u">m</span></div>
+            <div class="srow"><label>口径效率</label><input v-model.number="site.rxEfficiency" class="ci" type="number" /><span class="u">%</span></div>
             <div class="srow"><label>频率</label><input v-model.number="site.rxFreqGHz" class="ci" type="number" step="0.01" /><span class="u">GHz</span></div>
           </div>
 
           <div v-if="mode === 'asi'" class="ci-bcol">
             <h3>发信链（上行）</h3>
-            <div class="srow"><label>口径</label><input v-model.number="site.txDiameterM" class="ci" type="number" step="0.1" /><span class="u">m</span></div>
-            <div class="srow"><label>效率</label><input v-model.number="site.txEfficiency" class="ci" type="number" /><span class="u">%</span></div>
+            <div class="srow"><label>天线直径</label><input v-model.number="site.txDiameterM" class="ci" type="number" step="0.1" /><span class="u">m</span></div>
+            <div class="srow"><label>口径效率</label><input v-model.number="site.txEfficiency" class="ci" type="number" /><span class="u">%</span></div>
             <div class="srow"><label>频率</label><input v-model.number="site.txFreqGHz" class="ci" type="number" step="0.01" /><span class="u">GHz</span></div>
-            <div class="srow"><label>功放</label><input v-model.number="site.txPowerW" class="ci" type="number" /><span class="u">W</span></div>
-            <div class="srow"><label>馈损</label><input v-model.number="site.txFeederLossDb" class="ci" type="number" step="0.1" /><span class="u">dB</span></div>
+            <div class="srow"><label>功放输出功率</label><input v-model.number="site.txPowerW" class="ci" type="number" /><span class="u">W</span></div>
+            <div class="srow"><label>馈线损耗</label><input v-model.number="site.txFeederLossDb" class="ci" type="number" step="0.1" /><span class="u">dB</span></div>
           </div>
 
           <div class="ci-bcol">
             <h3>本链路载波</h3>
             <div v-if="mode === 'asi'" class="srow"><label>卫星轨位</label><input v-model.number="carrier.satLonDeg" class="ci" type="number" step="0.1" /><span class="u">°E</span></div>
-            <div class="srow"><label>EIRP</label><input v-model.number="carrier.eirpDbW" class="ci" type="number" step="0.1" /><span class="u">dBW</span></div>
+            <div class="srow"><label>载波 EIRP</label><input v-model.number="carrier.eirpDbW" class="ci" type="number" step="0.1" /><span class="u">dBW</span></div>
             <div class="srow"><label>占用带宽</label><input v-model.number="carrier.bandwidthHz" class="ci" type="number" /><span class="u">Hz</span></div>
             <div class="srow"><label>下行极化</label>
               <select v-model="carrier.dnPolarization" class="ci"><option>H</option><option>V</option><option>L</option><option>R</option></select><span class="u"></span>
@@ -639,7 +639,7 @@ const run = () => {
             <div class="ci-split-l">
               <h3>下行逐源明细</h3>
               <table class="ci-tb res">
-                <thead><tr><th>干扰星</th><th class="n">拓扑角 °</th><th class="n">经度差 °</th><th class="n">G(θ) dBi</th><th class="n">鉴别度 dB</th><th class="n">极化 dB</th><th class="n">C/I dB</th><th class="n">占比</th></tr></thead>
+                <thead><tr><th>干扰星</th><th class="n">站心夹角 °</th><th class="n">经度差 °</th><th class="n">G(θ) dBi</th><th class="n">方向鉴别度 dB</th><th class="n">极化隔离度 dB</th><th class="n">C/I dB</th><th class="n">占比</th></tr></thead>
                 <tbody>
                   <tr
                     v-for="s in (asi.result.downlink && asi.result.downlink.sources) || []" :key="s.id"
@@ -659,7 +659,7 @@ const run = () => {
 
               <h3>上行逐源明细</h3>
               <table class="ci-tb res">
-                <thead><tr><th>干扰源</th><th class="n">离轴角 °</th><th class="n">离轴 EIRP 密度 dBW/Hz</th><th class="n">极化 dB</th><th class="n">C/I dB</th><th class="n">占比</th></tr></thead>
+                <thead><tr><th>干扰源</th><th class="n">离轴角 °</th><th class="n">离轴 EIRP 谱密度 dBW/Hz</th><th class="n">极化隔离度 dB</th><th class="n">C/I dB</th><th class="n">占比</th></tr></thead>
                 <tbody>
                   <tr
                     v-for="s in (asi.result.uplink && asi.result.uplink.sources) || []" :key="s.id + 'u'"
@@ -849,14 +849,14 @@ const run = () => {
               <div class="srow"><button class="ci-btn" :disabled="!currentAntenna" @click="I.sampleXpiFromGrd()">在本站取值</button></div>
             </div>
             <div v-else class="ci-form">
-              <div class="srow"><label>卫星侧 XPI</label><input v-model.number="xpi.satManualDb" class="ci" type="number" step="0.5" /><span class="u">dB</span></div>
+              <div class="srow"><label>卫星天线 XPD</label><input v-model.number="xpi.satManualDb" class="ci" type="number" step="0.5" /><span class="u">dB</span></div>
             </div>
           </div>
 
           <div class="ci-sub">
             <h3>② 地球站天线</h3>
             <div class="ci-radios">
-              <label><input v-model="xpi.esMode" type="radio" value="manual" />直接填 XPI</label>
+              <label><input v-model="xpi.esMode" type="radio" value="manual" />直接填 XPD</label>
               <label><input v-model="xpi.esMode" type="radio" value="axialRatio" />由轴比换算（圆极化）</label>
               <label><input v-model="xpi.esMode" type="radio" value="levels" />由实测共/交极化电平</label>
             </div>
@@ -868,14 +868,14 @@ const run = () => {
               <div class="srow"><label>交叉极化电平</label><input v-model.number="xpi.esXpolDb" class="ci" type="number" step="0.1" /><span class="u">dB</span></div>
             </div>
             <div v-else class="ci-form">
-              <div class="srow"><label>地球站侧 XPI</label><input v-model.number="xpi.earthStationDb" class="ci" type="number" step="0.5" /><span class="u">dB</span></div>
+              <div class="srow"><label>地球站天线 XPD</label><input v-model.number="xpi.earthStationDb" class="ci" type="number" step="0.5" /><span class="u">dB</span></div>
             </div>
             <div class="ci-form gap-t">
               <div class="srow"><label class="ci-chk"><input v-model="xpi.esAlignOn" type="checkbox" />再计极化对准误差</label></div>
               <div v-if="xpi.esAlignOn" class="srow"><label>对准误差 τ</label><input v-model.number="xpi.esAlignDeg" class="ci" type="number" step="0.1" min="0" max="89" /><span class="u">°</span></div>
             </div>
             <p v-if="xpi.esTerm" class="ci-derived">
-              地球站侧 XPI = <b>{{ f(xpi.esTerm.db) }}</b> dB
+              地球站天线 XPD = <b>{{ f(xpi.esTerm.db) }}</b> dB
               <span v-if="xpi.esTerm.note">· {{ xpi.esTerm.note }}</span>
             </p>
             <p v-else class="ci-derived off">本段无有效值，不计入合成。</p>
@@ -889,7 +889,7 @@ const run = () => {
             </div>
             <!-- 计算用的站址 / 轨位 / 频率 / 极化与「本站与本链路」是同一份；站址在卫星侧取 GRD 时已摆在上面，这里不重复 -->
             <div v-if="xpi.rainSource === 'p618'" class="ci-form">
-              <div class="srow" title="年时间百分比：雨致 XPD 在 p% 的时间内劣于该值"><label>时间百分比 p</label><input v-model.number="xpi.rainPct" class="ci" type="number" step="0.001" min="0.001" max="5" /><span class="u">%</span></div>
+              <div class="srow" title="ITU-R P.618-14 §4.1 式 (75)，年内雨致 XPD 低于该值的时间百分比"><label>时间百分比 p</label><select v-model.number="xpi.rainPct" class="ci"><option v-for="p in [0.001, 0.01, 0.1, 1]" :key="p" :value="p">{{ p }}</option></select><span class="u">%</span></div>
               <div class="srow"><label>链路方向</label>
                 <select v-model="xpi.rainDir" class="ci"><option value="down">下行</option><option value="up">上行</option></select><span class="u"></span>
               </div>
@@ -924,7 +924,7 @@ const run = () => {
           <div :class="{ 'ci-split': xpiCdf.length > 1 }">
             <div class="ci-split-l">
               <table class="ci-tb res">
-                <thead><tr><th>分段</th><th class="n">XPI dB</th><th>来源</th><th class="n">占总干扰</th></tr></thead>
+                <thead><tr><th>分段</th><th class="n">XPD dB</th><th>来源</th><th class="n">干扰功率占比</th></tr></thead>
                 <tbody>
                   <tr v-for="t in xpi.result.terms" :key="t.key">
                     <td>{{ t.label }}</td>
@@ -1022,7 +1022,7 @@ const run = () => {
               <div class="srow"><label>最低仰角</label><input v-model.number="ngso.minElevDeg" class="ci" type="number" step="0.5" /><span class="u">°</span></div>
               <div class="srow"><label>时窗</label><input v-model.number="ngso.horizonH" class="ci" type="number" step="0.5" /><span class="u">h</span></div>
               <div class="srow"><label>步长</label><input v-model.number="ngso.stepSec" class="ci" type="number" step="0.1" /><span class="u">s</span></div>
-              <div class="srow"><label>门限 C/I</label><input v-model.number="ngso.thresholdDb" class="ci" type="number" step="0.5" /><span class="u">dB</span></div>
+              <div class="srow"><label>C/I 门限</label><input v-model.number="ngso.thresholdDb" class="ci" type="number" step="0.5" /><span class="u">dB</span></div>
               <div class="srow"><label>离轴包络</label>
                 <select v-model="ngso.patternKind" class="ci">
                   <option value="average">S.1428（平均，NGSO 用）</option>
@@ -1038,14 +1038,14 @@ const run = () => {
           <div class="ci-sub">
             <h3>噪声与判据</h3>
             <div class="ci-form">
-              <div class="srow"><label>噪声给法</label>
+              <div class="srow"><label>噪声参数</label>
                 <select v-model="ngso.noise.mode" class="ci">
-                  <option value="tsys">系统噪声温度 T_sys</option>
+                  <option value="tsys">系统噪声温度</option>
                   <option value="gt">由 G/T 反推</option>
                 </select><span class="u"></span>
               </div>
-              <div v-if="ngso.noise.mode === 'tsys'" class="srow"><label>T_sys</label><input v-model="ngso.noise.tSysK" class="ci" type="number" step="1" placeholder="留空 = 仅输出 C/I" /><span class="u">K</span></div>
-              <div v-else class="srow" title="T_sys = 10^((G_peak − G/T)/10)，G_peak 为本站天线峰值增益"><label>G/T</label><input v-model="ngso.noise.gOverTdBK" class="ci" type="number" step="0.1" /><span class="u">dB/K</span></div>
+              <div v-if="ngso.noise.mode === 'tsys'" class="srow"><label>系统噪声温度</label><input v-model="ngso.noise.tSysK" class="ci" type="number" step="1" placeholder="留空 = 仅输出 C/I" /><span class="u">K</span></div>
+              <div v-else class="srow" title="T_sys = 10^((G_peak − G/T)/10)，G_peak 为本站天线峰值增益"><label>接收系统 G/T</label><input v-model="ngso.noise.gOverTdBK" class="ci" type="number" step="0.1" /><span class="u">dB/K</span></div>
               <div class="srow" title="仅用于「越限时间占比」的统计"><label>C/I 门限</label><input v-model="ngso.criteria.ciDb" class="ci" type="number" step="0.5" placeholder="留空 = 不统计" /><span class="u">dB</span></div>
               <div class="srow" title="门限数值须依 ITU-R S.1323 与具体协调场景确定"><label>I/N 门限</label><input v-model="ngso.criteria.iOverNDb" class="ci" type="number" step="0.1" placeholder="留空 = 不统计" /><span class="u">dB</span></div>
               <div class="srow" title="ΔT/T 与 I/N 为同一比值的两种表达"><label>ΔT/T 门限</label><input v-model="ngso.criteria.deltaTOverTPct" class="ci" type="number" step="0.5" placeholder="留空 = 不统计" /><span class="u">%</span></div>
@@ -1054,17 +1054,17 @@ const run = () => {
             <h3>可用度合成</h3>
             <div class="ci-form">
               <div class="srow"><label class="ci-chk"><input v-model="ngso.rain.on" type="checkbox" />合成可用度</label></div>
-              <div class="srow" title="C/(N+I) 低于该值判为不可用"><label>可用门限</label><input v-model.number="ngso.rain.thresholdDb" class="ci" type="number" step="0.5" /><span class="u">dB</span></div>
-              <div class="srow" title="干扰路径与本站路径的仰角不同，默认不施加雨衰（保守口径）"><label>干扰路径雨衰</label>
+              <div class="srow" title="C/(N+I) 低于该值判为不可用"><label>C/(N+I) 门限</label><input v-model.number="ngso.rain.thresholdDb" class="ci" type="number" step="0.5" /><span class="u">dB</span></div>
+              <div class="srow" title="干扰路径与本站路径的仰角不同，默认不施加总大气衰减"><label>干扰路径衰减</label>
                 <select v-model="ngso.rain.applyToInterference" class="ci">
                   <option value="none">不施加（保守）</option>
                   <option value="same">按同路径等量施加</option>
                 </select><span class="u"></span>
               </div>
-              <div class="srow"><button class="ci-btn" :disabled="busy" @click="I.loadRainCdf()">取雨衰分布</button></div>
+              <div class="srow"><button class="ci-btn" :disabled="busy" @click="I.loadRainCdf()">获取总大气衰减分布</button></div>
             </div>
-            <p v-if="ngso.rain.cdfInfo" class="ci-note sm">雨衰分布：{{ ngso.rain.cdfInfo }}</p>
-            <p v-else-if="ngso.rain.on" class="ci-note sm">尚未取雨衰分布。</p>
+            <p v-if="ngso.rain.cdfInfo" class="ci-note sm" title="50% 以外按末档代表路径的晴空气体吸收衰减计算">总大气衰减分布：{{ ngso.rain.cdfInfo }}</p>
+            <p v-else-if="ngso.rain.on" class="ci-note sm">暂无总大气衰减分布。</p>
           </div>
 
           <!-- ============ 历元编排 ============ -->
@@ -1101,7 +1101,7 @@ const run = () => {
                   <option value="none">各向同性满 EIRP（上界包络）</option>
                   <option value="s1528">ITU-R S.1528 参考方向图</option>
                   <option value="gaussian">高斯主瓣近似</option>
-                  <option value="grd">GRD 实测方向图</option>
+                  <option value="grd">GRD 方向图方向图</option>
                 </select><span class="u"></span>
               </div>
               <div v-if="ngso.satPattern.mode !== 'none'" class="srow"><label>波束指向</label>
@@ -1111,7 +1111,7 @@ const run = () => {
                   <option value="worst">始终指向本站（上界）</option>
                 </select><span class="u"></span>
               </div>
-              <div class="srow" title="同频复用系数 × 波束时隙占空，线性作用于每颗干扰星的功率"><label>同频占空</label><input v-model.number="ngso.satPattern.coFreqFactor" class="ci" type="number" step="0.05" min="0.001" max="1" /><span class="u"></span></div>
+              <div class="srow" title="同频复用系数 × 波束时隙占空，线性作用于每颗干扰星的功率"><label>同频占空因子</label><input v-model.number="ngso.satPattern.coFreqFactor" class="ci" type="number" step="0.05" min="0.001" max="1" /><span class="u"></span></div>
               <template v-if="ngso.satPattern.mode === 's1528'">
                 <div class="srow"><label>S.1528 分节</label>
                   <select v-model="ngso.satPattern.s1528Section" class="ci">
@@ -1181,8 +1181,8 @@ const run = () => {
               </template>
               <template v-else><b class="kpi-short">样本不足</b><i>需 ≥ {{ ngSup(0.1) ? ngSup(0.1).needSamples.toLocaleString('en-US') : '—' }} 样本</i></template>
             </div>
-            <div class="ci-kpi"><span>C/I 最差</span><b>{{ f(ngso.result.worstCiDb, 1) }}</b><i>dB</i></div>
-            <div class="ci-kpi"><span>服务可用度</span><b>{{ f(ngso.result.availabilityPct, 2) }}</b><i>%</i></div>
+            <div class="ci-kpi"><span>最小 C/I</span><b>{{ f(ngso.result.worstCiDb, 1) }}</b><i>dB</i></div>
+            <div class="ci-kpi"><span>服务星可见时间占比</span><b>{{ f(ngso.result.availabilityPct, 2) }}</b><i>%</i></div>
             <div class="ci-kpi"><span>in-line</span><b>{{ ngso.result.inlineCount }}</b><i>次 / {{ f(ngso.result.horizonSec / 3600, 1) }} h</i></div>
           </div>
 
@@ -1237,13 +1237,13 @@ const run = () => {
               <h3>CDF 分位</h3>
               <table class="ci-tb res">
                 <thead><tr>
-                  <th class="n">超越时间</th><th class="n">C/I dB</th>
-                  <th v-if="ngso.result.epochStats" class="n">95% 区间</th>
+                  <th class="n" title="C/I 和 C/(N+I) 取下尾，I/N 和 ΔT/T 取上尾">时间百分比</th><th class="n">C/I dB</th>
+                  <th v-if="ngso.result.epochStats" class="n">95% 区间半宽 dB</th>
                   <th class="n">有效样本</th>
                   <th v-if="ngso.result.iOverN" class="n" title="I/N 越大越劣，取自分布高端">I/N dB</th>
-                  <th v-if="ngso.result.cOverNI" class="n" title="链路口径">C/(N+I) dB</th>
+                  <th v-if="ngso.result.cOverNI" class="n" title="载波功率与噪声及干扰功率之和的比值">C/(N+I) dB</th>
                   <th v-if="ngso.result.deltaTOverT" class="n" title="与 I/N 为同一比值的百分数表达">ΔT/T %</th>
-                  <th class="n">年折合 (min/年)</th>
+                  <th class="n">年折合时间 (min/年)</th>
                 </tr></thead>
                 <tbody>
                   <tr v-for="[k, v] in ngPctRows" :key="k" :class="{ 'pct-none': v === null, 'pct-weak': ngSup(k) && ngSup(k).weak }">
@@ -1308,7 +1308,7 @@ const run = () => {
               <template v-if="ngso.result.perGroup && ngso.result.perGroup.length">
                 <h3>单源分解</h3>
                 <table class="ci-tb res">
-                  <thead><tr><th>干扰星座</th><th class="n">星数</th><th class="n">聚合份额</th><th class="n">时均 I₀ dBW/Hz</th><th class="n">单入最坏 dBW/Hz</th><th>最坏时刻</th></tr></thead>
+                  <thead><tr><th>干扰星座</th><th class="n">星数</th><th class="n">聚合份额</th><th class="n">时均 I₀ dBW/Hz</th><th class="n">单星最大 I₀ dBW/Hz</th><th>峰值时刻</th></tr></thead>
                   <tbody>
                     <tr v-for="g in ngso.result.perGroup" :key="g.id">
                       <td data-i18n-skip>{{ g.name }}</td>
@@ -1328,7 +1328,7 @@ const run = () => {
               <template v-if="ngso.result.breach && (ngso.result.breach.ciPct != null || ngso.result.breach.iOverNPct != null || ngso.result.breach.deltaTPct != null)">
                 <h3>越限时间占比</h3>
                 <table class="ci-tb res">
-                  <thead><tr><th>判据</th><th class="n">门限</th><th class="n">越限时间</th><th class="n">年折合 (min/年)</th></tr></thead>
+                  <thead><tr><th>判据</th><th class="n">门限</th><th class="n">越限时间</th><th class="n">年折合时间 (min/年)</th></tr></thead>
                   <tbody>
                     <tr v-if="ngso.result.breach.ciPct != null">
                       <td>C/I</td><td class="num">&lt; {{ ngso.result.breach.criteria.ciDb }} dB</td>
@@ -1354,15 +1354,15 @@ const run = () => {
                 <table class="ci-tb res">
                   <thead><tr><th>口径</th><th class="n">可用度</th><th class="n">年不可用 (h/年)</th></tr></thead>
                   <tbody>
-                    <tr><td>仅雨衰</td><td class="num">{{ f(ngso.result.availability.noInterferencePct, 4) }}%</td><td class="dim num">{{ f((100 - ngso.result.availability.noInterferencePct) / 100 * 8760, 2) }}</td></tr>
+                    <tr><td>不计干扰</td><td class="num">{{ f(ngso.result.availability.noInterferencePct, 4) }}%</td><td class="dim num">{{ f((100 - ngso.result.availability.noInterferencePct) / 100 * 8760, 2) }}</td></tr>
                     <tr class="strong"><td>计入干扰</td><td class="num">{{ f(ngso.result.availability.withInterferencePct, 4) }}%</td><td class="dim num">{{ f((100 - ngso.result.availability.withInterferencePct) / 100 * 8760, 2) }}</td></tr>
-                    <tr><td>所需补偿余量</td><td class="num">{{ f(ngso.result.availability.extraMarginDb, 2) }} dB</td><td class="dim num"></td></tr>
+                    <tr><td>干扰补偿余量</td><td class="num">{{ f(ngso.result.availability.extraMarginDb, 2) }} dB</td><td class="dim num"></td></tr>
                   </tbody>
                 </table>
                 <p class="ci-note sm">
                   门限 C/(N+I) = {{ ngso.result.availability.thresholdDb }} dB；
-                  干扰路径雨衰{{ ngso.result.availability.applyToInterference === 'same' ? '按等量施加' : '不施加' }}；
-                  雨致噪温抬升{{ ngso.result.availability.noiseRiseIncluded ? '已计入' : '未计入' }}。
+                  干扰路径衰减{{ ngso.result.availability.applyToInterference === 'same' ? '按等量施加' : '不施加' }}；
+                  天空噪声温度增量{{ ngso.result.availability.noiseRiseIncluded ? '已计入' : '未计入' }}。
                 </p>
               </template>
 
@@ -1444,9 +1444,9 @@ const run = () => {
 /* 参数行（controls.css 的 .srow：标签 + 控件 + 单位 .u）。本站与本链路输入带与各页表单同一种画法；
    没有单位的行也留一个空 .u，控件右沿才对得齐。标签列宽是下限，长标签自己撑开 */
 .ci-band .srow, .ci-form .srow, .ci-currow { font-size: var(--fs-3); }
-.ci-band .srow { --srow-lab: 56px; margin-bottom: 3px; }
+.ci-band .srow { --srow-lab: 6.5em; margin-bottom: 3px; }
 .ci-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 300px)); gap: 4px 26px; }
-.ci-form .srow { --srow-lab: 92px; }
+.ci-form .srow { --srow-lab: max(92px, 8.5em); }
 .ci-form .srow.wide { grid-column: 1 / -1; }
 .ci-form .srow.wide > .ci { flex: 0 1 380px; }
 .ci-form.gap-t { margin-top: 6px; }

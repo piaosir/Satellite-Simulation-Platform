@@ -48,9 +48,9 @@ console.log('=== 显示单位自适应测试 ===\n');
 {
   const segs = [{
     title: 't', cols: 3, rows: [
-      { kind: 'ref', label: '载波带宽', up: '2457.60', down: '', total: '', unit: 'kHz' },
+      { kind: 'ref', label: '分配带宽', up: '2457.60', down: '', total: '', unit: 'kHz' },
       { kind: 'ref', label: '功放建议值(W)', up: '0.50', down: '', total: '', unit: 'W' },
-      { kind: 'ref', label: '功放实际输出', up: '-3.01', down: '', total: '', unit: 'dBW' },
+      { kind: 'ref', label: '功放工作输出功率', up: '-3.01', down: '', total: '', unit: 'dBW' },
       { kind: 'base', label: '功放建议功率', up: '-3.01', down: '', total: '', unit: 'dBW' },
       { kind: 'sub', label: '到达卫星载波电平 C', up: '', down: '-120.55', total: '', unit: 'dBW' },
       { kind: 'ref', label: '最大多普勒', up: '350.00', down: '1200.00', total: '', unit: 'kHz' },
@@ -78,8 +78,8 @@ console.log('=== 显示单位自适应测试 ===\n');
   });
   const rows = [];
   for (const s of segs) for (const row of s.rows) rows.push(row);
-  const bw = rows.find((row) => row.key === '载波带宽');
-  ok('GEO 瀑布载波带宽 36000 kHz→36 MHz', bw && bw.unit === 'MHz' && bw.up === '36', bw && `${bw.up} ${bw.unit}`);
+  const bw = rows.find((row) => row.key === '分配带宽');
+  ok('GEO 瀑布分配带宽 36000 kHz→36 MHz', bw && bw.unit === 'MHz' && bw.up === '36', bw && `${bw.up} ${bw.unit}`);
   // v1.4.6 段重整：旧「功率谱·增益与噪声」里的『功放建议功率(W)』与「可用度与资源」里的
   // 『功放建议值(W)』本是同一个字段（paRecommendation）列了两遍，已合并进 §9 资源占用这一处。
   const pa = rows.find((row) => row.key === '功放建议值(W)');
@@ -102,8 +102,8 @@ console.log('=== 显示单位自适应测试 ===\n');
   for (const s of segs) for (const row of s.rows) rows.push(row);
   const pa = rows.find((row) => row.key === '功放建议值(W)');
   ok('微瓦级功放瀑布换 mW 档且未塌成 0', pa && pa.unit === 'mW' && parseFloat(pa.up) > 0, pa && `${pa.up} ${pa.unit}`);
-  const paDbm = rows.find((row) => row.key === '功放实际输出');
-  ok('独立行功放实际输出 dBW→dBm', paDbm && paDbm.unit === 'dBm', paDbm && `${paDbm.up} ${paDbm.unit}`);
+  const paDbm = rows.find((row) => row.key === '功放工作输出功率');
+  ok('独立行功放工作输出功率 dBW→dBm', paDbm && paDbm.unit === 'dBm', paDbm && `${paDbm.up} ${paDbm.unit}`);
 
   // ⑥ 机读数值不变式（报表铺路层）：屏幕显示串与行上挂的 num 必须永远是同一个数。
   // 这条一挂就说明有人只改了显示层没改 num（换档、回填、格式化都是嫌疑），
@@ -140,7 +140,7 @@ console.log('=== 显示单位自适应测试 ===\n');
         uplinkCN: '12.00', downlinkCN: '10.00', carrierTotalCN: '7.50',
         uplinkRainAttenuation: '3.50', downlinkRainAttenuationResult: '7.60',
         gOverTdegradationResult: '2.90',
-        uplinkPowerRatioResult: '10', downlinkPowerRatioResult: '20',  // 下行主导 → 下行雨衰/劣化计入
+        uplinkPowerRatioResult: '10', downlinkPowerRatioResult: '20',  // 下行主导 → 下行降雨衰减/劣化计入
         transponderOutputEIRP: '50.00', downlinkFSLResult: '206.00', gOverTeResult: '12.90',
         downlinkInterferenceLossResult: '0.00'
       },
@@ -151,15 +151,15 @@ console.log('=== 显示单位自适应测试 ===\n');
     ok('工况对照段存在且为双列', !!w && w.cols === 2 && w.heads.join('/') === '晴空/降雨',
       w && w.cols + ' 列 ' + (w.heads || []).join('/'));
     const up = row('上行 C/(N+I)'), dn = row('下行 C/(N+I)'), tot = row('合成 C/(N+I)');
-    ok('上行晴空 = 降雨 + 上行雨衰', up && up.up === '15.50' && up.down === '12.00',   // 2026-10-14 起级联 / 对照行定两位小数
+    ok('上行晴空 = 降雨 + 上行降雨衰减', up && up.up === '15.50' && up.down === '12.00',   // 2026-10-14 起级联 / 对照行定两位小数
       up && `${up.up} / ${up.down}`);
-    ok('下行晴空 = 降雨 + 下行雨衰 + G/T 劣化', dn && dn.up === '20.50' && dn.down === '10.00',
+    ok('下行晴空 = 降雨 + 下行降雨衰减 + G/T 劣化', dn && dn.up === '20.50' && dn.down === '10.00',
       dn && `${dn.up} / ${dn.down}`);
     // 代价明细行落在「降雨」列
     const cost = (label) => { const x = row(label); return x ? x.down : null; };
-    ok('代价明细逐条列出（上行雨衰 / 下行雨衰 / G-T 劣化）',
-      cost('上行雨衰') === '3.50' && cost('下行雨衰') === '7.60' && cost('G/T 劣化（降雨）') === '2.90',
-      `${cost('上行雨衰')} / ${cost('下行雨衰')} / ${cost('G/T 劣化（降雨）')}`);
+    ok('代价明细逐条列出（上行降雨衰减 / 下行降雨衰减 / G-T 劣化）',
+      cost('上行总衰减增量') === '3.50' && cost('下行总衰减增量') === '7.60' && cost('接收系统 G/T 劣化量') === '2.90',
+      `${cost('上行总衰减增量')} / ${cost('下行总衰减增量')} / ${cost('接收系统 G/T 劣化量')}`);
     const expClear = Math.round((7.5 + (par(15.5, 20.5) - par(12, 10))) * 100) / 100;
     ok('合成晴空以引擎值为锚 + 并联增量', tot && Math.abs(parseFloat(tot.up) - expClear) < 0.011,
       tot && `${tot.up} vs 期望 ${expClear}`);
@@ -193,7 +193,7 @@ console.log('=== 显示单位自适应测试 ===\n');
     en[0].title);
 }
 
-// ⑨ 列头与行名按语言出字（体检 #13）：工况对照段的「晴空 / 降雨」列头与「下行雨衰」等行名，Excel / Word / PDF
+// ⑨ 列头与行名按语言出字（体检 #13）：工况对照段的「晴空 / 降雨」列头与「下行降雨衰减」等行名，Excel / Word / PDF
 //    三个出口都直接拿 seg.heads 与 row.label 印，英文报表里不许漏成中文。
 //    再生式单跳（上行 / 下行）的时延行只讲本跳：叫「链路时延(单程)」，读 linkDelayResult（窗口已纠成本跳单程），
 //    RTT 按同一个数 ×2；NGSO 弯管那一行仍是「单程·端到端」（体检 #11）。
@@ -212,7 +212,7 @@ console.log('=== 显示单位自适应测试 ===\n');
   ok('工况对照列头：中文「晴空 / 降雨」', wz && wz.heads.join('/') === '晴空/降雨', wz && wz.heads.join('/'));
   ok('工况对照列头：英文按语言出字', we && we.heads.join('/') === 'Clear Sky/Rain', we && we.heads.join('/'));
   const left = we ? we.rows.filter((x) => HAN.test(x.label)).map((x) => x.label) : ['(没有工况对照段)'];
-  ok('工况对照英文段：行名无中文残留（含「下行雨衰」）', left.length === 0, left.join(', '));
+  ok('工况对照英文段：行名无中文残留（含「下行降雨衰减」）', left.length === 0, left.join(', '));
 
   // 再生式单跳：上行 / 下行各一份，中英两版
   const regen = (linkType, lang) => buildWaterfallSegments({
@@ -250,9 +250,9 @@ console.log('=== 显示单位自适应测试 ===\n');
   ok('pickColumn 锁定时 dBW 也不转 dBm', au.pickColumn([-3.01, -12.5], 'dBW') === null);
   const segs = [{
     title: 't', cols: 1, rows: [
-      { kind: 'ref', label: '载波带宽', up: '2457.60', num: 2457.6, unit: 'kHz' },
+      { kind: 'ref', label: '分配带宽', up: '2457.60', num: 2457.6, unit: 'kHz' },
       { kind: 'ref', label: '功放建议值(W)', up: '0.50', num: 0.5, unit: 'W' },
-      { kind: 'ref', label: '功放实际输出', up: '-3.01', num: -3.01, unit: 'dBW' }
+      { kind: 'ref', label: '功放工作输出功率', up: '-3.01', num: -3.01, unit: 'dBW' }
     ]
   }];
   au.adaptSegments(segs);
@@ -267,7 +267,7 @@ console.log('=== 显示单位自适应测试 ===\n');
   });
   const rows = [];
   for (const sg of wf) for (const row of sg.rows) rows.push(row);
-  const bw = rows.find((row) => row.key === '载波带宽');
+  const bw = rows.find((row) => row.key === '分配带宽');
   ok('GEO 瀑布缺省锁定：36000 kHz 原样', bw && bw.unit === 'kHz' && bw.up === '36000.00', bw && (bw.up + ' ' + bw.unit));
   const pa = rows.find((row) => row.key === '功放建议值(W)');
   ok('GEO 瀑布缺省锁定：0.5 W 原样、标签不改', pa && pa.unit === 'W' && pa.label === '功放建议值(W)', pa && (pa.up + ' ' + pa.unit));

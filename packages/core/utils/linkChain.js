@@ -212,6 +212,7 @@ function buildUpHopParams(chain, es, sat, hop, carrier) {
   // 上行真参数
   lp.centerFrequency = hop.frequency;
   lp.uplinkPolarization = hop.polarization || 'V';
+  lp.uplinkTilt = hop.tilt;
   lp.distanceMode = 'slantRange';
   lp.slantRange = hop.slantRange;
   lp.minElevation = hop.elevation;
@@ -249,6 +250,7 @@ function buildDnHopParams(chain, sat, es, hop, carrier) {
   // 下行真参数
   lp.rxCenterFrequency = hop.frequency;
   lp.downlinkPolarization = hop.polarization || 'H';
+  lp.downlinkTilt = hop.tilt;
   lp.rxDistanceMode = 'slantRange';
   lp.rxSlantRange = hop.slantRange;
   lp.rxMinElevation = hop.elevation;
@@ -590,14 +592,10 @@ function computeLinkChain(chain) {
               : `段 ${s + 1} 起点电平缺失（卫星「${startNode.name || ''}」须填下行 EIRP）`
           };
         }
-        // 传播项三行：FSL 与雨衰各占一行（前者是几何、后者是这条链的可用度代价，都要单看），
-        // 大气 / 云 / 附加三项合并成「其他传播衰减」一行——它们在工程上是同一类小额常态损耗，
-        // 逐项摆开只是把级联列拉长两行，分项数值照旧在右侧「逐跳几何与时延」段逐条可查。
-        // ★ 只并显示、不并计算：arrive 仍按原式逐项相减，出参逐位不变。
         ledger.push({ kind: 'loss', seg: s, label: '自由空间损耗', value: rec.fsl, unit: 'dB' });
-        ledger.push({ kind: 'loss', seg: s, label: '雨衰 P.618', value: rec.rain, unit: 'dB' });
-        ledger.push({ kind: 'loss', seg: s, label: '其他传播衰减', value: rec.atm + rec.cloud + rec.misc, unit: 'dB' });
-        const arrive = level - rec.fsl - rec.atm - rec.rain - rec.cloud - rec.misc;
+        ledger.push({ kind: 'loss', seg: s, label: '总大气衰减', value: rec.totalAtten, unit: 'dB' });
+        ledger.push({ kind: 'loss', seg: s, label: '其他路径损耗', value: rec.misc, unit: 'dB' });
+        const arrive = level - rec.fsl - rec.totalAtten - rec.misc;
         ledger.push({ kind: 'chk', seg: s, label: '到达载波电平 C', value: arrive, unit: 'dBW' });
         // —— 接收 G/T ——
         const gtRx = (rec.type === 'up') ? rec.gtSat : (rec.gt - rec.gtDeg);
@@ -885,9 +883,16 @@ function computeLinkChain(chain) {
       distanceResult: fx(r.distanceKm, 2),
       delayResult: fx(r.delayMs, 3),
       fslResult: fx(r.fsl, 2),
-      atmResult: fx(r.atm, 2),
-      rainResult: fx(r.rain, 2),
-      cloudResult: fx(r.cloud, 2),
+      ...(r.type === 'up' || r.type === 'down' ? { propagation: {
+        AO: r.oxygen, AW: r.water, AG: r.atm, AC: r.cloud, AR: r.rain, AS: r.scint,
+        AT: r.totalAtten, totalPathLoss: r.fsl + r.totalAtten + r.misc
+      } } : {}),
+      oxygenResult: fx(r.oxygen, 4), waterResult: fx(r.water, 4),
+      pathLossResult: fx(r.fsl + (r.totalAtten ?? 0) + r.misc, 3),
+      totalAttenResult: fx(r.totalAtten, 3), scintResult: fx(r.scint, 3),
+      atmResult: fx(r.atm, r.type === 'up' || r.type === 'down' ? 3 : 2),
+      rainResult: fx(r.rain, r.type === 'up' || r.type === 'down' ? 3 : 2), fadeResult: r.fade,
+      cloudResult: fx(r.cloud, r.type === 'up' || r.type === 'down' ? 3 : 2),
       miscResult: fx(r.misc, 2),
       elevationResult: r.elevation === null || r.elevation === undefined ? '' : fx(num(r.elevation), 2),
       availabilityResult: fx(r.availability, 5),
@@ -1087,7 +1092,7 @@ function probeUpHop(chain, es, sat, hop, carrier) {
   const { satParams, linkParams } = buildUpHopParams(chain, es, sat, hop, carrier);
   const r = modeSolver.computeLinkModeNGSO(satParams, linkParams, { mode: 'power', powerW: w });
   if (!r || !r.success) return { ok: false, message: (r && r.message) || '引擎调用失败' };
-  const d = r.data;
+  const d = { ...r.data, ...r.data.exact };
   return {
     ok: true,
     freq: hop.frequency, elevation: hop.elevation,
@@ -1103,8 +1108,9 @@ function probeUpHop(chain, es, sat, hop, carrier) {
     paBackoffDb: (num(d.paRecommendationdBResult) === null || num(d.selectedPowerResult) === null)
       ? null : (num(d.paRecommendationdBResult) - num(d.selectedPowerResult)),
     feederLoss: num(d.feederLossResult),
-    upcMargin: num(d.UPCmarginResult),
+    upcMargin: num(d.UPCmarginResult), fade: d.uplinkFadeResult,
     fsl: numOr(d.uplinkFSLResult, 0),
+    oxygen: d.uplinkOxygenAttenuationResult, water: d.uplinkWaterVapourAttenuationResult,
     atm: numOr(d.uplinkAtmosphericAttenuationResult, 0),
     rain: numOr(d.uplinkRainAttenuation, 0),
     cloud: numOr(d.uplinkCloudAttenuation, 0),
@@ -1119,7 +1125,7 @@ function probeUpHop(chain, es, sat, hop, carrier) {
     noiseBW: num(d.RXnoiseBW),
     thresholdCN: num(d.thresholdCN),
     paDb: num(d.paRecommendationdBResult),
-    carrier: carrierEchoOf(d)
+    carrier: carrierEchoOf(r.data)
   };
 }
 
@@ -1128,11 +1134,12 @@ function probeDnHop(chain, sat, es, hop, carrier) {
   const { satParams, linkParams } = buildDnHopParams(chain, sat, es, hop, carrier);
   const r = modeSolver.computeLinkModeNGSO(satParams, linkParams, { mode: 'margin' });
   if (!r || !r.success) return { ok: false, message: (r && r.message) || '引擎调用失败' };
-  const d = r.data;
+  const d = { ...r.data, ...r.data.exact };
   return {
     ok: true,
     freq: hop.frequency, elevation: hop.elevation,
     fsl: numOr(d.downlinkFSLResult, 0),
+    oxygen: d.downlinkOxygenAttenuationResult, water: d.downlinkWaterVapourAttenuationResult,
     atm: numOr(d.downlinkAtmosphericAttenuationResult, 0),
     rain: numOr(d.downlinkRainAttenuationResult, 0),
     cloud: numOr(d.downlinkCloudAttenuation, 0),
@@ -1157,7 +1164,7 @@ function probeDnHop(chain, sat, es, hop, carrier) {
     availability: num(d.downlinkAvailabilityResult),
     noiseBW: num(d.RXnoiseBW),
     thresholdCN: num(d.thresholdCN),
-    carrier: carrierEchoOf(d)
+    carrier: carrierEchoOf(r.data)
   };
 }
 
@@ -1186,7 +1193,7 @@ function probeIslHop(chain, hop, carrier) {
     thermalCN: num(d.islPerHopThermalCNResult),
     islCI: num(d.islCIResult),
     intfCI: num(d.islCIResult),
-    carrier: carrierEchoOf(d)
+    carrier: carrierEchoOf(r.data)
   };
 }
 

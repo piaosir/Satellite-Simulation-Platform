@@ -1,3 +1,4 @@
+import probability from '../../packages/core/utils/itu/probability.js'
 // 「SLA 建议」的单一真值源（GSO / NGSO / 再生式 / 端到端 四窗共用）。
 //
 // 纯逻辑、零框架依赖（同 lbCustomCols.js 的做法）：packages/core 的 Node 测试直接 import 得动，
@@ -23,7 +24,7 @@
 // 诚实边界：
 //   · 档位扫描钉的是设计点解出来的工作点（与地理场图同口径），回答的是「这套硬件在档 X 还剩
 //     多少余量」，不替用户重解功放；
-//   · MIR 假定 ACM 在同一符号率内切档、且保留同样的系统余量，门限取自用户当前那张（可编辑的）
+//   · MIR 假定 ACM 在同一符号速率内切档、且保留同样的系统余量，门限取自用户当前那张（可编辑的）
 //     MODCOD 表；
 //   · 丢包是门限工况下的上界，不是预测；时延不含地面段与排队；
 //   · 可用度构成里【传播之外】的那几项（发信射频 / 收信射频 / 卫星与载荷 / 基带骨干网）是 SLA 参数，不是算出来的：
@@ -102,9 +103,9 @@ export const SLA_ITEMS = [
   { key: 'visAvail', group: 'avail', label: '互视可用度', labelEn: 'Visibility availability', unit: '%', kind: 'ro', dec: 3, cmp: null, tip: '星间链路的几何互视时间占比（微波与激光同口径），不是雨衰统计' },
   { key: 'sysAvail', group: 'avail', label: '系统可用度', labelEn: 'System availability', labelMonthly: '系统可用度（月）', labelMonthlyEn: 'System availability (monthly)', unit: '%', kind: 'num', dec: 3, cmp: 'gt', tip: '传播可用度 × 发信射频 × 收信射频 × 卫星与载荷（× 基带/骨干网），不是单侧输入列；建议值向下取标准档' },
   { key: 'outageMin', group: 'avail', label: '年中断时长上限', labelEn: 'Annual outage (max)', labelMonthly: '月中断时长上限', labelMonthlyEn: 'Monthly outage (max)', unit: 'min', kind: 'num', dec: 0, cmp: null, tip: '(100 − 采用可用度)/100 × 一个考核周期的分钟数（年 525960 / 月 43830）；随采用可用度变' },
-  { key: 'settledBw', group: 'bw', label: '结算带宽', labelEn: 'Settled bandwidth', unit: 'kHz', kind: 'num', qty: true, cmp: 'lt', tip: '转发器带宽承诺＝max(载波带宽, 功率带宽)' },
-  { key: 'cir', group: 'bw', label: '承诺信息速率 CIR', labelEn: 'Committed information rate (CIR)', unit: 'kbps', kind: 'num', qty: true, cmp: 'gt', tip: '设计可用度下、余量 ≥ 0 时的信息速率' },
-  { key: 'mir', group: 'bw', label: '峰值信息速率 MIR', labelEn: 'Maximum information rate (MIR)', unit: 'kbps', kind: 'num', qty: true, cmp: 'gt', tip: 'ACM 在同一符号率内切到晴空可支撑的最高效率档；保留同样的系统余量。未选 MODCOD 标准时＝CIR' },
+  { key: 'settledBw', group: 'bw', label: '结算带宽', labelEn: 'Settled bandwidth', unit: 'kHz', kind: 'num', qty: true, cmp: 'lt', tip: '转发器带宽承诺＝max(分配带宽, 功率等效带宽)' },
+  { key: 'cir', group: 'bw', label: '承诺信息速率 CIR', labelEn: 'Committed information rate (CIR)', unit: 'kbit/s', kind: 'num', qty: true, cmp: 'gt', tip: '设计可用度下、余量 ≥ 0 时的信息速率' },
+  { key: 'mir', group: 'bw', label: '峰值信息速率 MIR', labelEn: 'Maximum information rate (MIR)', unit: 'kbit/s', kind: 'num', qty: true, cmp: 'gt', tip: 'ACM 在同一符号速率内切到晴空可支撑的最高效率档；保留同样的系统余量。未选 MODCOD 标准时＝CIR' },
   { key: 'owd', group: 'delay', label: '单程时延', labelEn: 'One-way delay', unit: 'ms', kind: 'num', dec: 1, cmp: null, tip: '引擎单程链路时延；不含地面段与排队' },
   { key: 'rtt', group: 'delay', label: '往返时延上限', labelEn: 'Round-trip delay (max)', unit: 'ms', kind: 'num', dec: 0, cmp: 'lt', tip: '⌈2 × (单程 + 处理时延预留) / 10⌉ × 10；处理时延预留是单程口径（发端调制 + 收端解调）' },
   { key: 'jitter', group: 'delay', label: '时延抖动', labelEn: 'Delay jitter', unit: 'ms', kind: 'num', dec: 0, cmp: 'lt', tip: '按运营商入网要求填；IP 业务惯用 ≤ 30–50 ms' },
@@ -115,9 +116,9 @@ export const SLA_ITEMS = [
   { key: 'respond', group: 'ops', label: '故障响应时间', labelEn: 'Response time', unit: 'min', kind: 'num', dec: 0, cmp: null, tip: '合同条款，无计算依据；按运营商入网要求填' },
   { key: 'restore', group: 'ops', label: '故障恢复时间', labelEn: 'Restoration time', unit: 'h', kind: 'num', dec: 1, cmp: null, tip: '合同条款，无计算依据；按运营商入网要求填' },
   { key: 'txFreq', group: 'tx', label: '上行中心频率', labelEn: 'Uplink centre frequency', unit: 'MHz', kind: 'num', dec: 4, cmp: null, tip: '引擎上行中心频率；依据列给 fc ± B/2，引用了频率计划时再附该转发器的频带' },
-  { key: 'txBw', group: 'tx', label: '载波占用带宽', labelEn: 'Occupied bandwidth', unit: 'kHz', kind: 'num', qty: true, cmp: null, tip: '引擎载波分配带宽 = 符号率 × 带宽系数；3GPP NTN 报的是标准栅格上的信道带宽，依据列仅给出其至少须容纳的占用带宽' },
+  { key: 'txBw', group: 'tx', label: '载波占用带宽', labelEn: 'Occupied bandwidth', unit: 'kHz', kind: 'num', qty: true, cmp: null, tip: '引擎载波分配带宽 = 符号速率 × 带宽系数；3GPP NTN 报的是标准栅格上的信道带宽，依据列仅给出其至少须容纳的占用带宽' },
   { key: 'txEirp', group: 'tx', label: '最大 EIRP', labelEn: 'Maximum EIRP', unit: 'dBW', kind: 'num', dec: 2, cmp: 'gt', tip: '发信站晴空 EIRP + UPC 余量 + 容差；容差按运营商入网要求填' },
-  { key: 'txPsd', group: 'tx', label: '最大功率谱密度', labelEn: 'Maximum PSD', unit: 'dBW/4kHz', kind: 'num', dec: 2, cmp: 'gt', tip: '发信站晴空 PSD + UPC 余量 + 容差，参考带宽 4 kHz；PSD 按分配带宽计算；容差按运营商入网要求填' },
+  { key: 'txPsd', group: 'tx', label: '最大上行 EIRP 谱密度', labelEn: 'Maximum uplink EIRP spectral density', unit: 'dBW/(4 kHz)', kind: 'num', dec: 2, cmp: 'gt', tip: '发信站晴空 PSD + UPC 余量 + 容差，参考带宽 4 kHz；PSD 按分配带宽计算；容差按运营商入网要求填' },
   { key: 'txPol', group: 'tx', label: '上行极化', labelEn: 'Uplink polarisation', unit: '', kind: 'text', cmp: null, tip: '引擎上行极化；与所引频率计划不一致时依据列给计划极化' },
   { key: 'txXpd', group: 'tx', label: '极化隔离度下限', labelEn: 'Polarisation isolation (min)', unit: 'dB', kind: 'num', dec: 1, cmp: null, tip: '按运营商入网要求填' },
   { key: 'sunOutage', group: 'excl', label: '日凌预计中断', labelEn: 'Sun outage (predicted)', unit: 'min', kind: 'ro', dec: 1, cmp: null, tip: '春秋分两季合计，判据为收信站 C/N 恶化 ≥ 1 dB（收信站口径与下行频率定窗口）；不参与可用度连乘、不进中断预算' }
@@ -129,21 +130,14 @@ const GROUP_BY_KEY = Object.fromEntries(SLA_GROUPS.map((g) => [g.key, g]))
 export const MIN_PER_YEAR = 365.25 * 24 * 60
 export const MIN_PER_MONTH = MIN_PER_YEAR / 12
 
-/**
- * ITU-R P.841 全球模型：年平均时间百分比 → 最坏月时间百分比 p_w = (p / 0.30)^(1/1.15)。
- * 与雨衰页 rainAttenuation.js 的换算逐字同一条式子。
- * 年 99.8 % → 最坏月 99.297 %；年 99.9 % → 99.615 %；年 99.99 % → 99.948 %。
- * @returns 最坏月可用度 %（入参非法返回 null）
- */
+// P.841-7 Annex 1 (1), (4), global slant paths.
 export function worstMonthAvail(availPct) {
   const a = num(availPct)
-  if (a === null) return null
-  const p = 100 - a
-  if (!(p > 0)) return a
-  return 100 - Math.min(100, Math.pow(p / 0.30, 1 / 1.15))
+  if (a === null || a < 0 || a > 100) return null
+  return 100 - probability.worstMonth(probability.exceedance(a))
 }
 // 10·lg(4000)：dBW/Hz → dBW/4 kHz（运营商与 ITU 惯用的参考带宽）
-const PSD_4K_DB = 36.02
+const PSD_4K_DB = 10 * Math.log10(4000)
 
 // ============ 小工具 ============
 
@@ -482,7 +476,7 @@ function modcodSpec(row, m) {
   return { label: row.label || '', k, esnoTh }
 }
 
-// 3GPP NTN 的 ACM 峰值档：DVB 那套「MIR = 符号率 × 组合效率」用不了 —— snr 行根本没有符号率
+// 3GPP NTN 的 ACM 峰值档：DVB 那套「MIR = 符号速率 × 组合效率」用不了 —— snr 行根本没有符号速率
 // （引擎不出这一列），带宽是 PRB 数定的、速率是 TBS 定的。故改成：把 phy 的 PRB 数 / 子载波间隔 /
 // 重复次数【钉住不动】，只把 MCS 换成表里的每一档，逐档算它的有效门限与信息速率，取晴空扛得住的
 // 那档里速率最高的一条。这与 DVB 那支是同一个判据（占用带宽不变、只切调制编码），只是量换成了物理层的。
@@ -532,7 +526,7 @@ export function pickMir(o) {
   const sr = num(o.symbolRateKsps)
   const margin = num(o.marginDb)
   if (std === 'custom' || !rows.length || esno === null || margin === null) return out
-  // 3GPP NTN 走另一支：它没有符号率这一列（见 pickMirPhy），故 sr 缺失不是退出条件
+  // 3GPP NTN 走另一支：它没有符号速率这一列（见 pickMirPhy），故 sr 缺失不是退出条件
   if (o.phy && String((o.form && o.form.noiseRatioMode) || '') === 'snr') {
     const r = pickMirPhy(rows, o.phy, o.form, esno, margin, cir)
     if (r) { out.mir = r.mir; out.label = r.label }
@@ -726,7 +720,7 @@ function chainAvails(data, rainOnly = false) {
  */
 export function deriveSla(ctx) {
   ctx = ctx || {}
-  const data = ctx.data || null
+  const data = ctx.data ? { ...ctx.data, ...ctx.data.exact } : null
   const ok = ctx.ok !== false
   const params = ctx.params || null
   const form = ctx.carrierForm || {}
@@ -833,7 +827,7 @@ export function deriveSla(ctx) {
         if (wm !== null) {
           // 依据列换成折算那一步：年口径那个数就摆在式子里（档位表的「档位」列仍是它）
           propBasis.length = 0
-          propBasis.push(P('100 − ((100 − ' + (fixed > 0 ? sys / fixed : 100).toFixed(3) + ') / 0.30)^(1/1.15)'))
+          propBasis.push(P('100 − Q(p) × ' + probability.exceedance(fixed > 0 ? sys / fixed : 100).toPrecision(6)))
           if (fixed !== 1) propBasis.push(P('×'), P((fixed * 100).toFixed(3) + ' %'))
           propBasis.push(P('='), P(wm.toFixed(3) + ' %'))
           sys = wm
@@ -870,7 +864,7 @@ export function deriveSla(ctx) {
   }
 
   // ---- 带宽与速率 ----
-  // 结算带宽 = max(载波带宽, 功率等效带宽)，后者 = 功率占用比 × 转发器带宽（引擎 PowerBW 就是这么来的）。
+  // 结算带宽 = max(分配带宽, 功率等效带宽)，后者 = 功率占用率比 × 转发器带宽（引擎 PowerBW 就是这么来的）。
   // 依据列把这一乘也摆出来：只写一个 199.803 kHz，读者无从知道它是占了转发器多大一块功率折出来的。
   const settledParts = (cbw, pr, tbw, pbw) => {
     const cand = [cbw, pbw].filter((v) => v !== null)
@@ -909,18 +903,18 @@ export function deriveSla(ctx) {
   const cir = num(data.infoRateResult)
   const symRate = num(data.symbolRateResult)
   if (cir !== null) {
-    // DVB：信息速率 = 符号率 × 组合效率 k（k = fec·rs·log2M/m，引擎同一个数）。
-    // 3GPP NTN 没有符号率这一列（见 ntnPhy 头注），速率由 TBS / (TTI × N_rep) 定 —— 两条式子都算得平才写。
+    // DVB：信息速率 = 符号速率 × 组合效率 k（k = fec·rs·log2M/m，引擎同一个数）。
+    // 3GPP NTN 没有符号速率这一列（见 ntnPhy 头注），速率由 TBS / (TTI × N_rep) 定 —— 两条式子都算得平才写。
     const basis = []
     const tbs = num(data.phyTbsResult)
     const tti = ntnTtiMs(form.phy)
     const rep = Math.max(1, Math.round(num(data.phyRepResult) || 1))
     if (symRate !== null && symRate > 0) {
-      basis.push(P(symRate.toFixed(2) + ' ksps'), P('×'), P((cir / symRate).toFixed(4)), P('='), P(cir.toFixed(3) + ' kbps'))
+      basis.push(P(symRate.toFixed(2) + ' kBd'), P('×'), P((cir / symRate).toFixed(4)), P('='), P(cir.toFixed(3) + ' kbit/s'))
     } else if (tbs !== null && tti !== null && bal(tbs / (tti * rep), cir)) {
       basis.push(P(tbs + ' bit'), P('/'),
         P(rep > 1 ? '(' + fmtScaled(tti) + ' ms × ' + rep + ')' : fmtScaled(tti) + ' ms'),
-        P('='), P(cir.toFixed(3) + ' kbps'))
+        P('='), P(cir.toFixed(3) + ' kbit/s'))
     }
     put('cir', { basis, suggest: cir })
 
@@ -950,8 +944,8 @@ export function deriveSla(ctx) {
     if (mr.label && form.modcodLabel) mb.push(P(form.modcodLabel), P('→'), P(mr.label))
     else if (mr.label) mb.push(P('→'), P(mr.label))
     // 切得出档就用「=」收尾（前面那截已经把档换过了）；切不出档时门限预算与速率之间不是等号，
-    // 用「→」——「11.02 dB = 2048.000 kbps」是把 dB 和 kbps 划了等号
-    if (mb.length && num(mr.mir) !== null) mb.push(P(mr.label ? '=' : '→'), P(num(mr.mir).toFixed(3) + ' kbps'))
+    // 用「→」——「11.02 dB = 2048.000 kbit/s」是把 dB 和 kbit/s 划了等号
+    if (mb.length && num(mr.mir) !== null) mb.push(P(mr.label ? '=' : '→'), P(num(mr.mir).toFixed(3) + ' kbit/s'))
     put('mir', { basis: mb, suggest: mr.mir })
   }
 
@@ -1096,7 +1090,7 @@ export function deriveSla(ctx) {
         put('txFreq', { basis: fb, suggest: fGhz * 1000 })
       }
       if (bwKHz !== null) {
-        // DVB：分配带宽 = 符号率 × 带宽系数（滚降），照这条式子写。
+        // DVB：分配带宽 = 符号速率 × 带宽系数（滚降），照这条式子写。
         // 3GPP NTN 走 snr 链，这一格报的是【信道带宽】—— 标准栅格上的一档，没有这一乘；
         // 能写的只有「它至少要装下多宽的占用带宽」（引擎的 noiseBw 就是 B_occ）。两者相等时
         // 不写，那等于把建议值抄一遍。
@@ -1104,7 +1098,7 @@ export function deriveSla(ctx) {
         const sr = num(data.symbolRateResult)
         const occ = num(data.noiseBwResult)
         if (sr !== null && sr > 0) {
-          bb.push(P(sr.toFixed(2) + ' ksps'), P('×'), P((bwKHz / sr).toFixed(3)), P('='), P(bwKHz.toFixed(3) + ' kHz'))
+          bb.push(P(sr.toFixed(2) + ' kBd'), P('×'), P((bwKHz / sr).toFixed(3)), P('='), P(bwKHz.toFixed(3) + ' kHz'))
         } else if (occ !== null && occ > 0 && occ < bwKHz - 1e-6) {
           bb.push(P('≥'), P(occ.toFixed(3) + ' kHz'))
         }
@@ -1118,10 +1112,10 @@ export function deriveSla(ctx) {
       //   引擎之外的额外发射能力只有一种：UPC 余量【大于】上行雨衰的那部分（自定义 UPC 档给了更大的抬升空间）。
       //   「设置功放功率」方式下 EIRP 由功放定死、不随雨衰变，这一项恒为 0。取不到或为 0 时依据列不摆 + 0.00。
       const upcRaw = e2e ? num(hop0.upcMarginResult) : num(data.UPCmarginResult)
-      const rainUp = e2e ? num(hop0.rainResult) : num(data.uplinkRainAttenuation)
+      const rainUp = e2e ? num(hop0.fadeResult ?? hop0.rainResult) : num(data.uplinkFadeResult ?? data.uplinkRainAttenuation)
       const modePa = !e2e && !!(params && params.opt && params.opt.mode === 'power')
       const rainRef = rainUp === null ? 0 : Math.max(0, rainUp)
-      const upc = (!modePa && upcRaw !== null && upcRaw > rainRef + 1e-9) ? upcRaw - rainRef : 0
+      const upc = (!modePa && upcRaw !== null && upcRaw > rainRef + 0.0005) ? upcRaw - rainRef : 0
       const eirp = e2e ? num(hop0.stationEirpResult) : num(data.stationEIRPResult)
       if (eirp !== null) {
         const eb = [P(eirp.toFixed(2))]
@@ -1131,9 +1125,9 @@ export function deriveSla(ctx) {
       }
       const psd = e2e ? num(hop0.stationPsdResult) : num(data.stationPSDResult)
       if (psd !== null) {
-        const pb = [P(psd.toFixed(2) + ' dBW/Hz'), P('+'), P(String(PSD_4K_DB))]
+        const pb = [P(psd.toFixed(2) + ' dBW/Hz'), P('+'), P(PSD_4K_DB.toFixed(2))]
         if (upc) pb.push(P('+'), P(upc.toFixed(2)))
-        pb.push(P('+'), P(tol.toFixed(1)), P('='), P((psd + PSD_4K_DB + upc + tol).toFixed(2) + ' dBW/4kHz'))
+        pb.push(P('+'), P(tol.toFixed(1)), P('='), P((psd + PSD_4K_DB + upc + tol).toFixed(2) + ' dBW/(4 kHz)'))
         put('txPsd', { basis: pb, suggest: psd + PSD_4K_DB + upc + tol })
       }
       const pol = e2e ? (hop0.polarizationResult || '') : (data.uplinkPolarizationResult || '')

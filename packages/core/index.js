@@ -61,6 +61,7 @@ function _toArrayBuffer(buf) {
 function loadFullPrecisionData(bufs) {
   bufs = bufs || {};
   const rep = {};
+  if (bufs.mapDir) require('./data/ituMaps.js').setMapDirectory(bufs.mapDir);
   try { if (bufs.rain) { rainRate.setFullPrecisionData(_toArrayBuffer(bufs.rain)); rep.rain = rainRate.isFullDataReady(); } } catch (e) { rep.rain = 'ERR:' + e.message; }
   try { if (bufs.elev) { elevation.setFullPrecisionElevation(_toArrayBuffer(bufs.elev)); rep.elev = elevation.isElevationReady(); } } catch (e) { rep.elev = 'ERR:' + e.message; }
   try { if (bufs.vapor) { waterVaporGrid.setData(_toArrayBuffer(bufs.vapor)); rep.vapor = waterVaporGrid.isReady(); } } catch (e) { rep.vapor = 'ERR:' + e.message; }
@@ -69,13 +70,14 @@ function loadFullPrecisionData(bufs) {
   return rep;
 }
 
-// 按经纬度自动取降雨率(ITU-R P.837，内嵌 0.5° 回退即可用)与海拔(P.1511，全精度数据未注入时返回 null)。
-// 与小程序「经纬度失焦自动填降雨率/海拔」口径一致。
+// ITU-R P.837-8 and P.1511-3. Zero is a valid observation, null is unavailable.
 function geoAutoFill(lat, lon) {
-  const out = {};
-  try { out.rainRate = rainRate.queryRainRate(lat, lon).rainRate; } catch (e) { out.rainRate = null; }
-  try { const el = elevation.queryElevation(lat, lon); out.altitude = (el && el.success) ? el.altitude : null; } catch (e) { out.altitude = null; }
-  return out;
+  const rain = rainRate.queryRainRate(lat, lon);
+  const site = elevation.queryElevation(lat, lon);
+  return {
+    rainRate: rain.success && Number.isFinite(rain.rainRate) ? rain.rainRate : null,
+    altitude: site.success && Number.isFinite(site.altitude) ? site.altitude : null
+  };
 }
 
 // 默认站址（站址经纬度留空时引擎所用的那一组，见 utils/defaultSite.js）的降雨率 / 海拔：

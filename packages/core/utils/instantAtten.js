@@ -1,7 +1,7 @@
 // instantAtten.js — 瞬时链路劣化（实时 / 预报分支的计算内核）
 //
 // 与 rainAttenuation.js 是**并列**关系，不是它的一个选项：
-//   rainAttenuation.js  输入 R0.01% + 可用度 p  →  输出「年 p% 时间不超过的衰减」（气候统计量）
+//   rainAttenuation.js  输入 R₀.₀₁ + 年超越概率 p  →  输出「年 p% 时间超过的衰减」（气候统计量）
 //   instantAtten.js     输入某一时刻的大气状态 →  输出「该时刻的衰减」（瞬时量）
 // 两者共用的只有下面这层纯物理函数（P.676 气体 / P.838 系数 / P.839 雨高 / P.840 云 / 几何），
 // 入口与出参结构刻意不同：本模块的结果对象里根本没有 availability / downtime 这类键，
@@ -13,7 +13,6 @@
 //   · 比衰减     γ_R = k·R^α（P.838-3）。k/α 由雨滴谱与 Mie 散射拟合而来，**本来就是瞬时关系**，
 //                对任意时刻的雨强都成立。统计口径从来不在这一步进来。
 //   · 闪烁 σ     P.618-14 §2.4.1 步骤 1~6。N_wet 由实测 T/湿度按 P.453 算出，
-//                替掉引擎里全球写死的 42（见 linkCalculator.js 的同名函数）。
 // 是模型的那一半：
 //   · **路径积分**。手上是地面（或一格）的雨强，要的是 ∫γ_R dl。这一步没有唯一正确答案，
 //     故做成显式旋钮 pathModel，四档各自的含义写在 PATH_MODELS 里，不藏假设。
@@ -32,9 +31,12 @@ const lc = require('./linkCalculator.js');
 const { cloudMassAbsorptionKL } = require('./itu/p840.js');   // P.840-9 式(12) K_L（瞬时云衰与统计云衰同一系数）
 const { getIsothermHeight } = require('./isothermHeight.js');
 const met = require('./metSnapshot.js');
+const { scintillation } = require('./itu/p618scint.js');
+const { localTilt, altitudeAt } = require('./itu/propagation.js');
+const { rainSlantLength } = require('./itu/p618rain.js');
+const finiteOrNull = v => Number.isFinite(v) ? v : null;
 
 const D2R = Math.PI / 180, R2D = 180 / Math.PI;
-const RE_EFF = 8500;          // 等效地球半径 km（与 linkCalculator 低仰角分支同一常数）
 const RE_GEOM = 6371.0;       // 球面推点用的地球半径 km
 const HR_OFFSET = 0.36;       // P.618-14 §2.2.1.1 雨高 hR = h0 + 0.36 km
 
@@ -116,11 +118,7 @@ function destPoint(latDeg, lonDeg, brgDeg, distKm) {
 
 /** 雨层内的斜路径长 L_s（km）。与 calculateSinglePathRainAttenuation 步骤 3 逐字同式 */
 function slantRainPath(hRkm, altKm, elevDeg) {
-  const dh = hRkm - altKm;
-  if (!(dh > 0)) return 0;
-  const el = elevDeg * D2R, s = Math.sin(el);
-  if (elevDeg >= 5) return dh / s;
-  return (2 * dh) / (Math.sqrt(s * s + 2 * dh / RE_EFF) + s);
+  return rainSlantLength(hRkm - altKm, elevDeg);
 }
 
 /**
@@ -131,6 +129,9 @@ function slantRainPath(hRkm, altKm, elevDeg) {
  *   altKm              海拔（km）
  *   freq               频率（GHz）
  *   pol                'V' | 'H' | 'C'
+ *   tau                当地极化倾角（°）
+ *   waterFraction      水域及沿岸路径比例（0–1），用于低仰角闪烁
+ *   pL                 P.453 折射率梯度概率（%），缺省从地图查询
  *   elevation          仰角（度）。给了 satLon 可缺省，由其反算
  *   azimuth            方位角（度）。field 档需要；给了 satLon 可缺省
  *   satLon             GEO 定点经度（度，选填）——走与链路预算 GSO 同源的球面闭式
@@ -149,13 +150,19 @@ function slantRainPath(hRkm, altKm, elevDeg) {
  */
 function computeInstant(p) {
   p = p || {};
-  const num = (v, d) => { const x = Number(v); return Number.isFinite(x) ? x : d; };
+  const num = (v, d) => { if (v == null || (typeof v === 'string' && !v.trim())) return d; const x = Number(v); return Number.isFinite(x) ? x : d; };
   const lat = num(p.lat), lon = num(p.lon);
   const freq = num(p.freq);
-  const altKm = num(p.altKm, 0);
+  let altKm = num(p.altKm);
   const pol = String(p.pol || 'C').toUpperCase();
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return { error: true, message: '缺少经纬度' };
+  if (Math.abs(lat) > 90) return { error: true, message: '纬度超出范围' };
   if (!Number.isFinite(freq) || freq <= 0) return { error: true, message: '缺少有效频率' };
+
+  if (altKm == null) {
+    try { altKm = altitudeAt(null, lat, lon) / 1000; }
+    catch (error) { return { error: true, message: error.message }; }
+  }
 
   // —— 几何：三条来路，「给得越具体越优先」——
   //   ① elevation/azimuth 直接给：逐格成图时由调用方先算好回填（省掉每格重算，且可先判可见再决定跑不跑引擎）
@@ -189,28 +196,37 @@ function computeInstant(p) {
   // 星在地平线以下：这一格对该星根本没有链路，不出衰减数（画图时该留空，不该画成 0 dB）
   if (elevation <= 0) return { error: true, message: '该点对此卫星仰角 ≤ 0°（不可见）', elevation };
 
+  if (elevation > 90) return { error: true, message: '仰角超出范围' };
+
   // —— 气象派生量 ——
   const d = met.derive(p.met, altKm);
   const warn = d.warn.slice();
 
   // ① 气体吸收（P.676-13 瞬时法：θ ≥ 5° Annex 2 §1.1 + §2.1，θ < 5° Annex 1 分层射线、廓线锚定在站高）：
   //    三个大气参数全部换成实测值
-  const gasDb = lc.calculateAtmosphericAttenuation(freq, elevation, d.psHpa, d.tsK, d.rho, { hsKm: altKm });
+  const inGasRange = freq >= 1 && freq <= (elevation >= 5 ? 350 : 1000);
+  if (!inGasRange) warn.push('P.676 频率超出范围');
+  const gasDb = inGasRange && [d.psHpa, d.tsK, d.rho].every(Number.isFinite) && d.tsK > 0 && d.psHpa > d.e
+    ? finiteOrNull(lc.calculateAtmosphericAttenuation(freq, elevation, d.psHpa, d.tsK, d.rho, { hsKm: altKm }))
+    : null;
 
   // ② 雨衰（P.838 比衰减 × 路径模型）
-  const h0 = getIsothermHeight(lat, lon);
-  const hR = h0 + HR_OFFSET;
-  const Ls = slantRainPath(hR, altKm, elevation);
-  const LG = Ls * Math.cos(elevation * D2R);
-  const [kc, alpha] = lc.getCoefficients(freq, pol, elevation);
+  const h0 = finiteOrNull(getIsothermHeight(lat, lon));
+  const hR = h0 == null ? null : h0 + HR_OFFSET;
+  const Ls = hR == null ? null : slantRainPath(hR, altKm, elevation);
+  const LG = Ls == null ? null : elevation === 90 ? 0 : Ls * Math.cos(elevation * D2R);
+  const tau = localTilt(pol, lat, lon, satPos ? undefined : satLon, p.tau);
+  const [kc, alpha] = lc.getCoefficients(freq, pol, elevation, tau);
   const R0 = d.rainMmH;
-  const gamma0 = R0 > 0 ? kc * Math.pow(R0, alpha) : 0;
+  const gamma0 = R0 == null ? null : finiteOrNull(kc * R0 ** alpha);
 
   let pathModel = PATH_MODELS.indexOf(String(p.pathModel)) >= 0 ? String(p.pathModel) : 'uniform';
   let leff = 0, rainDb = 0;
 
-  if (!d.rainOk) {
-    rainDb = null;                       // 雪 / 冰 / 混合：不硬算（判据见 metSnapshot.rainModelApplies）
+  if (gamma0 == null || Ls == null) {
+    rainDb = leff = null;
+    if (Ls == null) warn.push('P.839 雨高数据缺失');
+    if (R0 != null && gamma0 == null) warn.push('P.838 参数超出范围');
   } else if (Ls <= 0) {
     rainDb = 0;                          // 站址高于雨高（P.618-14 Step 2）
     warn.push('站址海拔高于雨高，路径不穿过雨层');
@@ -218,25 +234,23 @@ function computeInstant(p) {
     rainDb = 0;                          // 本格无雨；field 档仍要扫，路径上别处可能有雨
   } else {
     if (pathModel === 'manual') {
-      leff = Math.max(0, num(p.leffKm, 0));
-      rainDb = gamma0 * leff;
+      leff = num(p.leffKm, null);
+      if (leff == null || leff < 0) {
+        leff = rainDb = null;
+        warn.push('有效路径长度缺失或无效');
+      } else rainDb = gamma0 * leff;
     } else if (pathModel === 'p618') {
       // 借统计折减：r0.01（水平）与 v0.01（垂直），与 P.618-14 步骤 6~8 同式
-      const el = elevation * D2R;
-      const r = 1 / (1 + 0.78 * Math.sqrt(LG * gamma0 / freq) - 0.38 * (1 - Math.exp(-2 * LG)));
-      const zeta = Math.atan((hR - altKm) / (LG * r));
-      const LR = zeta > el ? (LG * r / Math.cos(el)) : ((hR - altKm) / Math.sin(el));
-      const chi = Math.abs(lat) < 36 ? (36 - Math.abs(lat)) : 0;
-      const term = 31 * (1 - Math.exp(-elevation / (1 + chi))) * Math.sqrt(LR * gamma0) / (freq * freq);
-      const v = 1 / (1 + Math.sqrt(Math.sin(el)) * (term - 0.45));
-      leff = LR * v;
-      rainDb = gamma0 * leff;
+      const stats = lc.calculateSinglePathRainAttenuation(R0, freq, pol, lat, lon, null, altKm, elevation, tau);
+      leff = stats.LE ?? null;
+      rainDb = stats.A001;
       // ★ 实测（2026-08-29）：v0.01 在小到中雨时【大于 1】——12.5 GHz / 45° / 5 mm/h 下 L_eff 是
       //   L_s 的 1.26 倍，30 GHz / 5 mm/h 达 1.43 倍；只有大雨（Ku 约 >25 mm/h）才落到 1 以下。
       //   即这一档**在两个方向上都不是界**：它是一条按 0.01% 超越统计标定出来的拟合修正，
       //   把它套在瞬时雨强上，小雨会被抬高四成。故它不能做缺省，只能当「与统计分支对照」用。
-      warn.push(`路径模型「统计折减」：r0.01/v0.01 按 0.01% 超越统计标定，用于瞬时值属口径外用（本例 L_eff/L_s = ${(leff / Ls).toFixed(2)}，>1 表示被抬高而非折减）`);
-    } else if (pathModel === 'field' && typeof p.rainAt === 'function') {
+      warn.push(leff == null ? 'P.618 雨衰参数超出范围'
+        : `统计折减用于瞬时值属口径外用（L_eff/L_s = ${(leff / Ls).toFixed(4)}）`);
+    } else if (pathModel === 'field' && typeof p.rainAt === 'function' && Number.isFinite(azimuth)) {
       // 沿栅格雨场逐段积分。步长取 min(半个格距, Ls/8)，至少 4 段。
       const step = Math.max(0.25, Math.min(Ls / 8, Math.max(0.25, num(p.gridStepDeg, 0.5) * 111 / 2)));
       const n = Math.max(4, Math.ceil(Ls / step));
@@ -246,18 +260,22 @@ function computeInstant(p) {
       for (let i = 0; i < n; i++) {
         const l = (i + 0.5) * dl;                       // 段心
         const g = destPoint(lat, lon, azimuth, l * cosEl);
-        const Ri = Math.max(0, Number(p.rainAt(g.lat, g.lon)) || 0);
+        const Ri = num(p.rainAt(g.lat, g.lon));
+        if (!Number.isFinite(Ri) || Ri < 0) {
+          warn.push('路径降雨率缺失或无效');
+          acc = null;
+          break;
+        }
         if (Ri > 0) acc += kc * Math.pow(Ri, alpha) * dl;
       }
       rainDb = acc;
-      leff = gamma0 > 0 ? acc / gamma0 : 0;
+      leff = gamma0 > 0 && acc != null ? acc / gamma0 : null;
       // 路径水平投影远小于半个格距时，积分结果必然等于本格值 —— 说清楚，别让人以为这一档更准
-      if (LG < num(p.gridStepDeg, 0.5) * 111 / 2) {
+      if (acc != null && Math.abs(acc - Ls * gamma0) < 1e-10 && LG < num(p.gridStepDeg, 0.5) * 111 / 2) {
         warn.push(`路径水平投影 ${LG.toFixed(1)} km 小于半个格距，逐段积分与「均匀」档等价`);
       }
-      if (!Number.isFinite(azimuth)) warn.push('缺方位角，逐段积分退回本格取值');
     } else {
-      if (pathModel === 'field') { pathModel = 'uniform'; warn.push('未提供栅格取样器，路径模型退回「均匀」'); }
+      if (pathModel === 'field') { pathModel = 'uniform'; warn.push('缺方位角或栅格取样器，路径模型退回「均匀」'); }
       leff = Ls;
       rainDb = gamma0 * leff;
     }
@@ -272,35 +290,36 @@ function computeInstant(p) {
   const cloudMode = ['none', 'p840', 'manual', 'measured'].indexOf(String(p.cloudMode)) >= 0 ? String(p.cloudMode) : 'p840';
   let cloudDb = 0;
   if (cloudMode === 'p840') {
-    cloudDb = lc.calculateCloudAttenuation(freq, elevation, Math.max(1, num(p.cloudP, 1)), lat, lon);
+    const cloudP = p.cloudP == null || p.cloudP === '' ? 1 : num(p.cloudP);
+    cloudDb = finiteOrNull(lc.calculateCloudAttenuation(freq, elevation, cloudP, lat, lon));
   } else if (cloudMode === 'manual' || cloudMode === 'measured') {
-    const L = Math.max(0, num(p.cloudLKgM2, 0));
-    // P.840-9 §3.1 式(11)(12)：A_c = K_L(f)·L / sinθ，K_L = K_l(f, 273.75 K) × 修正因子（与统计分支同一系数）
-    cloudDb = L * cloudMassAbsorptionKL(freq) / Math.sin(elevation * D2R);
+    const L = num(p.cloudLKgM2);
+    // P.840-9 §3.1 式 (11)–(12)。缺测不等价于无云。
+    cloudDb = L >= 0 && freq >= 1 && freq <= 200 && elevation >= 5
+      ? finiteOrNull(L * cloudMassAbsorptionKL(freq) / Math.sin(elevation * D2R)) : null;
   }
+  if (cloudDb == null) warn.push('P.840 参数缺失或超出范围');
 
-  // ④ 闪烁（P.618-14 §2.4.1）：N_wet 走实测。
-  // ★ σ 才是瞬时分支该报的量 —— 闪烁是围绕平均电平的**起伏**，不是一个固定的衰减台阶。
-  //   既有函数返回 a(p)·σ，而 p=1% 时 a(p)=3.0（log10(1)=0 代入式(48)），故 σ = A(p=1%)/3，
-  //   不必复制步骤 1~6 的代码。深度按用户口径自取，这里同时给出 σ 与 1% 深度两个数。
-  const nw = Number.isFinite(d.nWet) ? d.nWet : undefined;
-  const diameter = num(p.diameter, 1), eff = num(p.efficiency, 60) / 100;
-  const scintDb1 = lc.calculateScintillationFading(freq, elevation, diameter, 99, eff, nw);
-  const scintSigmaDb = scintDb1 / 3;
+  // ④ 用观测 Nwet；低仰角模型不提供 §2.4.1 的 σ。
+  const scint = Number.isFinite(d.nWet) ? scintillation({
+    f: freq, el: elevation, p: 1, D: num(p.diameter, 1), eta: num(p.efficiency, 60) / 100,
+    Nwet: d.nWet, lat, lon, hsKm: altKm, pL: num(p.pL), waterFraction: num(p.waterFraction)
+  }) : { A: null, status: 'missing' };
+  if (scint.A == null) warn.push('P.618 闪烁参数缺失或超出范围');
 
-  // 合计：气体 + 云 + 雨。闪烁是起伏不是台阶，**不并进合计**，单列。
-  // （雪/冰时 rainDb 为 null —— 合计随之为 null，不拿 0 顶替。）
-  const totalDb = rainDb == null ? null : (gasDb + cloudDb + rainDb);
+  // 瞬时路径衰减只合计气体、云和雨。闪烁深度单列，此处不使用年度 A_T 的统计合成公式。
+  const totalDb = [gasDb, cloudDb, rainDb].every(Number.isFinite) ? gasDb + cloudDb + rainDb : null;
 
   return {
     elevation, azimuth: Number.isFinite(azimuth) ? azimuth : null,
     rangeKm: Number.isFinite(rangeKm) ? rangeKm : null, geomModel,
-    gasDb, rainDb, cloudDb, totalDb,
-    scintSigmaDb, scintDb1pct: scintDb1,
-    gammaR: gamma0, kCoef: kc, alphaCoef: alpha,
+    altKm, gasDb, rainDb, cloudDb, cloudMode, totalDb, instantAttenuationDb: totalDb,
+    scintSigmaDb: scint.sigma ?? null, scintDb1pct: scint.A, scintStatus: scint.status,
+    gammaR: gamma0, kCoef: finiteOrNull(kc), alphaCoef: finiteOrNull(alpha), tau,
     rainMmH: R0, precipType: (p.met && p.met.precipType) || 'none', rainOk: d.rainOk,
     h0, hR, Ls, LG, leffKm: leff, pathModel,
-    rho: d.rho, nWet: d.nWet, psHpa: d.psHpa, tsK: d.tsK, e: d.e,
+    rho: finiteOrNull(d.rho), nWet: finiteOrNull(d.nWet), psHpa: finiteOrNull(d.psHpa),
+    tsK: finiteOrNull(d.tsK), e: finiteOrNull(d.e),
     tMs: (p.met && p.met.t) || 0, kind: (p.met && p.met.kind) || 'obs', src: (p.met && p.met.src) || '',
     warn
   };

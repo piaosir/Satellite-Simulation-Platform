@@ -400,6 +400,17 @@ const AX_RD = { key: 'rxAntennaDiameter', target: 'link', min: 1.2, max: 9.2 }; 
   }
 }
 
+{
+  const opts = { engine: 'geo', satParams: SAT, opt: { mode: 'power', powerW: 40 }, autoGeo: true,
+    linkParams: { longitude: '116', rainRate: '42', altitude: '100' },
+    x: { key: 'latitude', target: 'link', min: 36, max: 38, steps: 3 },
+    y: { key: '_rainRate', min: 0, max: 50, steps: 3 } };
+  const a = sweepLink2D(opts);
+  ok('经纬度联动不覆盖另一轴显式的零降雨率', a.series.siteRainRate?.join() === '0,0,0,25,25,25,50,50,50');
+  const b = sweepLink2D({ ...opts, x: { ...opts.x, min: 91, max: 92 } });
+  ok('无效站址不沿用原海拔或雨强', b.fail === 9 && !b.series.siteAltitude && !b.series.siteRainRate);
+}
+
 // ⑬ 耗时实测（不作断言，供分辨率档位定档参考）
 {
   for (const [mode, steps] of [['margin', 21], ['margin', 31], ['margin', 41], ['balance', 21], ['balance', 31], ['balance', 41]]) {

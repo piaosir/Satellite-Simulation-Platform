@@ -170,6 +170,9 @@ export function reportInputParams(params, effectiveInputs) {
   return {
     satParams: { ...(params?.satParams || {}), ...(effectiveInputs.satParams || {}) },
     linkParams: { ...(params?.linkParams || {}), ...(effectiveInputs.linkParams || {}),
+      // “上行站”是引擎在未填写站名时的占位，不能作为地理位置印入报告。用户填写的同名站保留。
+      ...(params?.linkParams && !params.linkParams.earthStationLocation && effectiveInputs.linkParams?.earthStationLocation === '上行站'
+        ? { earthStationLocation: '' } : {}),
       // 再生式内部借用弯管功率求解器，其内部余量不同于用户设置的目标。
       ...(effectiveInputs.targetMargin !== undefined ? { margin: effectiveInputs.targetMargin } : {}) },
     opt: { ...(params?.opt || {}), ...(effectiveInputs.overDb !== undefined ? { overDb: effectiveInputs.overDb } : {}) },
@@ -217,8 +220,8 @@ function digestRows(fields, params, side, t) {
     if (emptyVal(s)) continue
     // buildParams 已把 G/Tref 合入 sfdRef；快照中的值是引擎有效参考值，
     // 明确标注，避免拿报告复算时重复加上 G/Tref。
-    const label = params?.effective && f.key === 'sfdRef' ? 'SFDref（有效）' : f.label
-    rows.push({ label: t(label), value: s, unit: f.unit || '' })
+    const label = params?.effective && f.key === 'sfdRef' ? '有效参考 SFD' : f.label
+    rows.push({ label: t(label), value: s, unit: f.unit === 'kbps' ? 'kbit/s' : f.unit || '' })
   }
   return rows
 }
@@ -252,8 +255,8 @@ export function calcBlock(calc, lang) {
   const rows = []
   if (calc.mode) rows.push({ label: t('计算方式'), value: calc.mode, unit: '' })
   if (calc.solveMode) rows.push({ label: t('求解方式'), value: calc.solveMode, unit: '' })
-  if (!emptyVal(calc.targetMargin)) rows.push({ label: t('目标系统余量'), value: String(calc.targetMargin), unit: 'dB' })
-  if (!emptyVal(calc.overDb)) rows.push({ label: t('过载门限'), value: String(calc.overDb), unit: 'dB' })
+  if (!emptyVal(calc.targetMargin)) rows.push({ label: t('目标链路余量'), value: String(calc.targetMargin), unit: 'dB' })
+  if (!emptyVal(calc.overDb)) rows.push({ label: t('超发量'), value: String(calc.overDb), unit: 'dB' })
   return rows.length ? { key: 'calc', title: t('计算设置'), rows } : null
 }
 
@@ -261,7 +264,7 @@ export function calcBlock(calc, lang) {
 // 与 shared/lbDocI18n.js 同一套办法：中文原文为键、未命中原样返回。分成两份是因为这一份
 // 只在导出报告时用得着，混进「详细预算」那份会让那份字典的用途糊掉。
 export const LB_REPORT_EN = {
-  'SFDref（有效）': 'Effective SFDref',
+  '有效参考 SFD': 'Effective reference SFD',
   // 报告结构
   '链路预算报告': 'Link Budget Report', '总报告': 'Master Report', '目录': 'Contents',
   '报告说明': 'Scope & Basis', '场景与假设': 'Scenario & Assumptions', '链路清单': 'Link Schedule',
@@ -307,44 +310,57 @@ export const LB_REPORT_EN = {
   '卫星': 'Satellite', '频段': 'Band', '体制': 'Scheme', '计算方式': 'Calculation Mode',
   '参数': 'Parameter', '数值': 'Value', '单位': 'Unit', '说明': 'Note',
   '计算失败': 'Calculation failed', '本条链路未计算成功，故无结果与图': 'This link did not compute successfully; no results or figures are available.',
-  '图': 'Figure', '表': 'Table', '目标系统余量': 'Target System Margin', '过载门限': 'Overload Threshold',
+  '图': 'Figure', '表': 'Table', '目标链路余量': 'Target link margin', '超发量': 'Overdrive',
   '求解方式': 'Solve Mode',
   '计算设置': 'Calculation Settings', '载波与调制': 'Carrier & Modulation', '地球站': 'Earth Station',
   '卫星与转发器': 'Satellite & Transponder', '上行 · 发信站': 'Uplink · Tx Station',
   '下行 · 收信站': 'Downlink · Rx Station', '卫星群': 'Satellite Group', '发信站群': 'Tx Stations',
   '收信站群': 'Rx Stations', '星间链路群': 'Inter-Satellite Links', '星间激光链路群': 'Optical ISLs',
-  // 输入清单里的字段标签（FIELD_GROUPS 的 label，三窗共用一份）
-  '信息速率': 'Information Rate', '调制方式': 'Modulation', 'FEC 码率': 'FEC Rate', '门限': 'Threshold',
-  '误码率 10⁻ⁿ': 'BER 10⁻ⁿ', '扩频增益': 'Spreading Gain', '滚降系数 (1+α)': 'Roll-off (1+α)',
-  '帧效率': 'Frame Efficiency', '门限模式': 'Threshold Mode', '系统余量': 'System Margin',
-  '天线口径': 'Antenna Diameter', '天线效率': 'Antenna Efficiency', '功放功率预设': 'HPA Power (preset)',
-  '功放回退': 'HPA Back-off', '馈线损耗': 'Feeder Loss', 'UPC': 'UPC', 'UPC值': 'UPC Value',
-  '其他损耗': 'Other Losses', '天线噪温模式': 'Antenna Noise Temp. Mode', '天线噪温': 'Antenna Noise Temp.',
-  '接收机噪温': 'Receiver Noise Temp.', '卫星名称': 'Satellite Name', '工作频段': 'Frequency Band',
-  '上行频率': 'Uplink Frequency', '上行极化': 'Uplink Polarisation', '下行频率': 'Downlink Frequency',
-  '下行极化': 'Downlink Polarisation', '定点轨道经度': 'Orbital Longitude', 'SFDref': 'SFDref',
-  'G/Tref': 'G/Tref', 'Tpdr.带宽': 'Tpdr. Bandwidth', 'Tpdr. IBO': 'Tpdr. IBO', 'Tpdr. OBO': 'Tpdr. OBO',
-  'Tpdr. C/IM': 'Tpdr. C/IM', '上行C/ACI': 'Uplink C/ACI', '上行C/ASI': 'Uplink C/ASI',
-  '上行C/XPI': 'Uplink C/XPI', 'HPA C/IM': 'HPA C/IM', '下行C/ACI': 'Downlink C/ACI',
-  '下行C/ASI': 'Downlink C/ASI', '下行C/XPI': 'Downlink C/XPI', '地球站位置': 'Station Location',
-  '经度': 'Longitude', '纬度': 'Latitude', '海拔': 'Altitude', '卫星G/T': 'Satellite G/T',
-  'R0.01%': 'R0.01%', '可用度': 'Availability', '卫星EIRP': 'Satellite EIRP',
-  // v1.5.0「卫星EIRP」按口径拆名（GSO / NGSO 整波束饱和值、再生式单载波值）；译法与详细预算 WF_DICT、界面词典一致。
-  // 「综合损耗 / 附加损耗」统一回「其他损耗」（上面那条）。旧名几条留作别名：报表标签取自当前字段表，按理不再出现，
-  // 留着是防哪处漏改时整格漏成中文（此前 NGSO / 再生式英文报告的「综合损耗」就是这么漏的）
-  '卫星饱和 EIRP': 'Satellite Saturated EIRP', '再生下行 EIRP': 'Regenerative Downlink EIRP',
-  '综合损耗': 'Other Losses', '附加损耗': 'Other Losses',
-  '轨道高度': 'Orbit Altitude', '轨道倾角': 'Inclination', '最低仰角': 'Min Elevation',
-  '卫星编号': 'NORAD ID', '轨道根数': 'Orbital Elements',
-  // 下拉的中文选项值（UPC / 天线噪温模式，输入清单按显示名出）与再生式卫星群 / 星间 / 激光几组字段的标签
-  //（2026-10-16 补：英文报告的输入清单此前这几格整格漏成中文）。译法与界面词典、详细预算 WF_DICT 一致
-  '否': 'No', '是': 'Yes', '自定义': 'Custom', '自动': 'Auto', '下行C/IM': 'Downlink C/IM',
-  '发射EIRP': 'Tx EIRP', '接收G/T': 'Rx G/T', '星间C/I': 'ISL C/I', '星间频率': 'ISL Frequency',
-  '大气余量': 'Atmospheric Margin', '最大工作距离': 'Max Operating Range', '星间链路距离': 'ISL Range',
-  '发射光功率 P_tx': 'Tx Optical Power P_tx', '波长 λ': 'Wavelength λ', '发射口径 D_tx': 'Tx Aperture D_tx',
-  '接收口径 D_rx': 'Rx Aperture D_rx', '发射光学效率 η_tx': 'Transmit Optical Efficiency η_tx',
-  '接收光学效率 η_rx': 'Receive Optical Efficiency η_rx', '发射指向误差': 'Tx Pointing Error',
-  '接收指向误差': 'Rx Pointing Error', '接收机灵敏度 P_req': 'Receiver Sensitivity P_req', '其他损耗 L': 'Other Losses L',
+  // 输入字段名称与各模式的 FIELD_GROUPS 对应，报告语言独立于工作台语言。
+  '信息比特率': 'Information bit rate', '调制方式': 'Modulation', 'FEC 码率': 'FEC code rate',
+  '解调门限': 'Demodulation threshold', '误比特率 10⁻ⁿ': 'Bit error ratio 10⁻ⁿ',
+  '扩频因子': 'Spreading factor', '带宽系数 (1+α)': 'Bandwidth factor (1+α)',
+  '帧效率': 'Frame efficiency', '门限类型': 'Threshold type', '物理层参数': 'Physical layer parameters',
+  '天线口径': 'Antenna Diameter', '天线口径效率': 'Aperture efficiency', '功放功率预设': 'HPA Power (preset)',
+  '功放输出回退': 'HPA output back-off', '发射馈线损耗': 'Transmit feeder loss', '接收馈线损耗': 'Receive feeder loss',
+  '上行功率控制': 'Uplink power control', '上行功率补偿量': 'Uplink power compensation',
+  '上行其他路径损耗': 'Other uplink path losses', '下行其他路径损耗': 'Other downlink path losses',
+  '天线噪声温度模式': 'Antenna noise temperature mode', '天线噪声温度': 'Antenna noise temperature',
+  '接收机等效噪声温度': 'Equivalent receiver noise temperature', '卫星名称': 'Satellite Name', '工作频段': 'Frequency Band',
+  '上行中心频率': 'Uplink centre frequency', '上行极化方式': 'Uplink polarization',
+  '下行中心频率': 'Downlink centre frequency', '下行极化方式': 'Downlink polarization',
+  '卫星轨位经度': 'Satellite orbital longitude', '参考 SFD': 'Reference SFD', '参考 G/T': 'Reference G/T',
+  '转发器带宽': 'Transponder bandwidth', '输入功率回退 IBO': 'Input back-off (IBO)', '输出功率回退 OBO': 'Output back-off (OBO)',
+  '转发器 C/IM': 'Transponder C/IM', '上行 C/ACI': 'Uplink C/ACI', '上行 C/ASI': 'Uplink C/ASI',
+  '上行 C/XPI': 'Uplink C/XPI', 'HPA C/IM': 'HPA C/IM', '下行 C/ACI': 'Downlink C/ACI',
+  '下行 C/ASI': 'Downlink C/ASI', '下行 C/XPI': 'Downlink C/XPI', '下行 C/IM': 'Downlink C/IM',
+  '地球站位置': 'Earth station location', '经度': 'Longitude', '纬度': 'Latitude', '海拔高度': 'Height above mean sea level',
+  '卫星接收 G/T': 'Satellite receive G/T', '降雨率 R₀.₀₁': 'Rain rate R₀.₀₁', '年可用度': 'Annual availability',
+  '卫星饱和 EIRP': 'Saturated satellite EIRP', '下行载波 EIRP': 'Downlink carrier EIRP',
+  '轨道高度': 'Orbit Altitude', '轨道倾角': 'Inclination', '最小工作仰角': 'Minimum operating elevation',
+  '卫星编号': 'NORAD ID', '轨道根数': 'Orbital elements',
+  '否': 'No', '是': 'Yes', '自定义': 'Custom', '自动': 'Auto',
+  '发射 EIRP': 'Transmit EIRP', '接收 G/T': 'Receive G/T', '星间 C/I': 'Inter-satellite C/I',
+  '星间载波频率': 'Inter-satellite carrier frequency', '星间其他路径损耗': 'Other inter-satellite path losses',
+  '大气净空高度': 'Atmospheric clearance', '最大工作距离': 'Maximum operating range', '星间链路距离': 'Inter-satellite range',
+  '发射光功率 P_tx': 'Transmit optical power P_tx', '波长 λ': 'Wavelength λ', '发射口径 D_tx': 'Transmit aperture D_tx',
+  '接收口径 D_rx': 'Receive aperture D_rx', '发射光学效率 η_tx': 'Transmit optical efficiency η_tx',
+  '接收光学效率 η_rx': 'Receive optical efficiency η_rx', '发射指向误差': 'Transmit pointing error',
+  '接收指向误差': 'Receive pointing error', '接收机灵敏度 P_req': 'Receiver sensitivity P_req', '其他损耗 L': 'Other losses L',
+  // 旧模板与共享字段仍可引用的名称。
+  '其他路径损耗': 'Other path losses', '其他路径损耗 L': 'Other path losses L', '其他损耗': 'Other losses',
+  '综合损耗': 'Other losses', '附加损耗': 'Other losses', '卫星EIRP': 'Satellite EIRP',
+  '再生下行 EIRP': 'Downlink carrier EIRP', '卫星G/T': 'Satellite receive G/T', '可用度': 'Availability',
+  '接收机等效输入噪声温度': 'Equivalent receiver input noise temperature', '系统余量': 'System margin',
+  '门限模式': 'Threshold type', '扩频增益': 'Spreading gain', '滚降系数 (1+α)': 'Bandwidth factor (1+α)',
+  '海拔': 'Height above mean sea level', '最低仰角': 'Minimum operating elevation', '门限': 'Threshold',
+  '功放回退': 'HPA back-off', '馈线损耗': 'Feeder loss', 'UPC': 'UPC', 'UPC值': 'Uplink power compensation',
+  '上行极化': 'Uplink polarization', '下行极化': 'Downlink polarization', '定点轨道经度': 'Orbital longitude',
+  'Tpdr.带宽': 'Transponder bandwidth', '上行C/ACI': 'Uplink C/ACI', '上行C/ASI': 'Uplink C/ASI',
+  '上行C/XPI': 'Uplink C/XPI', '下行C/ACI': 'Downlink C/ACI', '下行C/ASI': 'Downlink C/ASI',
+  '下行C/XPI': 'Downlink C/XPI', '下行C/IM': 'Downlink C/IM', '发射EIRP': 'Transmit EIRP',
+  '接收G/T': 'Receive G/T', '星间C/I': 'Inter-satellite C/I', '星间频率': 'Inter-satellite frequency',
+  '大气余量': 'Atmospheric clearance',
   // 这两条原先漏在字典外，英文报告里那两个章名/表名是中文（2026-09-06 补）
   '详细计算结果': 'Detailed Results', '图件': 'Figures',
   // 独立《服务等级指标（SLA）》报告
@@ -358,10 +374,10 @@ export const LB_REPORT_EN = {
   '可用度构成': 'Availability Composition', '计入次数': 'Count',
   '考核周期': 'Assessment Period', '年平均': 'Annual mean', '最坏月': 'Worst month',
   '单位显示': 'Unit Display', '锁定': 'Locked', '自适应': 'Adaptive',
-  '载波': 'Carrier', '速率': 'Rate', '符号率': 'Symbol Rate', '带宽': 'Bandwidth',
+  '载波': 'Carrier', '速率': 'Rate', '符号速率': 'Symbol Rate', '带宽': 'Bandwidth',
   '仰角': 'Elevation', '斜距': 'Slant Range',
-  '档位': 'Tier', '综合': 'Composite', '上行雨衰': 'Uplink Rain', '下行雨衰': 'Downlink Rain',
-  '链路余量': 'Link Margin', '功率占用': 'Power Use', '带宽占用': 'Bandwidth Use', '中断时长': 'Outage',
+  '档位': 'Tier', '综合': 'Composite', '上行降雨衰减': 'Uplink rain attenuation', '下行降雨衰减': 'Downlink rain attenuation',
+  '链路余量': 'Link Margin', '功率占用率': 'Power utilization', '带宽占用率': 'Bandwidth utilization', '中断时长': 'Outage',
   '起': 'Start', '止': 'End', '时长': 'Duration', '北京时间': 'Beijing time',
   '导出 SLA 报告': 'Export SLA Report', '导出报告（SLA）': 'Export report (SLA)',
   '保存 SLA 报告': 'Save SLA report',
@@ -427,15 +443,15 @@ export function methodology(scheme, lang, used) {
   } else {
     put(['链路方程与级联',
     '链路预算按逐段功率级联计算，每一行均可由上一行手工推算：发射端由功放输出经回退、馈线损耗与发射天线增益得到 EIRP；'
-    + '经自由空间损耗与大气路径衰减（气体吸收、云衰、雨衰及其他综合损耗）得到接收端载波电平；与接收品质因数 G/T 合成载波噪声比 '
-    + 'C/T，再由玻尔兹曼常数与载波噪声带宽折算为 C/N。' + (regen ? '再生式体制上下行独立解调，故总载噪比即本段自身的 C/(N+I)。'
-      : '透明转发体制的上行与下行 C/N 按功率倒数相加合成总载噪比，转发器工作点由饱和通量密度 SFD 与输入/输出回退（IBO/OBO）确定。')],
+    + '扣除自由空间损耗、按 ITU-R P.618-14 §2.5 合成的总大气衰减及其他路径损耗，得到接收端载波电平。结合接收系统 G/T 得到载波功率与系统噪声温度之比 '
+    + 'C/T，再由玻尔兹曼常数与等效噪声带宽折算为 C/N。' + (regen ? '再生式体制上下行独立解调，故总载噪比即本段自身的 C/(N+I)。'
+      : '透明转发体制的上行与下行 C/N 按功率倒数相加合成总载噪比，转发器工作点由饱和功率通量密度 SFD 与输入/输出功率回退（IBO/OBO）确定。')],
   ['Link equation and cascade',
     'The budget is computed as a term-by-term power cascade in which every line can be re-derived by hand from the line above: '
     + 'transmit EIRP follows from HPA output, back-off, feeder loss and transmit antenna gain; the received carrier level follows '
-    + 'from free-space loss and the atmospheric path (gaseous absorption, cloud and rain attenuation, plus lumped other losses); '
-    + 'the carrier-to-noise-temperature ratio C/T follows from the receive figure of merit G/T, and C/N from Boltzmann’s constant '
-    + 'and the carrier noise bandwidth. ' + (regen ? 'In a regenerative payload each hop is demodulated on board, so the total ratio is the C/(N+I) of the hop itself.'
+    + 'from free-space loss, total atmospheric attenuation per ITU-R P.618-14 §2.5 and other path losses. '
+    + 'The carrier-power-to-noise-temperature ratio C/T follows from the receive figure of merit G/T, and C/N from Boltzmann’s constant '
+    + 'and the equivalent noise bandwidth. ' + (regen ? 'In a regenerative payload each hop is demodulated on board, so the total ratio is the C/(N+I) of the hop itself.'
       : 'For a transparent (bent-pipe) payload the uplink and downlink C/N are combined by reciprocal power addition, with the transponder operating point set by the saturation flux density (SFD) and the input/output back-off (IBO/OBO).')])
   }
 
@@ -448,28 +464,28 @@ export function methodology(scheme, lang, used) {
     + 'carrier-to-interference power ratios and then combined with C/N. Each ratio is a system-level input value.'])
 
   put(['噪声温度合成',
-    '接收系统噪声温度由天线噪温、接收机噪温与馈线损耗折算合成。天线噪温可取手工给定值（视为晴空值），也可按 ITU-R P.618-14 §3 '
-    + '式(69) 由路径气体衰减求取天空噪温，并叠加 25 K 的地面旁瓣拾取常数；介质平均辐射温度按式(70) 取 T_mr = 37.34 + 0.81·T_s'
-    + '（T_s 为站址地面温度）。降雨工况下气体、云、雨三项衰减先合成再代入式(69)，云与雨带来的噪温增量 T_sky(气体+云+雨) − T_sky(气体) '
-    + '经馈线折算入系统噪温，该项与雨衰共同构成下行链路劣化。'],
+    '接收系统噪声温度由天线噪声温度、接收机等效输入噪声温度与馈线损耗折算合成。天线噪声温度可取手工给定值（视为晴空值），也可按 ITU-R P.618-14 §3 '
+    + '式(69) 由路径气体衰减求取天空噪温，并叠加工程假设的 25 K 地面拾取噪声；介质平均辐射温度按式(70) 取 T_mr = 37.34 + 0.81·T_s'
+    + '（T_s 为站址地面温度）。降雨工况下气体、云、雨三项衰减先合成再代入式(69)，相对晴空的天空噪声温度增量（不含闪烁） '
+    + '经馈线折算入系统噪声温度，由此修正接收系统 G/T。'],
   ['Noise temperature budget',
     'System noise temperature is composed of antenna noise, receiver noise and the feeder-loss referral. Antenna noise is either '
     + 'entered manually (taken as the clear-sky value) or derived from the path gaseous attenuation per ITU-R P.618-14 §3 eq. (69), with a '
-    + '25 K ground-pickup constant added; the mean radiating temperature follows eq. (70), T_mr = 37.34 + 0.81·T_s (T_s: surface '
+    + '25 K engineering allowance for ground pickup added; the mean radiating temperature follows eq. (70), T_mr = 37.34 + 0.81·T_s (T_s: surface '
     + 'temperature at the site). Under rain, the gaseous, cloud and rain attenuations are combined before entering eq. (69); the resulting '
-    + 'increment T_sky(gas + cloud + rain) − T_sky(gas) is referred through the feeder into the system noise temperature and, together '
-    + 'with rain attenuation, constitutes the downlink degradation.'])
+    + 'increment relative to clear sky excludes scintillation. It is referred through the feeder to the receiver input '
+    + 'to correct the receiving system G/T.'])
 
   if (e2e) {
     put(['可用度与时延、误码的链级口径',
-      '传播余量按年时间百分比统计：给定链路可用度对应的超越时间百分比即雨衰预测的输入；降雨率取 ITU-R P.837-7 的 '
+      '传播余量按年时间百分比统计：给定链路可用度对应的超越时间百分比即雨衰预测的输入；降雨率取 ITU-R P.837-8 的 '
       + '0.01% 超越降雨率（可按站址自动取值或手工指定）。链级系统可用度取各星地跳站址可用度与各星间跳指定可用度之积（各跳独立假设）；'
       + '星间跳可用度默认 100%，可按各跳实际情况设置。地面转接站的上、下行同址同雨，独立相乘是保守包络。'
-      + '端到端误码率取各段设计误码率之和——各段独立解调、比特透传，误码一旦产生下游无法恢复。'
+      + '端到端误比特率取各段设计误比特率之和——各段独立解调、比特透传，误码一旦产生下游无法恢复。'
       + '端到端时延 = 各跳传播时延（斜距 / 光速）之和 + 各再生类节点的处理时延之和。'],
     ['Availability, delay and error-rate conventions for the chain',
       'Propagation margins are stated as annual time percentages: the exceedance percentage corresponding to the required '
-      + 'availability is the input to the rain-attenuation prediction; rain rate is the 0.01 % exceedance value of ITU-R P.837-7 '
+      + 'availability is the input to the rain-attenuation prediction; rain rate is the 0.01 % exceedance value of ITU-R P.837-8 '
       + '(taken automatically from the site coordinates or entered manually). Chain availability is the product of the site '
       + 'availabilities of the Earth–space hops and the specified availabilities of the inter-satellite hops (hops assumed independent); '
       + 'inter-satellite availability defaults to 100% and can be set for each hop. For a ground relay the uplink and downlink share one site and one rain cell, so the '
@@ -496,17 +512,17 @@ export function methodology(scheme, lang, used) {
   } else {
     put(['可用度与统计口径',
       '传播余量按年时间百分比统计：给定链路可用度对应的超越时间百分比即雨衰预测的输入。上行与下行各自独立统计，'
-    + '系统可用度由两段联合给出。降雨率取 ITU-R P.837-7 的 0.01% 超越降雨率（可按站址自动取值或手工指定）。'
-    + (ngso ? '非静止轨道链路的仰角随时间变化，故按 ITU-R P.618-14 §8 的统计口径处理：将可服务仰角区间分箱，'
-      + '以各箱的可见时间占比对该仰角下的超越时间占比加权求和，并以「等效仰角」表述结果——该仰角不对应任何瞬时几何。' : '')],
+    + '系统可用度由两段联合给出。降雨率取 ITU-R P.837-8 的 0.01% 超越降雨率（可按站址自动取值或手工指定）。'
+    + (ngso ? '非地球静止卫星轨道链路采用长期统计模式时，按 ITU-R P.618-14 §8 将工作仰角区间分箱，'
+      + '按各区间的工作时间占比加权计算总大气衰减超越概率。' : '')],
     ['Availability and statistical basis',
       'Propagation margins are stated as annual time percentages: the exceedance percentage corresponding to the required link '
     + 'availability is the input to the rain-attenuation prediction. Uplink and downlink are treated independently and the system '
-    + 'availability follows from the two hops jointly. Rain rate is the 0.01 % exceedance value of ITU-R P.837-7 (taken automatically '
+    + 'availability follows from the two hops jointly. Rain rate is the 0.01 % exceedance value of ITU-R P.837-8 (taken automatically '
     + 'from the site coordinates or entered manually).'
-    + (ngso ? ' For non-GSO links the elevation angle varies with time, so the statistics follow ITU-R P.618-14 §8: the serviceable '
-      + 'elevation range is binned, each bin’s visibility fraction weights the exceedance fraction at that elevation, and the result is '
-      + 'expressed as an "equivalent elevation" that corresponds to no instantaneous geometry.' : '')])
+    + (ngso ? ' For long-term non-GSO statistics, ITU-R P.618-14 §8 weights the exceedance probability of total atmospheric '
+      + 'attenuation in each elevation interval by the fraction of operating time '
+      + 'in that interval.' : '')])
 
     // 站星与星间两句按报告里真有的模块各出各的：上行/下行有站星几何，星间微波/激光有两星几何，同装时两句都出
     put(['几何与轨道',
@@ -528,7 +544,7 @@ export function methodology(scheme, lang, used) {
 
   if (laser) {
     put(['光学链路口径',
-      '星间激光链路按光功率预算计算：发射光功率经收发光学效率、收发望远镜增益、指向损耗、自由空间衰减与其他损耗得到接收光功率，'
+      '星间激光链路按光功率预算计算：发射光功率经收发光学效率、收发望远镜增益、指向损耗、自由空间衰减与其他路径损耗得到接收光功率，'
       + '与给定的接收机灵敏度（所需接收功率）相比得到余量；相干多普勒按视向速率与光频折算。'],
     ['Optical link basis',
       'The optical inter-satellite link is computed as an optical power budget: transmit optical power through transmit and receive '
@@ -540,10 +556,10 @@ export function methodology(scheme, lang, used) {
   const art21 = !e2e && (!regen || rmodes.includes('downlink'))
   if (art21) {
     put(['落地功率通量密度',
-      '下行到达地面的功率通量密度给两种口径：「到达端通量密度」为工作点实际值（整载波，含大气、云、雨衰减与其他损耗，'
+      '下行到达地面的功率通量密度给两种口径：「到达端通量密度」为工作点实际值（整载波，含总大气衰减与其他路径损耗，'
       + '与下行功率链逐行自洽）；「自由空间到达 PFD（参考带宽内）」按 RR No.21.16 取假定自由空间传播条件，只计扩散 10·lg(4πd²)，'
       + '载波按均匀谱折算到 RR Art.21 Table 21-4 该行的参考带宽内（占用带宽窄于参考带宽时整个载波计入），与同一参考带宽内的限值相减得余量。'
-      + '限值按下行频率、到达角（收信站仰角）、轨道类别与收信站所在 ITU 区域（RR No.5.3–5.9）查 RR 2024 版 Table 21-4；'
+      + '限值按下行中心频率、到达角（收信站仰角）、轨道类别与收信站所在 ITU 区域（RR No.5.3–5.9）查 RR 2024 版 Table 21-4；'
       + '非静止轨道的 X（No.21.16.6）、Y（No.21.16.15）按星座颗数、可见颗数与同频同时发射颗数取值，缺这些参数时不给限值。'
       + 'RR 在该频段对该业务与轨道没有限值时不给限值与余量。评估点只取收信站一点。'],
     ['Power flux-density at the Earth’s surface',
@@ -570,7 +586,6 @@ export function methodology(scheme, lang, used) {
   //    这里不再硬编码。只列本次计算实际用到的：传播组只在有星地跳时出，§8 只在 NGSO / 再生式写进 P.618 的用途；
   //    无线电规则组只在出落地 PFD 限值时（同上面 art21）；轨道组只在 NGSO / 再生式 / 端到端；体制组按各链路载波的标准取
   //    （DVB-S2 → EN 302 307-1 V1.4.1、DVB-S2X → -2 V1.4.1、RCS2、NR / NB-IoT 各自那几份）；P.2041-1 只在有机载终端时。
-  //    2026-10-17 删去 P.453-14（闪烁的 N_wet 取常数，没接它的数字图）与 P.372-16（天空噪温按 P.618-14 §3，全仓无 P.372 实现）。
   const G = (zh, e) => (en ? e : zh)
   const refGroups = reportRefGroups({ orbitType: scheme.orbitType, regenModes: rmodes, used: used || null }, lang)
 
@@ -581,7 +596,7 @@ export function methodology(scheme, lang, used) {
     { name: G('地球赤道半径', 'Earth equatorial radius'), symbol: 'Re', value: '6 378.137', unit: 'km', src: 'WGS 84' },
     { name: G('地心引力常数', 'Earth gravitational constant'), symbol: 'μ', value: '398 600.4418', unit: 'km³/s²', src: 'WGS 84 / EGM' },
     { name: G('介质平均辐射温度', 'Mean radiating temperature of the medium'), symbol: 'T_mr', value: '37.34 + 0.81·T_s', unit: 'K', src: G('ITU-R P.618-14 式(70)', 'ITU-R P.618-14 eq. (70)') },
-    { name: G('地面旁瓣拾取噪温', 'Ground sidelobe pickup noise temperature'), symbol: 'T_gnd', value: '25', unit: 'K', src: G('ITU-R P.618-14 §3（自动天线噪温）', 'ITU-R P.618-14 §3 (automatic antenna noise)') },
+    { name: G('地面旁瓣拾取噪温', 'Ground sidelobe pickup noise temperature'), symbol: 'T_gnd', value: '25', unit: 'K', src: G('ITU-R P.618-14 §3（自动天线噪声温度）', 'ITU-R P.618-14 §3 (automatic antenna noise)') },
     { name: G('参考噪声温度', 'Reference noise temperature'), symbol: 'T₀', value: '290', unit: 'K', src: G('噪声系数折算基准', 'Noise-figure conversion reference') }
   ]
   return { basis, refGroups, constants }
@@ -630,10 +645,10 @@ export function labelBundle(lang) {
     slaComposition: t('可用度构成'), slaSlots: t('计入次数'),
     period: t('考核周期'), periodYear: t('年平均'), periodMonth: t('最坏月'),
     unitMode: t('单位显示'), unitLocked: t('锁定'), unitAdaptive: t('自适应'),
-    carrier: t('载波'), rate: t('速率'), modcod: 'MODCOD', symbolRate: t('符号率'),
+    carrier: t('载波'), rate: t('速率'), modcod: 'MODCOD', symbolRate: t('符号速率'),
     bandwidth: t('带宽'), elevation: t('仰角'), slantRange: t('斜距'),
-    tier: t('档位'), composite: t('综合'), rainUp: t('上行雨衰'), rainDown: t('下行雨衰'),
-    marginCol: t('链路余量'), powerUse: t('功率占用'), bwUse: t('带宽占用'), outageCol: t('中断时长'),
+    tier: t('档位'), composite: t('综合'), rainUp: t('上行降雨衰减'), rainDown: t('下行降雨衰减'),
+    marginCol: t('链路余量'), powerUse: t('功率占用率'), bwUse: t('带宽占用率'), outageCol: t('中断时长'),
     start: t('起'), end: t('止'), duration: t('时长'), utc: 'UTC', localTime: t('北京时间'),
     exportSla: t('导出 SLA 报告')
   }
@@ -664,12 +679,8 @@ export function carrierIdentity(forms, opts, lang) {
 // 本份报告实际用到的载波体制与终端类型 —— 决定方法学 ② 列哪几份体制标准、要不要列 P.2041-1（见 shared/stdLedger.js）。
 //   载波：各链路 link.carrier.keys（端到端逐段）；一条链路都没带键 → 载波未知，体制一族按改前口径照列。
 //   DVB-S2X 正常帧表里的 S2 遗留档门限出自 EN 302 307-1 表 13，故 S2X 正常帧连带列 -1。
-//   机载 / 高空终端：P.2041-1 的修正由站点离地高度触发（引擎不设机载开关，见 core/utils/itu/p2041.js、gasSite.js 的 agl），
-//   故看引擎回显的离地高度（uplinkAglResult / downlinkAglResult / aglResult，km）> 0，或 terminalTypeResult === 'airborne'；
-//   端到端看各跳 hops[]。引擎尚未回显这几个键时一律当地面站（不列 P.2041-1，宁少不多）。
-const AGL_KEYS = ['aglResult', 'uplinkAglResult', 'downlinkAglResult']
-const isAirborneOne = (d) => !!d && (String(d.terminalTypeResult || '').toLowerCase() === 'airborne' ||
-  AGL_KEYS.some((k) => Number(d[k]) > 0.001))
+// 历史记录仅根据明确的终端类型标识，禁止由海拔、离地高度推断终端类型。
+const isAirborneOne = (d) => !!d && String(d.terminalTypeResult || '').toLowerCase() === 'airborne'
 const isAirborne = (d) => isAirborneOne(d) || (!!d && Array.isArray(d.hops) && d.hops.some(isAirborneOne))
 export function usedStandards(links) {
   const list = Array.isArray(links) ? links : []

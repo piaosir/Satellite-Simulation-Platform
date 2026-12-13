@@ -1,0 +1,482 @@
+{
+  "version": 3,
+  "files": {
+    "p837_r001_v2.bin": {
+      "recommendation": "ITU-R P.837-8",
+      "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.837-8-202509-I!!ZIP-E.zip",
+      "sources": [
+        {
+          "file": "R001.TXT",
+          "sha256": "360cc6fa81df0403ba00a881cc2e0d58cd67123187dd3244f79273bdb330e553"
+        }
+      ],
+      "sha256": "e19e1cd592eddca9a9a97668ca955391fbd32513ce3c865f1c9a163d9c6aba15",
+      "dtype": "<u4",
+      "scale": 1000,
+      "unit": "mm/h",
+      "shape": [
+        1,
+        1441,
+        2881
+      ],
+      "latitude": [
+        -90,
+        90.0
+      ],
+      "longitude": [
+        -180,
+        180.0
+      ],
+      "step": [
+        0.125,
+        0.125
+      ],
+      "missing": null,
+      "interpolation": "P.1144-13 Annex 1 §1 bilinear",
+      "heightCorrection": null,
+      "integrationSeconds": 60,
+      "annualPercent": 0.01,
+      "identicalSource": {
+        "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.837-7-201706-S!!ZIP-E.zip",
+        "sha256": "360cc6fa81df0403ba00a881cc2e0d58cd67123187dd3244f79273bdb330e553"
+      }
+    },
+    "p839_h0.bin": {
+      "recommendation": "ITU-R P.839-4",
+      "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.839-4-201309-I!!ZIP-E.zip",
+      "sources": [
+        {
+          "file": "h0.txt",
+          "sha256": "a94d7369568786fdc6de57eeddadab59202878cb415c882428b9b8230813cac3"
+        }
+      ],
+      "sha256": "e27de7c1c82f0f11f238e8719429d9879d3606d7258af3433bbbc0862907eab0",
+      "dtype": "<u2",
+      "scale": 1000,
+      "unit": "km",
+      "shape": [
+        1,
+        121,
+        241
+      ],
+      "latitude": [
+        90,
+        -90.0
+      ],
+      "longitude": [
+        0,
+        360.0
+      ],
+      "step": [
+        -1.5,
+        1.5
+      ],
+      "missing": null,
+      "interpolation": "P.1144-13 Annex 1 §1 bilinear",
+      "heightCorrection": null
+    },
+    "topo_v1.bin": {
+      "recommendation": "ITU-R P.1511-3",
+      "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.1511-3-202408-I!!ZIP-E.zip",
+      "sources": [
+        {
+          "file": "TOPO.dat",
+          "sha256": "cbdb8a98405da39f81e3265b218d4816d1215a2fcdba23d623259c39c43397d9"
+        }
+      ],
+      "sha256": "62b59af39183873c1ce42301fec5873c4cb599cb10a50a2179c2b88d8c6695af",
+      "dtype": "<i2",
+      "scale": 1,
+      "unit": "m",
+      "shape": [
+        1,
+        2164,
+        4324
+      ],
+      "latitude": [
+        90.125,
+        -90.125
+      ],
+      "longitude": [
+        -180.125,
+        180.125
+      ],
+      "step": [
+        -0.08333333333333333,
+        0.08333333333333333
+      ],
+      "missing": null,
+      "interpolation": "P.1144-13 Annex 1 §2 bicubic",
+      "heightCorrection": null,
+      "extendedGrid": true,
+      "datum": "MSL"
+    },
+    "egm2008.bin": {
+      "recommendation": "ITU-R P.1511-3",
+      "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.1511-3-202408-I!!ZIP-E.zip",
+      "sources": [
+        {
+          "file": "EGM2008.txt",
+          "sha256": "47c4d7a45e171a50bb49cdc85f0444bbfbcfbda39d17951e86e9272f645b1baf"
+        }
+      ],
+      "sha256": "431c60b9c07ec9377647a5b84b49db8d2cfcefdc0723f166438ce6540f3a033a",
+      "dtype": "<i2",
+      "scale": 10,
+      "unit": "m",
+      "shape": [
+        1,
+        2165,
+        4325
+      ],
+      "latitude": [
+        90.16666666666667,
+        -90.16666666666664
+      ],
+      "longitude": [
+        -180.16666666666666,
+        180.16666666666666
+      ],
+      "step": [
+        -0.08333333333333333,
+        0.08333333333333333
+      ],
+      "missing": null,
+      "interpolation": "P.1144-13 Annex 1 §2 bicubic",
+      "heightCorrection": null,
+      "extendedGrid": true,
+      "datum": "WGS84 geoid undulation"
+    },
+    "p840_annual.bin": {
+      "recommendation": "ITU-R P.840-9 Part 01",
+      "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.840Part01-0-202308-I!!ZIP-E.zip",
+      "sources": [
+        {
+          "file": "L_001.TXT",
+          "sha256": "270e3e0946221ca6db7c9aadf1e3191b3940da34409175291858769c49a43093"
+        },
+        {
+          "file": "L_002.TXT",
+          "sha256": "3d4efcd8ba5f5d7b5720a46b1cf5eefd4166fc4d6bc14d03e226a5d8d1a99315"
+        },
+        {
+          "file": "L_003.TXT",
+          "sha256": "30f08d8b9aa24a439e8970fabc146cda426fe808116f3d61aa9a0a2c6b4a9c90"
+        },
+        {
+          "file": "L_005.TXT",
+          "sha256": "3af5084212d96a598a21c491bdb9b6bbe42beab178eb3a05bbb24f3ed3013a64"
+        },
+        {
+          "file": "L_01.TXT",
+          "sha256": "7f9842356e7386081e9ff264949d10f7f992649a034c6e556fd9e99ade75388d"
+        },
+        {
+          "file": "L_02.TXT",
+          "sha256": "134d0352b5792fbca7b5302cb9623ba39bfab6e0e0c282a2dd01c62e152fc92c"
+        },
+        {
+          "file": "L_03.TXT",
+          "sha256": "3aa56b4bb5f32dc68570f4f84c1fd5b38751761f246a241e823fee495b8b9ea0"
+        },
+        {
+          "file": "L_05.TXT",
+          "sha256": "3bf8657160426608c23a13568cf13288703411dcd8a7a5ea438ffdab020c28a2"
+        },
+        {
+          "file": "L_1.TXT",
+          "sha256": "f643b71cf469ae2db14b4a7298b837ae8d4953ee42e63ea15b4014e6dea48760"
+        },
+        {
+          "file": "L_2.TXT",
+          "sha256": "277a5b14ed78005ed58d7c51f9bf3fe272ab45aae6a287ac80b8f33ac63b885f"
+        },
+        {
+          "file": "L_3.TXT",
+          "sha256": "5c2a4cbb0de8f46dfe637e34a7e118aa6bebcdfc17bd1776dc937973082546c3"
+        },
+        {
+          "file": "L_5.TXT",
+          "sha256": "de0975514f6934f560e6c653caeaf25e26ccfbc60770e8b083268b8744f5c44d"
+        },
+        {
+          "file": "L_10.TXT",
+          "sha256": "8f35cbf43a9213c1309510e72ad9f34d115d74f62e4e70266d88a22516b80cea"
+        },
+        {
+          "file": "L_20.TXT",
+          "sha256": "2522491dbf1f1dfe62e5c0d17477537707a61fe0e014a6442b738be2719df03f"
+        },
+        {
+          "file": "L_30.TXT",
+          "sha256": "c6f2dbea07ef07835b43e1966a8f4ac23501b856bf240d3c33536fe46dfe4531"
+        },
+        {
+          "file": "L_50.TXT",
+          "sha256": "1606d3ddf016d1cc0c857383526fde1121cf0127f34b822eb5b6be7331b48585"
+        },
+        {
+          "file": "L_60.TXT",
+          "sha256": "595b88468cb1770cc7ea43e03cedcbd024edc1aee6034e545957db9d5548afe6"
+        },
+        {
+          "file": "L_70.TXT",
+          "sha256": "247b1ecaf79cdb7b0c6b402fb8d3bba7dad852296b16058f26236daab64e0fd1"
+        },
+        {
+          "file": "L_80.TXT",
+          "sha256": "c9da58834081d3e9b0d3dfeb1a4b08fb8c62a72f42ad05c97057daff8c857ef5"
+        },
+        {
+          "file": "L_90.TXT",
+          "sha256": "8c1ba47c7d010e115b049a50239f0c7698b9688cd2009900eab87d0ee205a5aa"
+        },
+        {
+          "file": "L_95.TXT",
+          "sha256": "96db67e31129d91524057661805eb7dfe8aaa59a7ef94f2eb9a5cd7fd977b7bc"
+        },
+        {
+          "file": "L_99.TXT",
+          "sha256": "a490d9f35933064ee7be86bdd2f832e045e1c99c2ecc9818595180664b06f426"
+        },
+        {
+          "file": "L_100.TXT",
+          "sha256": "a6e4c120f2deba88ede5a41779bb60085a4292df32f16ba80ce18eec1e6b3f40"
+        },
+        {
+          "file": "L_mean.TXT",
+          "sha256": "3039bbfcd9435221b6f19cff3789241619f8e7c6e50ff612ff0d9c1a06dd5346"
+        },
+        {
+          "file": "L_std.TXT",
+          "sha256": "8bfc4e8c5095cd0e278193865716b63a6438a3b207b1873486ddba46a8b3a90c"
+        }
+      ],
+      "sha256": "93754e755d0a7c3d78a03e710862042a8b6e18750bc9678a22db524fe3772ff3",
+      "dtype": "<u2",
+      "scale": 1000,
+      "unit": "kg/m²",
+      "shape": [
+        25,
+        721,
+        1441
+      ],
+      "latitude": [
+        -90,
+        90.0
+      ],
+      "longitude": [
+        -180,
+        180.0
+      ],
+      "step": [
+        0.25,
+        0.25
+      ],
+      "missing": null,
+      "interpolation": "P.1144-13 Annex 1 §1 bilinear",
+      "heightCorrection": null,
+      "layers": [
+        0.01,
+        0.02,
+        0.03,
+        0.05,
+        0.1,
+        0.2,
+        0.3,
+        0.5,
+        1,
+        2,
+        3,
+        5,
+        10,
+        20,
+        30,
+        50,
+        60,
+        70,
+        80,
+        90,
+        95,
+        99,
+        100,
+        "mean",
+        "std"
+      ],
+      "probabilityInterpolation": "linear L vs log10(p%)"
+    },
+    "p453_nwet.bin": {
+      "recommendation": "ITU-R P.453-14",
+      "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.453-14-201908-I!!ZIP-E.zip",
+      "sources": [
+        {
+          "file": "NWET_Annual_50.TXT",
+          "sha256": "37c4d0630a6f66d9d3e0de709ea80f0b7e71bcc091e8671988c93a04e7b36b85"
+        }
+      ],
+      "sha256": "4b288774225fa6115d968a1c3605f266ed0b3009073db73c37d25d459c549f12",
+      "dtype": "<u4",
+      "scale": 1000,
+      "unit": "N-unit",
+      "shape": [
+        1,
+        241,
+        481
+      ],
+      "latitude": [
+        -90,
+        90.0
+      ],
+      "longitude": [
+        -180,
+        180.0
+      ],
+      "step": [
+        0.75,
+        0.75
+      ],
+      "missing": null,
+      "interpolation": "P.1144-13 Annex 1 §1 bilinear",
+      "heightCorrection": null,
+      "annualPercent": 50
+    },
+    "p453_pl.bin": {
+      "recommendation": "ITU-R P.453-14",
+      "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.453-14-201908-I!!ZIP-E.zip",
+      "sources": [
+        {
+          "file": "P_453_Monthly/03_Beta/Beta_01_v1.txt",
+          "sha256": "b98aa9154ca83f9555c6d9093d3bb20a61d1b710c7effcb739349fa2615db054"
+        },
+        {
+          "file": "P_453_Monthly/03_Beta/Beta_02_v1.txt",
+          "sha256": "564c2b59057513aba789625457c0044209dd840e7198b88d6fe7984df7202fe0"
+        },
+        {
+          "file": "P_453_Monthly/03_Beta/Beta_03_v1.txt",
+          "sha256": "b7520b7cc33b74ba326062f1a2e1824215871a4e9c672c2c2b801dc1c9dea74c"
+        },
+        {
+          "file": "P_453_Monthly/03_Beta/Beta_04_v1.txt",
+          "sha256": "cf2ec82556b361b19bc26036531a2a523e60ac199b19fd67b3b6795cbbd7850a"
+        },
+        {
+          "file": "P_453_Monthly/03_Beta/Beta_05_v1.txt",
+          "sha256": "b730038f77060512628ed39d999db50a9fec3e3366bca74f5d305324096b2b62"
+        },
+        {
+          "file": "P_453_Monthly/03_Beta/Beta_06_v1.txt",
+          "sha256": "23514495dca544be88f230b116c4f77d4c6f8898e68a0a20d14aa483cb413377"
+        },
+        {
+          "file": "P_453_Monthly/03_Beta/Beta_07_v1.txt",
+          "sha256": "499024b1088e7046c07b22dbe9fe7b3b0f0618ea2d031448dbda5681fd20aab8"
+        },
+        {
+          "file": "P_453_Monthly/03_Beta/Beta_08_v1.txt",
+          "sha256": "c54f352d68c6b44ff24b45fc64cd2ba3f479dbc19ae843de89ee1b421d558dd1"
+        },
+        {
+          "file": "P_453_Monthly/03_Beta/Beta_09_v1.txt",
+          "sha256": "2dc2b340ae4864ae4fc9a1c3dc65e9d1655e25cd517d1b2b4ef0c44a7a5e39c3"
+        },
+        {
+          "file": "P_453_Monthly/03_Beta/Beta_10_v1.txt",
+          "sha256": "81f5df551de626ca7114a1e61cb4a00828e9591d2db88bcca1cf1c2b508d8560"
+        },
+        {
+          "file": "P_453_Monthly/03_Beta/Beta_11_v1.txt",
+          "sha256": "f01f8f807e659bc7378373249ea2e84f02406b29244b7e0f1e5adec8eae54280"
+        },
+        {
+          "file": "P_453_Monthly/03_Beta/Beta_12_v1.txt",
+          "sha256": "13d921ac5044b31918730463664449cf68d00cc1d1fcd8cfcbe7f9fffd964345"
+        }
+      ],
+      "sha256": "023be3e3d0a9dd123008759819f62f08add2af45d9d7c0646feac7fc46af6d75",
+      "dtype": "<f8",
+      "scale": 1,
+      "unit": "%",
+      "shape": [
+        12,
+        241,
+        481
+      ],
+      "latitude": [
+        90,
+        -90.0
+      ],
+      "longitude": [
+        0,
+        360.0
+      ],
+      "step": [
+        -0.75,
+        0.75
+      ],
+      "missing": null,
+      "interpolation": "P.1144-13 Annex 1 §1 bilinear",
+      "heightCorrection": null,
+      "months": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ]
+    },
+    "p840_logn_v1.bin": {
+      "recommendation": "ITU-R P.840-9 Part 14",
+      "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.840Part14-0-202308-I!!ZIP-E.zip",
+      "sources": [
+        {
+          "file": "mL.TXT",
+          "sha256": "2bee395e7a4908b5f7af2524683c262d4a45fd6047e3fed96357c50c1736ab09"
+        },
+        {
+          "file": "sL.TXT",
+          "sha256": "ea4b43b2b6adcc5c24dbbfef083cca3547d1e79c43b38db55193ba393a57d54e"
+        },
+        {
+          "file": "PL.TXT",
+          "sha256": "9aed64bdf13e3fa1d1b9384c5076c028b496c0ddffe7ebccc6e0b97fca0dac16"
+        }
+      ],
+      "sha256": "af9046cf04cbf3cae6cc807f32ac278362f8bb66e53f8675d5c037c6064b611f",
+      "dtype": "<f8",
+      "scale": 1,
+      "unit": [
+        "1",
+        "1",
+        "%"
+      ],
+      "shape": [
+        3,
+        721,
+        1441
+      ],
+      "latitude": [
+        -90,
+        90.0
+      ],
+      "longitude": [
+        -180,
+        180.0
+      ],
+      "step": [
+        0.25,
+        0.25
+      ],
+      "missing": "NaN in mL and sL",
+      "interpolation": "P.1144-13 Annex 1 §1 bilinear",
+      "heightCorrection": null
+    }
+  }
+}

@@ -1,7 +1,7 @@
 // 链路预算「容量汇总」（GSO / NGSO / 再生式 三窗共用的纯逻辑；界面在 components/LbCapDialog.vue）。
 //
 // 2026-10-16 起从链路表表脚搬进独立弹窗（功能区「导出 › 容量」），口径重做——表脚那一行有三处站不住：
-//   ① 卫星「逐链路指定」用了多颗星时，功率带宽跨转发器相加。功率带宽 = 功率占用 × 本转发器带宽，两只
+//   ① 卫星「逐链路指定」用了多颗星时，功率等效带宽跨转发器相加。功率等效带宽 = 功率占用率 × 本转发器带宽，两只
 //      转发器的份额分母不同，加起来不对应任何一只转发器的功带平衡（与高级计算「一组＝一只转发器」同一前提）；
 //   ② 一行按一路载波计。同一条前向载波按不同收端建了几行，带宽与容量就被重复计入几次；
 //   ③ 只有合计，不对照可用资源：看不到每只转发器还剩多少带宽、多少功率。
@@ -9,20 +9,20 @@
 // —— 账本的单位＝一只转发器（GSO / NGSO：一份卫星配置；再生式：模块 × 卫星）——
 // 体例照运营商的传输计划：Eutelsat Transmission Plan 的 Tx Plan Resources（已分配 / 剩余的功率与带宽，
 // 都以 MHz 计）、Intelsat LST 租用汇总（Total BW allocated / PEB / available / margin）。每组：
-//   小计  Σ载波数、Σ容量、Σ载波带宽、Σ功率带宽（逐行 × 载波数）
+//   小计  Σ载波数、Σ容量、Σ分配带宽、Σ功率等效带宽（逐行 × 载波数）
 //   可用  可用带宽（缺省＝转发器带宽，即整只转发器）、可用功率（缺省＝可用带宽：功率份额与所租带宽成正比）
 //   剩余  可用 − 小计（带宽、功率各一列，同以带宽计、可直接相减）
 //   占用  小计 / 可用
-//   结算带宽 = max(Σ载波带宽, Σ功率带宽)——两条约束里先用完的那条。与 SLA「结算带宽」逐链路同式，这里按组取：
+//   结算带宽 = max(Σ分配带宽, Σ功率等效带宽)——两条约束里先用完的那条。与 SLA「结算带宽」逐链路同式，这里按组取：
 //            一组载波共用一段转发器资源，前向超发 / 返向欠发在组内互相抵
-//   年费 = 单价（万元/MHz/年）× 结算带宽；单位容量成本 = 年费 / Σ容量（万元/Mbps/年）
-// 表末合计只加【能跨转发器相加】的量：容量、载波带宽、结算带宽、年费。功率带宽不跨组求和。
+//   年费 = 单价（万元/MHz/年）× 结算带宽；单位容量成本 = 年费 / Σ容量（万元/Mbit/s/年）
+// 表末合计只加【能跨转发器相加】的量：容量、分配带宽、结算带宽、年费。功率等效带宽不跨组求和。
 //
-// —— 三个体制的功率带宽（opts.pbw）——
-//   'sum'  GSO：组内求和，出可用功率 / 剩余功率 / 功率占用；
+// —— 三个体制的功率等效带宽（opts.pbw）——
+//   'sum'  GSO：组内求和，出可用功率 / 剩余功率 / 功率占用率；
 //   'list' NGSO：只逐行列出、组内不求和——每行取的是各自的最差时刻，加起来不对应任何同一时刻的状态，
 //          NGSO 也不按功率等效带宽售卖（docs/高级计算仪器级改造.md §2.5，NGSO 窗据此删了高级计算）；
-//          结算带宽 = Σ载波带宽；逐行的功率占用按整只转发器折算（没有「可用功率」这一说）；
+//          结算带宽 = Σ分配带宽；逐行的功率占用率按整只转发器折算（没有「可用功率」这一说）；
 //   'none' 再生式：星上解调再调制，不占转发器功率（引擎回显的 PowerBWResult 是占位转发器参数算出来的），
 //          整列不出；转发器带宽同为占位值，故可用带宽没有缺省，要用户自己填（opts.availDefault = false）。
 //
@@ -115,7 +115,7 @@ export function remapCapParams(params, satMap) {
 /**
  * @param {Array} items 逐链路一条（宿主从链路行 + 上一次计算结果现造）：
  *   { no, rowId, name, carrier, gkey, gname, tpBwMHz, ok, error, capKbps, bwKHz, pbwKHz, cap }
- *   capKbps / bwKHz / pbwKHz 是【单路】载波的容量 / 载波带宽 / 功率带宽；tpBwMHz＝引擎回显的转发器带宽；
+ *   capKbps / bwKHz / pbwKHz 是【单路】载波的容量 / 分配带宽 / 功率等效带宽；tpBwMHz＝引擎回显的转发器带宽；
  *   cap＝行上的 row.cap。
  * @param {object} params 场景级 capParams
  * @param {object} opts { pbw: 'sum' | 'list' | 'none', availDefault: 可用带宽是否缺省取转发器带宽（再生式 false）}
@@ -204,7 +204,7 @@ function finishGroup(g, tp, pbw, availDefault) {
     r.bwPct = (r.bwKHz != null && g.availBwKHz > 0) ? r.bwKHz / g.availBwKHz * 100 : null
     r.pwPct = (r.pbwKHz != null && pwRef > 0) ? r.pbwKHz / pwRef * 100 : null
   }
-  g.effBpsHz = g.bwKHz > 0 ? g.capKbps / g.bwKHz : null       // kbps / kHz = bps/Hz（带宽加权）
+  g.effBpsHz = g.bwKHz > 0 ? g.capKbps / g.bwKHz : null       // kbit/s / kHz = bit/s/Hz（带宽加权）
   g.billKHz = pbw === CAP_PBW.SUM ? Math.max(g.bwKHz, g.pbwKHz) : g.bwKHz
   g.price = (tp && tp.price >= 0) ? tp.price : null
   g.feeWan = g.price != null ? g.price * g.billKHz / 1000 : null
@@ -213,7 +213,7 @@ function finishGroup(g, tp, pbw, availDefault) {
 
 // ============ 显示 ============
 // 档位：整张表显示的带宽类数（逐行 / 小计 / 结算）共选一档、容量一档——同一列上下要能直接比，
-// 未显示的可用 / 剩余资源不参与选档。功能区「单位」档锁定（出厂）时恒为引擎基准 kHz / kbps。
+// 未显示的可用 / 剩余资源不参与选档。功能区「单位」档锁定（出厂）时恒为引擎基准 kHz / kbit/s。
 export function capUnits(model, adaptive) {
   const bws = [], caps = []
   const push = (arr, ...vs) => { for (const v of vs) if (v != null && Number.isFinite(v)) arr.push(Math.abs(v)) }
@@ -228,7 +228,7 @@ export function capUnits(model, adaptive) {
     const p = pickUnit(Math.max(...vals), base)
     return p ? { unit: p.unit, f: p.factor } : { unit: base, f: 1 }
   }
-  return { bw: pick(bws, 'kHz'), cap: pick(caps, 'kbps') }
+  return { bw: pick(bws, 'kHz'), cap: pick(caps, 'kbit/s') }
 }
 // 定点小数；舍入后为 0 的负数写 0（−0.0004 不印成「-0.000」）；缺值印「—」
 export function capFx(v, d) {
@@ -240,7 +240,7 @@ export const CAP_DEC = Object.freeze({ bw: 3, cap: 3, pct: 2, eff: 3, fee: 2, un
 
 // ============ 报告块 ============
 // 报告「容量汇总」一节（三份文件同一张表，主进程照排、不另算）：参数做行、转发器做列（≥ 2 组时末列合计）——
-// 与 §1「逐参数对照」同一种矩阵，逐链路的速率 / 带宽 / 功率带宽已在那张表里，这里只出转发器级的账。
+// 与 §1「逐参数对照」同一种矩阵，逐链路的速率 / 带宽 / 功率等效带宽已在那张表里，这里只出转发器级的账。
 // 标签按报表语言出好、数按单位档格式化好。首行「链路」写成员的报告编号：noOf(rowId) 由导出流程给
 //（再生式分节时全篇 #N 连续编号，本节从几号起只有它知道）；不给 noOf 就不出这一行。
 export function capReportBlock(model, { lang = 'zh', adaptive = false, noOf = null } = {}) {
@@ -265,18 +265,18 @@ export function capReportBlock(model, { lang = 'zh', adaptive = false, noOf = nu
   }
   add(L('载波数', 'Carriers'), '', groups.map((g) => String(g.n)), t ? String(t.n) : null)
   add(L('容量', 'Capacity'), u.cap.unit, groups.map((g) => C(g.capKbps)), t ? C(t.capKbps) : null)
-  add(L('载波带宽', 'Allocated BW'), u.bw.unit, groups.map((g) => B(g.bwKHz)), t ? B(t.bwKHz) : null)
-  if (pbwSum) add(L('功率带宽', 'Power BW'), u.bw.unit, groups.map((g) => B(g.pbwKHz)), null)
+  add(L('分配带宽', 'Allocated BW'), u.bw.unit, groups.map((g) => B(g.bwKHz)), t ? B(t.bwKHz) : null)
+  if (pbwSum) add(L('功率等效带宽', 'Power BW'), u.bw.unit, groups.map((g) => B(g.pbwKHz)), null)
   if (anyAvail) {
-    add(L('带宽占用', 'Bandwidth Usage'), '%', groups.map((g) => capFx(g.bwPct, CAP_DEC.pct)), null)
-    if (pbwSum) add(L('功率占用', 'Power Usage'), '%', groups.map((g) => capFx(g.pwPct, CAP_DEC.pct)), null)
+    add(L('带宽占用率', 'Bandwidth Usage'), '%', groups.map((g) => capFx(g.bwPct, CAP_DEC.pct)), null)
+    if (pbwSum) add(L('功率占用率', 'Power Usage'), '%', groups.map((g) => capFx(g.pwPct, CAP_DEC.pct)), null)
   }
-  add(L('频谱效率', 'Spectral Efficiency'), 'bps/Hz', groups.map((g) => capFx(g.effBpsHz, CAP_DEC.eff)), t ? capFx(t.effBpsHz, CAP_DEC.eff) : null)
+  add(L('频谱效率', 'Spectral Efficiency'), 'bit/s/Hz', groups.map((g) => capFx(g.effBpsHz, CAP_DEC.eff)), t ? capFx(t.effBpsHz, CAP_DEC.eff) : null)
   add(L('结算带宽', 'Settled bandwidth'), u.bw.unit, groups.map((g) => B(g.billKHz)), t ? B(t.billKHz) : null)
   if (anyPrice) {
     add(L('单价', 'Unit price'), L('万元/MHz/年', '10k CNY/MHz/yr'), groups.map((g) => capFx(g.price, CAP_DEC.fee)), null)
     add(L('年费', 'Annual fee'), L('万元/年', '10k CNY/yr'), groups.map((g) => capFx(g.feeWan, CAP_DEC.fee)), t ? capFx(t.feeWan, CAP_DEC.fee) : null)
-    add(L('单位容量成本', 'Cost per capacity'), L('万元/Mbps/年', '10k CNY/Mbps/yr'), groups.map((g) => capFx(g.unitCostWan, CAP_DEC.unitCost)), t ? capFx(t.unitCostWan, CAP_DEC.unitCost) : null)
+    add(L('单位容量成本', 'Cost per capacity'), L('万元/Mbit/s/年', '10k CNY/Mbit/s/yr'), groups.map((g) => capFx(g.unitCostWan, CAP_DEC.unitCost)), t ? capFx(t.unitCostWan, CAP_DEC.unitCost) : null)
   }
   const c = model.counts
   const note = en

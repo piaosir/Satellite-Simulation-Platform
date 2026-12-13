@@ -67,7 +67,7 @@ console.log('全精度数据：' + JSON.stringify(rep) + '\n');
     worst = Math.max(worst, Math.abs(f.values[j * f.nx + i] - want));
   }
   ok('降雨率栅格 === queryRainRate（200 点，float32 精确相等）', bad === 0, `绝对差 ≤ ${worst.toExponential(1)}`);
-  ok('降雨率精度标注', fullRain ? f.precision === '0.125°' : /回退/.test(f.precision), f.precision);
+  ok('降雨率精度标注', fullRain ? f.precision === '0.125°' : /未就绪/.test(f.precision), f.precision);
   ok('降雨率非负且有量级', f.stats.max > 20 && f.stats.min >= 0, `${f.stats.min}~${f.stats.max} mm/h`);
 }
 
@@ -85,7 +85,7 @@ console.log('全精度数据：' + JSON.stringify(rep) + '\n');
   const f = envField.sampleField('elev', { step: 1, mask: true });
   ok('海拔就绪标志与内核一致', f.ready === fullElev && f.maskAvail === fullElev);
   if (fullElev) {
-    ok('海拔栅格 === queryElevation', f.values[100 * f.nx + 200] === elevation.queryElevation(90 - 100.5, -180 + 200.5).altitude);
+    ok('海拔栅格 === queryElevation', f.values[100 * f.nx + 200] === Math.fround(elevation.queryElevation(90 - 100.5, -180 + 200.5).altitude));
     ok('掩膜已生成', !!f.land && f.land.length === f.values.length);
     ok('陆地统计与全域不同（陆地最低值高于洋底）', f.statsLand && f.statsLand.min > f.stats.min, `${f.stats.min} → ${f.statsLand.min} m`);
     ok('陆地面积占比 25%~35%', f.statsLand.count / f.values.length > 0.2 && f.statsLand.count / f.values.length < 0.4,
@@ -119,8 +119,8 @@ console.log('全精度数据：' + JSON.stringify(rep) + '\n');
   const c20 = envField.sampleField('cloud', { step: 4, p: 20 });
   if (c1.ready) {
     ok('云液态水随超越概率递减（p=1% 更湿）', c1.stats.mean > c20.stats.mean, `${c1.stats.mean.toFixed(3)} > ${c20.stats.mean.toFixed(3)} kg/m²`);
-    ok('云口径与引擎同源（对数正态 Lred）', Math.abs(envField.pointValue('cloud', 22.5, 114, { p: 1 })
-      - require('../utils/linkCalculator.js').cloudLWCFromLognormal(1, require('../data/cloudParamsGrid.js').getParams(22.5, 114))) < 1e-12);
+    ok('云口径与引擎同源（年度 L(p)）', Math.abs(envField.pointValue('cloud', 22.5, 114, { p: 1 })
+      - require('../utils/itu/p840.js').getLiquidWater(22.5, 114, 1)) < 1e-12);
   } else {
     ok('云数据缺失时如实标注', /未就绪/.test(c1.precision), c1.precision);
   }
