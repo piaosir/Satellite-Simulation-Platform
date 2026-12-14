@@ -64,7 +64,7 @@ function applyBatch() {
   const first = points[0], last = points.at(-1)
   if (points.length > 1 && first[0] === last[0] && first[1] === last[1]) points.pop()
   if (points.length < 3) {
-    error.value = byLang('Polygon 至少需要 3 个顶点', 'Polygon requires at least 3 vertices')
+    error.value = byLang('多边形至少需要 3 个顶点', 'Polygon requires at least 3 vertices')
     return
   }
   emit('update', points)

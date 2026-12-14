@@ -4,6 +4,7 @@ import { askConfirm, confirmState, answerConfirm } from '../shared/ui/useConfirm
 import { fileBridge, bumpLibrary, bumpCustomSats, bumpOmmReplaced } from '../stores/fileBridge'
 import { readCustomConstellationSummary, customConstellationsToOmmRecords, renameCustomConstellation } from '../viz/constellation/useCustomConstellations.js'
 import { parseGxt, metaFromName } from '../viz/gxt/parse.js'
+import { batchLibraryName, gxtBatchItems } from '../viz/gxt/batchImport.js'
 import { parseGxtJson, isGxtJsonText } from '../viz/gxt/json.js'
 import { parseKmlBeams } from '../viz/kml/parse.js'
 import { loadSatNodes } from '../shared/freqPlanSats.js'
@@ -762,7 +763,7 @@ function jsonMeta(f, parsed) {
   }
 }
 // 批量导入：多选文件 → 自动归类建星 / 建波束并导入，一次完成。
-// GXT：一个文件 = 一个波束，卫星/频段/波束/类型按文件名（卫星_频段_波束_类型）拆，留原文供原样再导出。
+// GXT：本平台批量文件按 COHeader 拆束；其他文件沿用单束和文件名（卫星_频段_波束_类型）约定。
 // KML / KMZ：一个文件可含多卫星多波束（文件夹树即层级），逐个建；不留原文，再导出由归一化数据重建。
 // JSON：GXT 结构 JSON，一个文件 = 一个波束，归类口径见 jsonMeta。
 // 其余（GeoJSON / CSV / Shapefile / MapInfo / 基带网管 CONSTELLATION_OPT / 用户自己的私有格式…）：交给脚本头部声明了
@@ -803,7 +804,7 @@ async function importGxtBatch() {
       const fb = metaFromName(String(f.base || '').replace(/\.kml$/i, ''))
       for (const b of r.beams) {
         const satName = b.satName || fb.sat || fb.name || '卫星'
-        const beamName = b.beamName || fb.beam || '波束'
+        const beamName = b.beamId ? batchLibraryName(b) : (b.beamName || fb.beam || '波束')
         items.push({
           satName, lon: b.lon, beamName, type: b.type || 'EIRP', band: b.band || '',
           rawText: null, sourceName: f.base, sourceFormat: 'kml',
@@ -825,7 +826,9 @@ async function importGxtBatch() {
     }
     if (!isGxtFile(f)) { if (f.bytes) rest.push({ name: f.base, bytes: f.bytes }); else errs.push((f.base || '文件') + '：格式无法识别'); continue }
     let parsed
-    try { parsed = parseGxt(f.text) } catch (e) { handOff(f, 'gxt', e); continue }
+    try { parsed = parseGxt(f.text, { diagrams: true }) } catch (e) { handOff(f, 'gxt', e); continue }
+    const batch = gxtBatchItems(f, parsed)
+    if (batch) { items.push(...batch); continue }
     const meta = metaFromName(f.base)
     items.push({
       satName: meta.sat || meta.name, lon: parsed.lon, beamName: meta.beam || meta.name,
@@ -853,7 +856,7 @@ async function importGxtBatch() {
   const exp = { ...gxtExpanded.value }
   for (const it of items) exp['g:' + String(it.satName || '').toLowerCase()] = true
   gxtExpanded.value = exp
-  const extra = [errs.length ? `${errs.length} 个失败` : '', unmatched.length ? `${unmatched.length} 个格式无法识别` : '', skipPolys ? `${skipPolys} 个 Polygon 已跳过` : ''].filter(Boolean)
+  const extra = [errs.length ? `${errs.length} 个失败` : '', unmatched.length ? `${unmatched.length} 个格式无法识别` : '', skipPolys ? `${skipPolys} 个多边形已跳过` : ''].filter(Boolean)
   flash(`导入 ${files.length} 个文件 → ${items.length} 个波束，新增 ${r.sats} 卫星 / ${r.beams} 波束` + (extra.length ? `（${extra.join('，')}）` : ''))
 }
 async function addGxtSat() {
@@ -889,7 +892,7 @@ async function importGxtToBeam(node, beam) {
   if (!f || f.error || !f.text) { flash('读取失败：' + ((f && f.error) || '空文件')); return }
   const kml = isKmlFile(f)
   const asJson = !kml && isJsonFile(f)
-  let parsed, rest = 0
+  let parsed, rest = 0, rawText = (kml || asJson) ? null : f.text
   if (kml) {
     let r
     try { r = parseKmlBeams(f.text) } catch (e) { flash('KML 解析失败：' + (e.message || e)); return }
@@ -899,16 +902,18 @@ async function importGxtToBeam(node, beam) {
     try { parsed = parseGxtJson(f.text) } catch (e) { flash('JSON 解析失败：' + (e.message || e)); return }
     parsed.type = jsonMeta(f, parsed).type
   } else {
-    try { parsed = parseGxt(f.text) } catch (e) { flash('GXT 解析失败：' + (e.message || e)); return }
+    try { parsed = parseGxt(f.text, { diagrams: true }) } catch (e) { flash('GXT 解析失败：' + (e.message || e)); return }
+    const batch = gxtBatchItems(f, parsed)
+    if (batch) { parsed = batch[0].json; rawText = batch[0].rawText; rest = batch.length - 1 }
   }
   const meta = metaFromName(f.base)
   const json = {
     sat: node.name || meta.sat, band: beam.band || parsed.band || meta.band, beam: beam.name || meta.beam,
-    type: beam.type || parsed.type || meta.type || 'EIRP',
+    type: parsed.type === 'dB' ? 'dB' : (beam.type || parsed.type || meta.type || 'EIRP'),
     lon: parsed.lon, bore: parsed.bore, contours: parsed.contours
   }
   const r = await api.coverageGxt.attach(node.userSatId, beam.id, {
-    rawText: (kml || asJson) ? null : f.text, sourceName: f.base, sourceFormat: kml ? 'kml' : (asJson ? 'json' : 'gxt'), json, type: json.type, band: json.band
+    rawText, sourceName: f.base, sourceFormat: kml ? 'kml' : (asJson ? 'json' : 'gxt'), json, type: json.type, band: json.band
   })
   if (r && r.ok) { flash(`已导入 ${f.base}（${parsed.contours.length} 条等值线${rest > 0 ? `；文件中另有 ${rest} 个波束未收，用「导入 GXT / KML / JSON…」批量导` : ''}）`); await loadGxt(); bumpLibrary() }
   else flash('导入失败：' + ((r && r.error) || '未知'))
@@ -1637,7 +1642,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
               <span class="spacer"></span>
               <button class="mini ghost" :disabled="!bsAnyData || bsBusy" title="以脚本处理覆盖库中全部已导入数据的波束，按自定义格式导出" @click="openBeamScript({ kind: 'all' })">可编程导出…</button>
               <button class="mini ghost" :disabled="!canExportCurrent" title="将 3D 页当前绘制的覆盖（GXT/GRD 来源）转为 GXT 文件导出" @click="exportCurrentGxt">当前覆盖转为 GXT 导出</button>
-              <button class="mini ghost" :disabled="!canScriptCurrent || bsBusy" title="以脚本处理 3D 页当前绘制的覆盖等值线、波束中心、Polygon 与标记，按自定义格式导出" @click="openBeamScript({ kind: 'drawing' })">当前覆盖可编程导出…</button>
+              <button class="mini ghost" :disabled="!canScriptCurrent || bsBusy" title="以脚本处理 3D 页当前绘制的覆盖等值线、波束中心、多边形和标记，按自定义格式导出" @click="openBeamScript({ kind: 'drawing' })">当前覆盖可编程导出…</button>
             </div>
             <div class="addbar sub">
               <span class="dimnote">或手动新建：</span>

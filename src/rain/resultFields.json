@@ -11,9 +11,9 @@
     ["skyTemp", "天空噪声温度", "Sky noise temperature", "K", 3],
     ["gtDegradation", "接收系统 G/T 劣化量", "Receive system G/T degradation", "dB", 3, true],
     ["dnd", "下行总劣化量", "Total downlink degradation", "dB", 3, true],
-    ["downtimeYear", "年不可用时间", "Annual outage duration", "h", 6],
+    ["downtimeYear", "年不可用时间", "Annual outage duration", "h", 7],
     ["worstMonthAvail", "最坏月可用度", "Worst-month availability", "%", 6],
-    ["downtimeWorstMonth", "最坏月不可用时间", "Worst-month outage duration", "h", 6]
+    ["downtimeWorstMonth", "最坏月不可用时间", "Worst-month outage duration", "h", 7]
   ],
   "details": [
     ["propagation.rain.h0", "零度等温线高度", "Zero-degree isotherm height", "km", 4],

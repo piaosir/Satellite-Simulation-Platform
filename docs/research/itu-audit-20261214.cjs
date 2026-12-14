@@ -22,6 +22,18 @@ async function workbook(file) {
   const book = new Excel.Workbook()
   await book.xlsx.load(bytes)
   const row = (name,i) => book.getWorksheet(name).getRow(i).values.map(x=>x?.result ?? x)
+  // Isolate attenuation comparisons from XPD (checked separately below).
+  const div = require('../../packages/core/utils/rainDiversity')
+  const sh = book.getWorksheet('P.618-14 SD-JP')
+  const value = id => { const c = sh.getCell(id); return Number(c.result ?? c.text) }
+  const rows = Array.from({length:12},(_,j)=>21+j)
+  for(let i=43;i<=54;i++) {
+    const [a,b]=[['N','Q'],['O','R'],['P','S'],['U','V']][Math.floor((i-43)/3)]
+    const j=i<52?21:24
+    const fit=(col,k,t)=>({...div.fitRain(value('G'+k),p=>value(col+rows.find(r=>value('M'+r)===p))),threshold:value(t+i)})
+    const r=div.jointOutage(fit(a,j,'D'),fit(b,j+1,'E'),value('J'+j))
+    compare('diversity joint outage %',i,100*r.unavail,value('P'+i))
+  }
   const rates = new Map()
   for (let i=23;i<=86;i++) {
     const [lat,lon,satLon,hsKm,f,el,tau,p,,R001] = row('P.618-14 A_Rain',i).slice(3)
@@ -72,7 +84,7 @@ async function workbook(file) {
     compare('total supplied rain rate',i,itu.propagation({...q,R001}).AT,AT)
     const auto=itu.propagation(q)
     compare('total auto',i,auto.AT,AT)
-    const sat={orbitPosition:satLon,frequencyBand:'Ku'}
+    const sat={rainXpdMode:'仅设备',orbitPosition:satLon,frequencyBand:'Ku'}
     const input={latitude:lat,longitude:lon,altitude:hsKm*1000,rxLatitude:lat,rxLongitude:lon,rxAltitude:hsKm*1000,
       antennaDiameter:D,rxAntennaDiameter:D,antennaEfficiency:eta*100,rxAntennaEfficiency:eta*100,
       centerFrequency:f,rxCenterFrequency:f,uplinkPolarization:'H',downlinkPolarization:'H',uplinkTilt:tau,downlinkTilt:tau,
@@ -94,7 +106,7 @@ async function workbook(file) {
     const station={kind:'es',latitude:lat,longitude:lon,altitude:hsKm*1000,availability:100-p,rainRate:R001,
       antennaDiameter:D,antennaEfficiency:eta*100,rxAntennaEfficiency:eta*100,powerW:120}
     const hop={frequency:f,polarization:'H',tilt:tau,elevation:el,slantRange:39500,miscLoss:.3}
-    const chain=core.computeLinkChain({nodes:[station,{kind:'regen',gt:2,eirp:42},{...station}],
+    const chain=core.computeLinkChain({nodes:[station,{kind:'regen',rainXpdMode:'仅设备',gt:2,eirp:42},{...station}],
       hops:[hop,{...hop}],carrier:{infoRate:2048,modulation:'QPSK',fec:'3/4',ebno:5.5}})
     if(!chain.success)throw Error(chain.message)
     for(const h of chain.data.hops)compare('chain fixed angle',i,h.propagation.AT,AT)
@@ -144,7 +156,7 @@ function orbitCheck(){
     console.log('NGSO AT',{p,AT:r.totalAtten,probAT})
   }
   const median=rain({...base,availability:50})
-  const censored=rows.reduce((s,r)=>s+(rain({...base,ngsoStat:false,elevation:r.elDeg,availability:50}).totalAtten>median.totalAtten?r.w:0),0)
+  const censored=median.s8.at.unknownWeight
   console.log('NGSO median',{AT:median.totalAtten,censoredWeight:censored})
 }
 function cases(){

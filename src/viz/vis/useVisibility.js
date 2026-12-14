@@ -57,6 +57,7 @@ export function useVisibility({
   const accessMsg = ref('')
   const accessHorizonMin = ref(24 * 60)   // 上次计算【实际使用】的时窗（分）——clamp 后的真值，供时间覆盖分母与甘特横轴（不随输入框漂移）
   const accessBaseMs = ref(0)             // 上次计算的时窗起点（绝对 ms，=按下「计算过境」时的仿真时钟）；0=尚未计算。表格/时间轴/导出的绝对时刻全锚在它上
+  const followTimeline = ref(false)
   const accessTz = ref('local')           // 过境时刻显示时区档位：'local' 本机 | 'utc' | 数字＝固定偏移(分)，口径见 shared/tz.js（导出 Excel 恒双时区，此档位只管屏上）
   const accOrder = ref('time')            // 过境表行序：'time'=全星按 AOS 混排（带日期分隔）| 'sat'=按星分组（与甘特同序）
   const accessScanned = ref(0)            // 上次计算实际扫描的候选星数（粗筛后），供导出摘要
@@ -280,7 +281,7 @@ export function useVisibility({
     covSig.value = covSigNow()
     const region = covRegionValue()
     const grid = makeCoverageGrid(region, Number(covStep.value) || 5)
-    if (!grid.cells.length) { covData.value = null; covMsg.value = '该区域没有网格胞元（检查边界 / Polygon）'; drawCovNow(); return }
+    if (!grid.cells.length) { covData.value = null; covMsg.value = '该区域内没有网格单元。'; drawCovNow(); return }
     const srcAll = getSatSet() || []
     if (!srcAll.length) { covData.value = null; covMsg.value = '卫星集为空'; drawCovNow(); return }
     const me = Number(minElev.value) || 0
@@ -368,7 +369,7 @@ export function useVisibility({
 
   watch([minElev, targetKind, targetId], () => { recompute(); refresh(); persist() })
   watch(satSrc, () => persist())   // 来源变：解析与重算在宿主（异步取星历），这里只存
-  watch([accessTz, accOrder], () => persist()) // 时区/行序显示偏好：纯呈现层，只存不算
+  watch([accessTz, followTimeline, accOrder], () => persist()) // 时区/行序显示偏好：纯呈现层，只存不算
   watch([iconSize, showName, nameSize, nameBold, iconColor, showLines], () => { refresh(); persist() })   // 星下点样式/连线变：只重绘（不重算）+ 存
   watch([covFom, covScheme, covBands], () => { drawCovNow(); persist() })            // 换指标/配色/档数：只重建热力图（不重算）
   watch(covAlpha, () => { if (setCovAlpha) setCovAlpha(Number(covAlpha.value) || 0.82); persist() })
@@ -394,6 +395,7 @@ export function useVisibility({
         if (typeof d.showLines === 'boolean') showLines.value = d.showLines
         if (typeof d.satSrc === 'string' && /^(|[gst]:[\w-]+)$/.test(d.satSrc)) satSrc.value = d.satSrc   // 宿主 watch 到非空值即解析；死 id 由宿主回退
         if (['now', 'access', 'coverage'].includes(d.mode)) mode.value = d.mode   // 记住上次模式（别每次都回瞬时可见）
+        followTimeline.value = d.followTimeline === true
         if (d.accessTz != null) accessTz.value = normTzMode(d.accessTz, accessTz.value)
         if (d.accOrder === 'time' || d.accOrder === 'sat') accOrder.value = d.accOrder
         const c = d.cov
@@ -418,7 +420,7 @@ export function useVisibility({
   function persist() {
     try {
       localStorage.setItem(KEY, JSON.stringify({
-        minElev: Number(minElev.value) || 0, targetKind: targetKind.value, targetId: targetId.value, sortKey: sortKey.value, mode: mode.value, accessTz: accessTz.value, accOrder: accOrder.value,
+        minElev: Number(minElev.value) || 0, targetKind: targetKind.value, targetId: targetId.value, sortKey: sortKey.value, mode: mode.value, accessTz: accessTz.value, followTimeline: followTimeline.value, accOrder: accOrder.value,
         iconSize: Number(iconSize.value) || 12, showName: !!showName.value, nameSize: Number(nameSize.value) || 10, nameBold: !!nameBold.value, iconColor: iconColor.value,
         showLines: !!showLines.value, satSrc: satSrc.value,
         cov: {
@@ -433,7 +435,7 @@ export function useVisibility({
   return {
     open, minElev, targetKind, targetId, results, sortedResults, hoveredId, sortKey,
     hasTarget, satCount, kpi, skyPoints, skyThrR,
-    mode, horizonH, accessResults, accessBusy, accessMsg, accessHorizonMin, accessBaseMs, accessTz, accOrder, accessScanned, accessKpi, computeAccess, setMode, accessMeta, accessStale, covStale,
+    mode, horizonH, accessResults, accessBusy, accessMsg, accessHorizonMin, accessBaseMs, accessTz, followTimeline, accOrder, accessScanned, accessKpi, computeAccess, setMode, accessMeta, accessStale, covStale,
     iconSize, showName, nameSize, nameBold, iconColor, showLines, satSrc,
     // 覆盖分析（Coverage）
     covRegionKind, covLatMin, covLatMax, covLonMin, covLonMax, covPolyId, covStep, covHorizonH, covSample,

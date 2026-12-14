@@ -11,6 +11,7 @@
 import { ref, reactive, computed, watch } from 'vue'
 import { fieldDb, bandGeometry, edgeRefineFor, refineAtDens, projectRefine, peakRefDb, gridXY, projectGrid, projectLimb, gridDir, gridDirs } from './coverage.js'
 import { shellGeom, shellGrid, shellMapper, tessellateFills, tessellateSegs } from './shellProj.js'
+import { byLang } from '../../shared/i18n/lang.js'
 import { useAngleLines } from './useAngleLines.js'
 import { angleLayer, beamContour, contourSegmentsFor, elevationContour } from './angleContours.js'
 import { cssRgb } from './colormap.js'
@@ -187,10 +188,10 @@ export function useShellCoverage(grd, getScene, getFlat = () => null, isFlat = (
     beam._shfld = { pol: st.pol, gain: st.gainOffset, field }
     return field
   }
-  function lossField(beam, st, slant) {
+  function lossField(beam, st, slant, hNadir) {
     if (st.pathLoss === 'none') return patternField(beam, st)
     return fieldDb({ P1: beam.P1, P2: beam.P2, NX: beam.grid.NX, NY: beam.grid.NY }, { slant },
-      { pol: st.pol, gainOffset: st.gainOffset, pathLoss: st.pathLoss })
+      { pol: st.pol, gainOffset: st.gainOffset, pathLoss: st.pathLoss, hNadir })
   }
   const absOf = (peak, st, v) => (st.ctype === 'abs' ? v : (st.ctype === 'relInput' ? (+st.refDb || 0) + v : peak + v))
   const lowestAbs = (max, st) => { let lo = Infinity; for (const L of st.levels) { const a = absOf(max, st, L.v); if (a < lo) lo = a }; return lo }
@@ -220,9 +221,9 @@ export function useShellCoverage(grd, getScene, getFlat = () => null, isFlat = (
     return mx
   }
   function emptyWhy(field, sg, L0, box) {
-    if (sg.maxShellM < 0) return '波束未及'
+    if (sg.maxShellM < 0) return '波束与壳层无交点'
     const lm = litMaxVis(field, sg, L0, box)
-    return (lm !== -Infinity && lm < 0) ? '全被地球遮挡' : '低于最低档'
+    return (lm !== -Infinity && lm < 0) ? '波束完全被地球遮挡' : '低于最低等值线电平'
   }
 
   // 聚焦天线这一轮真正画出来的第一个波束（宿主页「加入波束内的星」按它取样，不必再猜第几个）
@@ -323,7 +324,7 @@ export function useShellCoverage(grd, getScene, getFlat = () => null, isFlat = (
         for (const br of branches) {
           const sg = shellGrid(set, igrid, basis, g, br, box, beam._shbuf)
           beam._shbuf = sg
-          const field = lossField(beam, st, sg.slant)
+          const field = lossField(beam, st, sg.slant, ctx.meta.satAlt)
           const peakRef = peakRefDb(beam, field, st.pol, st.gainOffset, st.pathLoss)
           const asc = [...absLevels(peakRef, st)].sort((a, b) => a.abs - b.abs)
           if (!asc.length) continue
@@ -364,7 +365,7 @@ export function useShellCoverage(grd, getScene, getFlat = () => null, isFlat = (
           // 填充 / 线不透明度按这根天线自己的设置（st = 它的 c.settings），不跟面板态 grd.s（聚焦天线）整场走
           const layer = {
             id: `${key}#${bm.bi}@${sh.id}:${br}`, R, alpha: st.alpha, lineAlpha: st.lineAlpha,
-            name: bm.name + (branches.length > 1 ? (br === 'near' ? ' 近' : ' 远') : ''),
+            name: bm.name + (branches.length > 1 ? (br === 'near' ? byLang(' 近侧', ' near') : byLang(' 远侧', ' far')) : ''),
             fillBands, segGroups,
             bore: pk && Number.isFinite(field.max) ? {
               lon: pk.lon, lat: pk.lat, hit: !!pkHit, satLon: ctx.meta.satLon, satLat: ctx.meta.satLat || 0, satAlt: ctx.meta.satAlt,
@@ -394,7 +395,7 @@ export function useShellCoverage(grd, getScene, getFlat = () => null, isFlat = (
       const igrid = ctx.igrid, basis = ctx.basis
       const proj = projectGrid(set, igrid, basis, box, beam._gbuf, true)
       beam._gbuf = proj
-      const field = lossField(beam, st, proj.slant)
+      const field = lossField(beam, st, proj.slant, ctx.meta.satAlt)
       const peakRef = peakRefDb(beam, field, st.pol, st.gainOffset, st.pathLoss)
       const asc = [...absLevels(peakRef, st)].sort((a, b) => a.abs - b.abs)
       if (!asc.length) continue
@@ -529,6 +530,7 @@ export function useShellCoverage(grd, getScene, getFlat = () => null, isFlat = (
   watch(() => grd.s, scheduleRecompute, { deep: true })
   // 解析天线就地改参数（grd.updateAnalyticAntenna）：波束换了、grd.s 却可能一项没动 → 跟着修订号重画
   if (grd.anRev) watch(grd.anRev, scheduleRecompute)
+  if (grd.schemeRev) watch(grd.schemeRev, scheduleRecompute)
 
   // ==================== 持久化（随页面快照）====================
   function getState() {

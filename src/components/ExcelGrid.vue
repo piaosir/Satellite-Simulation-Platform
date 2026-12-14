@@ -10,6 +10,7 @@ import Icon from './Icon.vue'
 
 const props = defineProps({
   grid: { type: Object, required: true },     // useGridSelect(...) 的返回
+  virtualRows: Boolean, // 仅供固定行高的只读结果表使用，索引、选区与排序始终对应完整数组
   cols: { type: Array, required: true },      // 与 grid 的 cfg.cols() 同一份
   text: { type: Function, required: true },   // (row, col) => 显示文本（与 cfg.cellText 同一口径）
   serial: { type: Boolean, default: true },   // 左侧序号列（点/拖选整行）
@@ -29,6 +30,31 @@ const props = defineProps({
 const emit = defineEmits(['add', 'row-enter', 'row-leave'])
 const g = props.grid
 const rows = computed(() => g.rows.value)
+const virtual = computed(() => props.virtualRows && rows.value.length > 500)
+const first = ref(0), count = ref(60), rowHeight = ref(24)
+const start = computed(() => virtual.value ? Math.min(first.value, Math.max(0, rows.value.length-count.value)) : 0)
+const end = computed(() => virtual.value ? Math.min(rows.value.length,start.value+count.value) : rows.value.length)
+const displayed = computed(() => {
+  const a = []
+  for (let ri=start.value; ri<end.value; ri++) a.push({r:rows.value[ri],ri})
+  return a
+})
+function viewport(el,measure=false) {
+  if (!virtual.value || !el) return
+  if (measure) {
+    const h = el.querySelector('tbody td.eg-c')?.getBoundingClientRect().height
+    if (h) rowHeight.value = h
+  }
+  first.value = Math.max(0,Math.floor(el.scrollTop/rowHeight.value)-12)
+  count.value = Math.ceil(el.clientHeight/rowHeight.value)+26
+}
+watch(virtual, () => nextTick(() => viewport(g.bodyEl.value,true)))
+watch(() => g.sel.value.ri, i => {
+  const el=g.bodyEl.value
+  if (!virtual.value || !el || i<0 || (i>=start.value && i<end.value)) return
+  el.scrollTop = i*rowHeight.value
+  viewport(el)
+})
 // ★ 一律按**显示序**渲染：冻结列被提到最左，而选区/复制/粘贴/填充/左右导航都以同一份次序遍历
 //   （见 useGridSelect 的 colList）。这里若还按 props.cols 画，框出来的一片就和复制出来的一片对不上。
 const vcols = computed(() => (g.visCols ? g.visCols.value : props.cols))
@@ -78,11 +104,11 @@ function reobserve() {
   if (hc.idx) fzRO.observe(hc.idx)
   for (let i = 0; i < Math.min(g.frozenCount.value, hc.ths.length); i++) fzRO.observe(hc.ths[i])
 }
-function onScroll() { const el = g.bodyEl.value; if (el) fzScrolled.value = el.scrollLeft > 0; rzLastX = -1 }
+function onScroll() { const el = g.bodyEl.value; if (el) fzScrolled.value = el.scrollLeft > 0; viewport(el); rzLastX = -1 }
 watch([() => g.frozenCount.value, vcols], () => nextTick(() => { reobserve(); measureFrozen() }))
 watch(() => g.widths.value, () => nextTick(measureFrozen))   // 只是宽度变了（拖动中每帧都变）：观察对象没换，重量即可
 onMounted(() => {
-  fzRO = new ResizeObserver(() => measureFrozen())
+  fzRO = new ResizeObserver(() => { measureFrozen(); viewport(g.bodyEl.value,true) })
   nextTick(() => { reobserve(); measureFrozen(); onScroll() })
 })
 onBeforeUnmount(() => { if (fzRO) { fzRO.disconnect(); fzRO = null } endFzDrag() })
@@ -281,7 +307,8 @@ onBeforeUnmount(onResizeUp)
         </tr>
       </thead>
       <tbody>
-        <tr v-for="(r, ri) in rows" :key="r.id" :class="[rowClass ? rowClass(r, ri) : null, { on: g.rowSelected(ri) }]"
+        <tr v-if="start" aria-hidden="true"><td class="eg-spacer" :colspan="colSpanAll" :style="{height:start*rowHeight+'px'}"/></tr>
+        <tr v-for="{r,ri} in displayed" :key="r.id" :class="[rowClass ? rowClass(r, ri) : null, { on: g.rowSelected(ri) }]"
             @mouseenter="emit('row-enter', r)" @mouseleave="emit('row-leave', r)">
           <td v-if="serial" class="eg-idx" title="点选整行 · 拖拽选多行 · 右键插入/删除行"
               @mousedown.left="g.rowHeadDown($event, ri)" @mouseenter="g.rowHeadEnter(ri)"
@@ -310,6 +337,7 @@ onBeforeUnmount(onResizeUp)
           <td v-if="actionsWidth > 0" class="eg-act"><slot name="actions" :row="r" :ri="ri" /></td>
           <td class="eg-pad"></td>
         </tr>
+        <tr v-if="end<rows.length" aria-hidden="true"><td class="eg-spacer" :colspan="colSpanAll" :style="{height:(rows.length-end)*rowHeight+'px'}"/></tr>
         <tr v-if="!rows.length"><td class="eg-empty" :colspan="colSpanAll">{{ emptyText }}</td></tr>
         <!-- 表尾追加行：热区只在标签本身，不是整行——整行热区紧挨底部横向滚动条，够一下滚动条就白加一行 -->
         <tr v-if="addLabel || delLabel" class="eg-addrow"><td :colspan="colSpanAll">
@@ -398,6 +426,7 @@ onBeforeUnmount(onResizeUp)
 /* 特异度提醒：基础格样式写的是 `.eg-tbl th, .eg-tbl td`（0,1,1），凡要覆盖它的（内边距/溢出）
    都必须带 .eg-tbl 前缀，否则 `.eg-c { padding:0 }`（0,1,0）压不过去，表现为内边距叠两层。 */
 .eg-scroll { overflow: auto; outline: none; }
+.eg-tbl tbody td.eg-spacer { padding:0; border:0; pointer-events:none; }
 .eg-tbl { table-layout: fixed; width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--fs-3); }
 .eg-tbl th, .eg-tbl td { padding: 3px 8px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; }
 .eg-tbl th { position: sticky; top: 0; z-index: 3; background: var(--bg); color: var(--text-muted); font-weight: 600; user-select: none; }

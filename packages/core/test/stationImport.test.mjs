@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
-import { selectedSites, stationImportPlan, stationSources } from '../../../src/shared/stationImport.js'
+import { selectedSites, stationImportPlan, stationSiteGroups, stationSources } from '../../../src/shared/stationImport.js'
+import { createSiteLookup } from '../../../src/e2e/e2eSites.js'
 
 const markers = {
   points: [{ lon: '', lat: 0 }, { lon: 0, lat: 0, color: '#123456' }],
@@ -27,6 +28,63 @@ assert.equal(station.radome, true)
 assert.deepEqual(flight.map(s => [s.name, s.altM, s.legend.icon]), [['Air#1', 1000, 'plane'], ['Air#2', 1500, 'plane']])
 const vertices = selectedSites(catalog, { polygons: ['p'] })
 assert.deepEqual(vertices.map(v => [v.name, v.lon, v.lat]), [['P#1', 20, 30], ['P#2', 0, 0], ['P#3', 20, 30]])
+
+// 端到端按节点单选，航点编号、高度和闭合顶点与站址表批量导入一致。
+const mapGroups = stationSiteGroups(catalog)
+assert.deepEqual(mapGroups.map(g => [g.id, g.items.length]), [['pts', 1], ['sts', 1], ['trajs', 3], ['polygons', 3]])
+assert.equal(mapGroups[0].items[0].name, '点标记2')
+assert.equal(mapGroups[1].items[0].legend.type, 'station')
+assert.deepEqual(mapGroups[2].items.map(i => [i.name, i.altM]), [['Sea#1', undefined], ['Air#1', 1000], ['Air#2', 1500]])
+assert.deepEqual(mapGroups[3].items.map(i => i.name), vertices.map(v => v.name))
+const ids = mapGroups.flatMap(g => g.items.map(i => i.id))
+assert.equal(new Set(ids).size, ids.length)
+
+// 同坐标从地面换到空中或换回地面时，前一次回包不能覆盖当前读数。
+const node = { kind: 'es', _id: 'a', longitude: '0', latitude: '20', altitude: '1', rainRate: '0' }
+const chain = { nodes: [node] }
+const pending = []
+const lookup = createSiteLookup([chain], (lat, lon) => new Promise(resolve => pending.push({ lat, lon, resolve })), 0)
+const tick = () => new Promise(resolve => setTimeout(resolve, 0))
+lookup.scanSites('prime')
+lookup.scanSites('live')
+await tick()
+assert.equal(pending.length, 0)
+lookup.scanSite(node, 'all')
+await tick()
+lookup.scanSite(node, 'all', true)
+lookup.scanSites('live')
+pending.shift().resolve({ altitude: 0.02, rainRate: 20 })
+await tick()
+assert.equal(node.rainRate, '0')
+assert.equal(pending.length, 1)
+pending.shift().resolve({ altitude: 0.03, rainRate: 42 })
+await tick()
+assert.deepEqual([node.altitude, node.rainRate], ['1', '42'])
+lookup.scanSite(node, 'all')
+node.rainRate = '27'
+await tick()
+pending.shift().resolve({ altitude: 0.03, rainRate: 99 })
+await tick()
+assert.deepEqual([node.altitude, node.rainRate], ['0.03', '27'])
+node.longitude = '-1'
+lookup.scanSites('live')
+node.longitude = '-12'
+lookup.scanSites('live')
+await tick()
+assert.deepEqual(pending.map(p => [p.lon, p.lat]), [[-12, 20]])
+chain.nodes = []
+lookup.scanSites('live')
+pending.shift().resolve({ rainRate: 99 })
+await tick()
+assert.equal(node.rainRate, '27')
+lookup.dispose()
+
+const imported = { ...node, _id: 'flight', altitude: '8.5' }
+const batch = createSiteLookup([{ nodes: [imported] }], async () => ({ rainRate: 51, altitude: 0.07 }))
+batch.scanSites('live', new Set(['flight']))
+await batch.flushSites()
+assert.deepEqual([imported.altitude, imported.rainRate], ['8.5', '51'])
+batch.dispose()
 
 const groups = ['tx', 'rx'].map(kind => ({ kind, name: kind, lon: kind + 'Lon', lat: kind + 'Lat' }))
 const rows = [{ tx: 'A', rx: 'B' }, { tx: 'C' }, { rxLon: 0 }, {}]

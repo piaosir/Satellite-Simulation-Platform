@@ -12,22 +12,15 @@
 //      一类文字判定 —— 见仓库根 CLAUDE.md。
 //   ⑤ scan.rows / summary 里的数都是【数】，小数位由渲染器定（同瀑布段 fixedDecimals 的做法）。
 
-import { labelBundle, schemeOf, schemeName, schemeSub, defaultDocInfo, translate } from './lbReport.js'
+import { reportSubject, labelBundle, schemeOf, schemeName, schemeSub, defaultDocInfo, translate } from './lbReport.js'
 import { num } from './lbSla.js'
 import { slaRefList } from './stdLedger.js'
 
 /** 报告名：与全报告 §4 的章名一致（「服务等级指标（SLA）」），不叫「服务等级协议技术附件」 */
-export function slaReportTitle(satName, band, lang, orbitType) {
+export function slaReportTitle(satName, _band, lang, orbitType) {
   const en = lang === 'en'
   if (orbitType === 'E2E') return en ? 'End-to-End Link Service Level Metrics (SLA)' : '端到端链路服务等级指标（SLA）'
-  const sat = String(satName || '').trim()
-  const bd = String(band || '').trim()
-  if (en) {
-    const head = [sat && sat + ' Satellite', bd && bd + '-Band'].filter(Boolean).join(' ')
-    return (head ? head + ' ' : 'Satellite ') + 'Service Level Metrics (SLA)'
-  }
-  const head = [sat && sat + ' 卫星', bd && bd + ' 频段'].filter(Boolean).join(' ')
-  return (head || '卫星') + '服务等级指标（SLA）'
+  return reportSubject(satName, lang) + (en ? 'Service Level Metrics (SLA)' : '服务等级指标（SLA）')
 }
 
 // —— 条款定义表 ——
@@ -39,8 +32,8 @@ const DEFS = {
   propAvail: {
     def: D('链路在给定时间百分比内不因传播（降雨衰减、云雾衰减、大气气体吸收衰减和对流层闪烁）中断的时间占比。',
       'Fraction of time the link is not interrupted by propagation effects (rain, cloud and gaseous attenuation and tropospheric scintillation).'),
-    fml: 'A_传播 = A_上行 × A_下行',
-    fmlEn: 'A_prop = A_up × A_down',
+    fml: 'A_传播 = 可见时间占比 × 各路径可用度的乘积（同站回环取较小值）',
+    fmlEn: 'A_prop = visibility × product of path availabilities (minimum for same-site loopback)',
     basis: 'ITU-R P.618-14 / P.837-8 / P.838-3 / P.839-4 / P.840-9 / P.676-13 / P.2145-0 / P.453-14'
   },
   visAvail: {
@@ -165,7 +158,8 @@ export function slaDefinitions(keys, terms, lang, monthly) {
       key: k,
       term: terms[k] || k,
       definition: en ? d.def.en : d.def.zh,
-      formula: en ? d.fmlEn : d.fml,
+      formula: (monthly && k === 'propAvail'
+        ? (en ? 'Convert each propagation path with P.841. ' : '按 P.841 逐条换算星地路径。') : '') + (en ? d.fmlEn : d.fml),
       period: PERIOD_OF[k] || '—',
       basis: en ? (d.basisEn || d.basis) : d.basis
     })

@@ -57,14 +57,17 @@ watch(() => [props.items.length, props.modelValue], () => {
 // 列表滚动区外，不滚就等于没到。只算本列表容器的 scrollTop（不用 scrollIntoView——它会连带滚动祖先，
 // 把整个工作台带跑）；已在视野内则一动不动。
 const listEl = ref(null)
+const editorEl = ref(null)
 watch(() => props.modelValue, () => nextTick(() => {
+  if (editorEl.value) editorEl.value.scrollTop = 0
   const box = listEl.value
   const el = box && box.querySelector('.lbl-row.on')
   if (!box || !el) return
-  const top = el.offsetTop, bot = top + el.offsetHeight
+  const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop
+  const bot = top + el.offsetHeight
   if (top < box.scrollTop) box.scrollTop = top
   else if (bot > box.scrollTop + box.clientHeight) box.scrollTop = bot - box.clientHeight
-}))
+}), { immediate: true })
 
 const sumOf = (cfg) => { try { return props.summary ? (props.summary(cfg) || '') : '' } catch (e) { return '' } }
 
@@ -172,7 +175,7 @@ function onListKey(e) {
         <slot name="editor-actions" :cfg="selected" />
         <span v-if="hint" :key="hintSeq" class="lbl-hint">{{ hint }}</span>
       </div>
-      <div class="lbl-ed-bd">
+      <div ref="editorEl" class="lbl-ed-bd">
         <slot :cfg="selected" />
       </div>
     </div>

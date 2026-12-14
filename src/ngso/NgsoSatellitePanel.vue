@@ -1,7 +1,6 @@
 <script setup>
-import { computed, ref, toRaw, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import Icon from '../components/Icon.vue'
-import { BAND_FREQ, BAND_LABEL } from './satPresets.js'
 import { ensureSearchPool } from './satSearchPool.js'
 import { classifyOrbit, orbitRegimeLabel } from '../shared/orbitClass.js'
 import { fmtGeoSlot, geoSlotOfOmm } from '../shared/geoSlot.js'
@@ -128,16 +127,6 @@ const fmtKm = (v) => (v == null ? '—' : Math.round(v).toLocaleString('en-US'))
 // 卫星树下拉的轨位标注：°E/°W 折算（西经不再写成负°E）；lon 缺失/为 0（Number(null)=0 陷阱）不标
 const treeSlot = (s) => { const v = Number(s && s.lon); return Number.isFinite(v) && v !== 0 ? fmtGeoSlot(v) : '' }
 
-// 选完工作频段，上/下行频率跟随预设变（与 GEO 窗口一致；仍可手改）。
-// ★ 只认「同一份表单里改了频段」：换了一份表单（资源库换条目、库从盘上重载成新对象）不是改频段——照套预设
-//    就把新条目手填的频率冲掉并落盘。父组件已按条目 id 重建本组件（:key），这里按表单身份再兜一道。
-watch([() => toRaw(props.form), () => props.form.frequencyBand], ([form, band], [prevForm]) => {
-  if (form !== prevForm) return
-  const f = BAND_FREQ[band]; if (!f) return
-  props.form.centerFrequency = String(f.up)
-  props.form.rxCenterFrequency = String(f.dn)
-})
-const bandLabel = (o) => BAND_LABEL[o] || o
 
 // 选星后「轨道高度 / 轨道倾角」只读显示「自动」
 const isAutoField = (key) => props.satSelected && (key === 'orbitAltitude' || key === 'orbitInclination')
@@ -228,10 +217,10 @@ const rows = computed(() => {
     <div v-if="showForm" class="sp-fields">
       <template v-for="f in fields" :key="f.key">
         <span v-if="f.br" class="sp-break" aria-hidden="true"></span>
-        <label class="sp-f" :title="f.tip || f.label">
+        <label class="sp-f" :class="{ 'lb-sat-name': f.key === 'satelliteName' }" :title="f.tip || f.label">
           <span class="sp-l">{{ f.label }}<i v-if="f.unit || isAutoField(f.key)"> ({{ isAutoField(f.key) ? '自动' : f.unit }})</i></span>
           <select v-if="f.type === 'select'" v-model="form[f.key]" class="sp-i">
-            <option v-for="o in f.options" :key="o" :value="o">{{ f.key === 'frequencyBand' ? bandLabel(o) : o }}</option>
+            <option v-for="o in f.options" :key="o" :value="o">{{ o }}</option>
           </select>
           <input v-else v-model="form[f.key]" class="sp-i mono" :class="{ auto: isAutoField(f.key) }" :readonly="isAutoField(f.key)" :placeholder="f.ph || ''" />
         </label>

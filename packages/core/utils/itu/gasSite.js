@@ -22,13 +22,19 @@ function unavailable(error) {
   return { A: null, Ao: null, Aw: null, error, method: null };
 }
 
+// Budget convention only. Do not cache this as a P.676 prediction or
+// propagate invalid temperature/pressure estimates into the noise budget.
+function zeroGas(hSurf, pGas) {
+  return { A: 0, Ao: 0, Aw: 0, hSurf, agl: 0, pGas, method: 'high-altitude-zero' };
+}
+
 /**
- * f in GHz, el apparent elevation in degrees, hsKm height AMSL, pPct annual
+ * f in GHz, el geometric elevation in degrees, hsKm height AMSL, pPct annual
  * exceedance percentage. raw:true requests the standalone gas quantile.
  * P/T/rhoMean/VMean/e are annual means (e from P.676-13 Table 3);
  * Pp/Tp/rho/V/ep use the selected probability. All pressures are hPa.
  */
-function gaseousAttenuationSite({ f, el, lat, lon, hsKm, pPct, raw = false }) {
+function gaseousAttenuationSite({ f, el, lat, lon, hsKm, pPct, raw = false, zeroInvalidHighGas = false }) {
   if (![f, el, lat, lon, pPct].every(Number.isFinite) || Math.abs(lat) > 90 ||
       el < 0 || el > 90 || f < 1 || f > 350) return unavailable('P.676 参数超出范围');
   const hs = hsKm ?? terrainKm(lat, lon);
@@ -52,10 +58,16 @@ function gaseousAttenuationSite({ f, el, lat, lon, hsKm, pPct, raw = false }) {
   } else {
     // P.676-13 Annex 1 §2.2.1 (11–19b) explicitly permits P.835-7 Annex 1
     // in the absence of sounding data. A reference profile is not a CCDF.
+    if (hs >= 100 && zeroInvalidHighGas) return zeroGas(hs, pGas);
     if (hs < 0 || hs >= 100) return unavailable('P.676 分层射线路径高度超出范围');
-    gas = p676.slantPathLayered(f, el, hs, 100);
+    gas = p676.slantPathLayered(f, require('./p618scint.js').gasElevation(el, hs), hs, 100);
   }
-  if (![gas.Ao, gas.Aw].every(v => Number.isFinite(v) && v >= 0)) {
+  if (![gas.Ao, gas.Aw, gas.A].every(v => Number.isFinite(v) && v >= 0)) {
+    // The statistical model can fail at different heights for different
+    // frequencies and percentiles. Check that changing only height resolves it.
+    if (zeroInvalidHighGas && hs > 0 && (hs >= 100 || Number.isFinite(
+      gaseousAttenuationSite({ f, el, lat, lon, hsKm: 0, pPct, raw }).A
+    ))) return zeroGas(hs, pGas);
     return unavailable('P.676 气体衰减无效');
   }
   const out = Object.freeze({

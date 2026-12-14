@@ -252,7 +252,8 @@ function calculateAtmosphericAttenuation(frequencyGHz, elevationDeg, Ps, Ts, rho
   if (el >= 5) return slantPathInstant(frequencyGHz, el, Ps, Ts, rhoWs).A;
   const o = opt || {};
   const hs = Number.isFinite(o.hsKm) ? Math.max(0, o.hsKm) : heightFromPressure(Ps);
-  return slantPathLayered(frequencyGHz, el, hs, 100, anchoredProfile({ hs, Ps, Ts, rho: rhoWs, H: o.H })).A;
+  const apparent = o.geometric ? require("./p618scint.js").gasElevation(el, hs) : el;
+  return slantPathLayered(frequencyGHz, apparent, hs, 100, anchoredProfile({ hs, Ps, Ts, rho: rhoWs, H: o.H })).A;
 }
 
 module.exports = {

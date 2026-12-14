@@ -5,7 +5,7 @@
 // 口径（同步自引擎，改这里之前先读那份文件头）：
 //   · 系统不可用 = P(中断站数 ≥ L)，L = 参与站数 − 最少可用站数 + 1（Poisson–binomial，绝不连乘）
 //   · 各站可用度：表内直接给，或由「可承受衰减」（用户自己的链路预算结论）经 A(p) 反解
-//   · 各站中断按相互独立计（纯概率论口径，2026-08-10 重做时相关档已整体移除）
+//   · 固定路径双站可选 P.618，其余按独立中断计
 //   · 切换不进概率模型，只作为独立可加项 U_sw = N_sw × T_sw，与站点中断项相加成合计
 import { computed } from 'vue'
 import { byLang } from '../shared/i18n/lang.js'
@@ -77,15 +77,17 @@ const sw = computed(() => (R.value && R.value.switch) || null)
 // 逐站行：反解状态决定着色，越界只标色 + title，不禁用（与 NGSO §8 clamped 同口径）
 function siteCls(s) {
   if (!s.solve || s.solve.state === 'err') return 'bad'
-  if (s.solve.state === 'below' || s.solve.state === 'above' || s.solve.state === 'flat') return 'clamped'
+  if (s.solve.state === 'bounded' || s.solve.state === 'below' || s.solve.state === 'above' || s.solve.state === 'flat') return 'clamped'
   return null
 }
 function siteTitle(s) {
   if (!s.solve) return s.warn && s.warn.includes('noBudget') ? '未填可承受衰减' : (s.warn && s.warn.includes('noAvail') ? '未填可用度' : '')
   const q = s.solve, t = []
   if (q.message) t.push(q.message)
+  if (q.state === 'bounded') t.push('可见期间超越概率 ' + fx(q.bounds.lower, 6) + '% – ' + fx(q.bounds.upper, 6) + '%')
   if (q.state === 'below') t.push('A < A(' + q.bounds?.pctMax + '%)')
-  if (q.state === 'above') t.push('A > A(0.001%)')
+  if (q.state === 'above') t.push('A > A(' + q.bounds.pctMin + '%)')
+  if (q.extrapolated) t.push(byLang('雨衰 Weibull 外推', 'Weibull rain extrapolation'))
   if (q.state === 'flat') t.push('该站 A(p) 在定义域上几乎不随 p 变，无从反解')
   if (q.rootCount > 1) t.push('§8 等效仰角随 p 变，检出 ' + q.rootCount + ' 个根，取最大 p 的那个（保守）')
   if (Number.isFinite(q.errDb)) t.push('求根残差 ' + q.errDb.toExponential(2) + ' dB')
@@ -126,8 +128,8 @@ function siteTitle(s) {
               <tr v-for="s in sites" :key="s.idx" :class="siteCls(s)" :title="siteTitle(s)">
                 <td class="l" data-i18n-skip>{{ s.name }}</td>
                 <td v-if="!byAvail">{{ fx(s.attenBudgetDb, 3) }}</td>
-                <td>{{ s.solve && s.solve.state !== 'err' ? fx(s.solve.availability, 5) : '—' }}</td>
-                <td>{{ s.solve && s.solve.state !== 'err' ? fx(s.solve.downtimeYear, 3) : '—' }}</td>
+                <td>{{ s.solve && s.solve.state !== 'err' ? fx(s.solve.annualAvailability ?? s.solve.availability, 5) : '—' }}</td>
+                <td>{{ s.solve && s.solve.state !== 'err' ? fx(s.solve.downtimeYear, 7) : '—' }}</td>
                 <td>{{ fx(s.atten && s.atten.rain, 3) }}</td>
                 <td>{{ fx(s.atten && s.atten.total, 3) }}</td>
                 <td v-if="down">{{ fx(s.atten && s.atten.dnd, 3) }}</td>
@@ -138,7 +140,7 @@ function siteTitle(s) {
 
         <!-- 系统（级联：P(S≥L) 逐项 → Σ → 切换 → 合计，逐行可手算） -->
         <div class="rv-sec">
-          <div class="rv-hd">{{ byLang('系统（各站中断独立）', 'System (independent site outages)') }}<span v-if="sys" class="rv-sub" title="参与站数 : 最少可用站数">{{ sys.M }}:{{ sys.nMin }}</span></div>
+          <div class="rv-hd">{{ sys?.assumption === 'p618' ? 'P.618 §2.2.4.1' : byLang('系统（各站中断独立）', 'System (independent site outages)') }}<span v-if="sys" class="rv-sub" title="参与站数 : 最少可用站数">{{ sys.M }}:{{ sys.nMin }}</span></div>
           <table class="rv-tb">
             <thead><tr><th class="l"></th><th class="l">算式</th><th>不可用度 %</th><th>可用度 %</th><th>年不可用时间</th></tr></thead>
             <tbody>
@@ -150,7 +152,7 @@ function siteTitle(s) {
                 <td>{{ (100 - r.v * 100).toFixed(6) }}</td>
                 <td>{{ yearly(r.v) }}</td>
               </tr>
-              <tr title="P(同时中断的站数 ≥ L)，L = 参与站数 − 最少可用站数 + 1；各站中断按相互独立计（Poisson–binomial 尾概率），逐项见上行与分布表">
+              <tr title="P(同时中断的站数 ≥ L)，L = 参与站数 − 最少可用站数 + 1，逐项见上行与分布表">
                 <td class="l">站点中断</td>
                 <td class="l f">{{ sys ? 'P(S≥' + sys.L + ') = Σ' : '' }}</td>
                 <td>{{ sys ? pct(sys.unavail, 6) : '—' }}</td>

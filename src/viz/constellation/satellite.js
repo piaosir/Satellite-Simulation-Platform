@@ -31,6 +31,7 @@ __export(wxentry_exports, {
   eciToEcf: () => eciToEcf,
   eciToGeodetic: () => eciToGeodetic,
   gstime: () => gstime,
+  jday: () => jday,
   propagate: () => propagate,
   sgp4: () => sgp4,
   twoline2satrec: () => twoline2satrec,

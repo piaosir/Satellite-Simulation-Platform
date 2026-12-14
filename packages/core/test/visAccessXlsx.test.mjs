@@ -149,5 +149,15 @@ ok('工作表：摘要/过境明细/逐星汇总', wb.worksheets.map((w) => w.na
   ok('英文档表题用 Table N', /^Table 2  /.test(rt(wbEn.getWorksheet('Pass Details').getCell(1, 1).value)))
 }
 
+process.env.TZ = 'America/New_York'
+for (const tzMode of ['local', 'America/New_York']) {
+  const ny = new ExcelJS.Workbook()
+  await ny.xlsx.load(await buildVisAccessExcel({ ...payload, baseMs: Date.UTC(2026,2,8,6), tzMode, tzOffsetMin: -300, tzTag: 'UTC−5',
+    sats: [{ name: 'A', windows: [{startMin:90, peakMin:95, endMin:100, durMin:10}, {startMin:55,peakMin:60,endMin:65,durMin:10}] }] }))
+  const ws = ny.worksheets[1], time = address => ws.getCell(address).value.toISOString().slice(11,16)
+  ok(tzMode + ' 过境起点 UTC / 当地', time('D5') === '07:30' && time('G5') === '03:30',time('D5')+' / '+time('G5'))
+  ok('跨跳时逐事件换算', time('G4')==='01:55' && time('I4')==='03:00' && time('H4')==='03:05' && ws.getCell('J4').value===10)
+  ok('组头不冒用起点偏移', !rt(ws.getCell('G2').value).includes('UTC−5'))
+}
 console.log(`\n${pass} 通过，${fail} 失败`)
 if (fail) process.exit(1)

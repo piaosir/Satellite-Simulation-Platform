@@ -43,8 +43,8 @@ const FIELD_DEFS = [
     derived: true
   },
   {
-    key: 'elev', label: '地面海拔', short: 'h_s', unit: 'm',
-    rec: 'ITU-R P.1511-3', native: 1 / 12, dec: 0, seaHint: false, scheme: 'gray', step: 500
+    key: 'elev', label: '地面海拔', short: 'h_s', unit: 'km',
+    rec: 'ITU-R P.1511-3', native: 1 / 12, dec: 3, seaHint: false, scheme: 'gray', step: 0.5
   },
   {
     key: 'rho', label: '地面水汽密度 ρ', short: 'ρ', unit: 'g/m³',
@@ -85,7 +85,7 @@ function makeSampler(key, opt) {
     case 'elev': {
       const ok = elevation.isElevationReady();
       return {
-        fn: ok ? ((lat, lon) => { const r = elevation.queryElevation(lat, lon); return r.success ? r.altitude : NaN; }) : (() => NaN),
+        fn: ok ? ((lat, lon) => { const r = elevation.queryElevation(lat, lon); return r.success ? r.altitude / 1000 : NaN; }) : (() => NaN),
         ready: ok,
         precision: ok ? '0.0833°（5′）' : '数据未就绪',
         fallback: false

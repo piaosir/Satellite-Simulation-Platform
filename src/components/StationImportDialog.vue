@@ -10,7 +10,7 @@ import MarkerPick from '../perf/MarkerPick.vue'
 import { numStrict } from '../shared/num.js'
 import { cityName } from '../shared/cityName.js'
 import { byLang } from '../shared/i18n/lang.js'
-import { editedSite, selectedSites, stationImportPlan, stationSources } from '../shared/stationImport.js'
+import { editedSite, loadStationSources, selectedSites, stationImportPlan } from '../shared/stationImport.js'
 
 const props = defineProps({
   groups: { type: Array, required: true },
@@ -104,16 +104,13 @@ const title = computed(() => editableGroups.value.length === 1
 const sources = [
   { key: 'cities', label: byLang('典型城市', 'Cities'), icon: 'map-pin' },
   { key: 'markers', label: byLang('标记 / 航迹', 'Markers / tracks'), icon: 'route' },
-  { key: 'polygons', label: 'Polygon', icon: 'polygon' }
+  { key: 'polygons', label: '多边形区域（Polygon）', icon: 'polygon' }
 ]
 const pickerTitle = computed(() => sideName(side.value) + ' · ' + sources.find(s => s.key === source.value)?.label)
-function stored(key) {
-  try { return JSON.parse(localStorage.getItem(key)) } catch { return null }
-}
 function choose(kind, key) {
   grid.commitEdit()
   side.value = kind
-  if (key !== 'cities') catalog.value = stationSources(stored('globe3d/markers'), stored('globe3d/polygons'), stored('globe3d/settings'))
+  if (key !== 'cities') catalog.value = loadStationSources()
   source.value = key
 }
 function add(items) {

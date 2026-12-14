@@ -46,7 +46,8 @@ export const DEFAULTS = {
 export function scanWindows(evalAt, t0Ms, t1Ms, opts = {}) {
   const o = { ...DEFAULTS, ...opts }
   const stepMin = Math.max(50, o.stepMinSec * 1000)
-  const stepMax = Math.max(stepMin, o.stepMaxSec * 1000)
+  // 视线变化与波束角速度相互独立。静止方向也要继续探查，避免 24 h 把预算花在最小步上。
+  const stepMax = Math.max(stepMin, Math.min(o.stepMaxSec, 30) * 1000)
   const tEnd = Math.max(t0Ms, t1Ms)
   const windows = []
   let samples = 0, budgetHit = false, minStepHit = false
@@ -126,7 +127,7 @@ export function scanWindows(evalAt, t0Ms, t1Ms, opts = {}) {
     // 允许角位移：域内取细步；域外按「到域边界还有多远」放大（球面追踪，走一半保守）
     const off = offAxisOf(prev.d)
     const allow = Math.max(o.angStepDeg, 0.5 * Math.max(0, off - o.domRadDeg))
-    let step = omega > 0 ? (allow / omega) * 1000 : stepMin
+    let step = omega > 0 ? (allow / omega) * 1000 : t === t0Ms ? stepMin : stepMax
     step = Math.min(Math.max(step, stepMin), stepMax, lastDt * 4)   // 单步最多放大 4 倍，防 ω 抖动导致乱跳
     let tn = Math.min(t + step, tEnd)
     let cur = ev(tn)

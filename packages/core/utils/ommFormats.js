@@ -32,6 +32,42 @@
 // 于“导出与官方一致”，谁都不读也不会坏事。
 
 'use strict'
+const T = require('./timeSystems.js')
+
+// 只为 SGP4 实际消费的字段验证量纲。协方差等附加信息仍按原文保留。
+const units = {
+  MEAN_MOTION: /^rev\/(?:day|d)$/i, INCLINATION: /^deg$/i, RA_OF_ASC_NODE: /^deg$/i,
+  ARG_OF_PERICENTER: /^deg$/i, MEAN_ANOMALY: /^deg$/i, ECCENTRICITY: /^(?:1|n\/a)$/i,
+  MEAN_MOTION_DOT: /^rev\/(?:day|d)(?:\*\*|\^)?2$/i,
+  MEAN_MOTION_DDOT: /^rev\/(?:day|d)(?:\*\*|\^)?3$/i,
+  BSTAR: /^(?:1\/(?:ER|RE|EarthRadii)|(?:ER|RE)(?:\*\*|\^)?-1)$/i
+}
+const validUnit = (key, unit) => !Object.hasOwn(units, key) || units[key].test(unit.trim())
+
+function validateMeanRecord(r, format) {
+  const f = r.f
+  const full = format === 'omm-xml' || format === 'omm-kvn'
+  if ((full || f.CCSDS_OMM_VERS) && !/^[23](?:\.0)?$/.test(f.CCSDS_OMM_VERS)) return '版本不受支持 ' + (f.CCSDS_OMM_VERS || '(缺)')
+  for (const [k, value] of Object.entries({ CENTER_NAME: 'EARTH', REF_FRAME: 'TEME', TIME_SYSTEM: 'UTC', MEAN_ELEMENT_THEORY: 'SGP4' })) {
+    if ((full || f[k]) && String(f[k]).toUpperCase() !== value) return k + ' 不受支持 ' + (f[k] || '(缺)')
+  }
+  if (f.EPHEMERIS_TYPE === '4' || f.BTERM != null || f.AGOM != null) return 'SGP4-XP 不受支持'
+  const ms = T.parseIsoYmd(r.epoch)
+  if (!Number.isFinite(ms) || !/[T ]\d+:\d+:\d+/.test(r.epoch)) return 'EPOCH 历元无效 ' + r.epoch
+  if (/^\d{4}-\d{3}[T ]/.test(r.epoch)) {
+    // 库保留原 f.EPOCH，SGP4 入口需要 ECMAScript Date 可读的月日表示。
+    r.epoch = new Date(ms).toISOString().slice(0, 10) + 'T' + r.epoch.slice(9)
+  }
+  for (const key of ['MEAN_MOTION', 'ECCENTRICITY', 'INCLINATION', 'RA_OF_ASC_NODE', 'ARG_OF_PERICENTER', 'MEAN_ANOMALY']) {
+    if (!f[key] || !Number.isFinite(Number(f[key]))) return key + ' 缺失或无效'
+  }
+  if (!(Number(r.meanMotion) > 0) || !(r.incl >= 0 && r.incl <= 180) || !(r.ecc >= 0 && r.ecc < 1)) return '平均根数超出范围'
+  if (![r.mdot, r.mddot, r.bstar].every(x => Number.isFinite(Number(x)))) return '阻力或平均运动导数无效'
+  const tle = format === 'tle' || format === '3le'
+  r.precision = { sourceTimeDigits: tle ? 8 : r.epoch.match(/\.(\d+)/)?.[1].length || 0,
+    sourceTimeUnit: tle ? 'day' : 's', convertedTimeUnit: 'UTC ms', storage: 'SGP4 Date ms' }
+  return ''
+}
 
 /* ===================== 官方字段表（CCSDS 502.0-B-3 分段） ===================== */
 const HEADER_KEYS = ['CCSDS_OMM_VERS', 'CLASSIFICATION', 'CREATION_DATE', 'ORIGINATOR', 'MESSAGE_ID']
@@ -308,10 +344,13 @@ function parseKvn(text) {
     if (!isComment && eq < 0) continue
     const key = isComment ? 'COMMENT' : s.slice(0, eq).trim().toUpperCase()
     let val = isComment ? s.slice(7).trim() : s.slice(eq + 1).trim()
-    // 带单位的值：CCSDS 允许 “12.3 [km]”，单位不参与计算，剥掉
+    // 带单位的字段先检查量纲，禁止弧度直接当度传给传播器。
     if (!isComment) {
-      const um = /^(.*?)\s*\[[^\]]*\]$/.exec(val)
-      if (um) val = um[1].trim()
+      const um = /^(.*?)\s*\[([^\]]*)\]$/.exec(val)
+      if (um) {
+        if (!validUnit(key, um[2])) return { records: [], errors: ['第 ' + (i + 1) + ' 行 ' + key + ' 单位不受支持 ' + um[2]], warnings }
+        val = um[1].trim()
+      }
     }
     if (key === 'CCSDS_OMM_VERS') { flush(i + 1); f = {}; comments = []; userDefined = {}; started = true }
     if (!started) continue
@@ -348,66 +387,48 @@ function serializeKvn(records) {
 }
 
 /* ===================== ④ OMM XML（CCSDS 505.0-B NDM/XML） ===================== */
-// 自写最小读取器：OMM/XML 是规整的纯文本叶子结构（无 CDATA、无混排、无命名空间前缀），
-// 不值得为它拉一个 XML 依赖进主进程（KML 那条路吃的是渲染进程的 DOMParser，主进程没有）。
-const XML_ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
-const xmlDecode = (s) => String(s).replace(/&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g,
-  (m, e) => (e[0] === '#' ? String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)) : XML_ENT[e]))
 const xmlEsc = (s) => String(s == null ? '' : s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))
-// 可选的命名空间前缀。CelesTrak / Space-Track 的 NDM/XML 不带前缀，但 CCSDS 505.0-B 允许
-// <ndm:omm>…<ndm:EPOCH> 这种写法（非捕获组，后面的 \1 反向引用照旧指向关键字本身）。
 const XML_NS = '(?:[A-Za-z_][\\w.-]*:)?'
-// 取 tag 的所有 <tag ...>…</tag> 块（含起止标签），不递归同名嵌套（OMM 结构里不存在）
-function xmlBlocks(text, tag) {
-  const out = []
-  const re = new RegExp(`<${XML_NS}${tag}(\\s[^>]*)?>([\\s\\S]*?)</${XML_NS}${tag}>`, 'g')
-  let m
-  while ((m = re.exec(text))) out.push({ attrs: m[1] || '', inner: m[2] })
-  return out
-}
-// 取块内所有叶子 <KEY ...>value</KEY>（只收大写关键字，正好过滤掉 header/body/segment 等结构标签）
-function xmlLeaves(inner) {
-  const out = []
-  const re = new RegExp(`<${XML_NS}([A-Z][A-Z0-9_]*)((?:\\s[^>]*)?)\\s*(/)?>(?:([\\s\\S]*?)</${XML_NS}\\1>)?`, 'g')
-  let m
-  while ((m = re.exec(inner))) out.push({ key: m[1], attrs: m[2] || '', text: m[3] ? '' : xmlDecode(m[4] == null ? '' : m[4]).trim() })
-  return out
-}
-const xmlAttr = (attrs, name) => { const m = new RegExp(`${name}\\s*=\\s*"([^"]*)"`).exec(attrs || ''); return m ? xmlDecode(m[1]) : '' }
 
 function parseXml(text) {
   const errors = [], warnings = [], records = []
-  const src = String(text || '')
-  const blocks = xmlBlocks(src, 'omm')
-  if (!blocks.length) return { records, errors, warnings }
   const known = new Set(ALL_KEYS)
-  for (let i = 0; i < blocks.length; i++) {
-    const b = blocks[i]
-    const f = {}, comments = [], userDefined = {}
-    const ver = xmlAttr(b.attrs, 'version')
-    if (ver) f.CCSDS_OMM_VERS = ver
-    for (const leaf of xmlLeaves(b.inner)) {
-      if (leaf.key === 'COMMENT') { if (leaf.text) comments.push(leaf.text); continue }
-      if (leaf.key === 'USER_DEFINED') {
-        const p = xmlAttr(leaf.attrs, 'parameter')
-        if (p) userDefined[p] = leaf.text
-        continue
+  let f, comments, userDefined
+  try {
+    require('./orbitXml.js').readOrbitXml(text, ({ key, attrs }) => {
+      if (key === 'omm') {
+        f = { CCSDS_OMM_VERS: attrs.version }
+        comments = []
+        userDefined = Object.create(null)
       }
-      if (!known.has(leaf.key)) continue
-      if (leaf.text !== '') f[leaf.key] = leaf.text
-    }
-    const rec = recordFromFields(f)
-    if (rec) {
-      if (comments.length) rec.comments = comments
-      if (Object.keys(userDefined).length) rec.userDefined = userDefined
-      records.push(rec)
-    } else errors.push(`第 ${i + 1} 个 <omm> 段：缺 NORAD_CAT_ID`)
-  }
-  if (!records.length) errors.push('XML 里没有可用的 OMM 记录（缺 NORAD_CAT_ID）')
+    }, ({ key, text, attrs, line }) => {
+      if (!f) return
+      if (key === 'COMMENT' && text) comments.push(text)
+      else if (key === 'USER_DEFINED' && attrs.parameter) userDefined[attrs.parameter] = text
+      else if (known.has(key) && text) {
+        if (attrs.units != null && !validUnit(key, attrs.units)) throw Error('OMM 第 ' + line + ' 行 ' + key + ' 单位不受支持 ' + attrs.units)
+        if (key === 'EPOCH' && f.EPOCH) throw Error('OMM 第 ' + line + ' 行重复 EPOCH')
+        f[key] = text
+      } else if (key === 'omm') {
+        const rec = recordFromFields(f)
+        if (rec) {
+          if (comments.length) rec.comments = comments
+          if (Object.keys(userDefined).length) rec.userDefined = { ...userDefined }
+          records.push(rec)
+        } else errors.push('第 ' + line + ' 行 <omm> 缺 NORAD_CAT_ID')
+        f = null
+      }
+    })
+  } catch (err) { return { records: [], errors: [err.message], warnings } }
+  if (!records.length && !errors.length) errors.push('XML 里没有可用的 OMM 记录')
   return { records, errors, warnings }
 }
 function serializeXml(records) {
-  const L = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', '<ndm xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sanaregistry.org/r/ndmxml/ndmxml-1.0-master.xsd">']
+  const versions = new Set(records.map(r => String(fieldsFromRecord(r).CCSDS_OMM_VERS || DEFAULTS.CCSDS_OMM_VERS)))
+  const v = versions.size === 1 ? [...versions][0] : ''
+  const schema = ['2.0', '3.0'].includes(v)
+    ? ' xsi:noNamespaceSchemaLocation="https://sanaregistry.org/r/ndmxml_unqualified/ndmxml-' + v + '.0-master-' + v + '.xsd"' : ''
+  const L = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', '<ndm xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"' + schema + '>']
   for (const r of records) {
     const f = fieldsFromRecord(r)
     const vers = f.CCSDS_OMM_VERS || DEFAULTS.CCSDS_OMM_VERS
@@ -545,7 +566,7 @@ const num = (sub) => { const v = parseFloat(sub); return Number.isFinite(v) ? v 
 // twoline2satrec 得到的 satrec，九项根数(no/ecco/inclo/nodeo/argpo/mo/bstar/ndot/nddot) bit 级一致。
 // 【唯一的例外是历元，且不是本模块引入的】TLE 的历元是「年内天小数」(1e-8 天≈0.86ms 分辨率)，OMM 的
 // 历元是 ISO 串；omm2satrec 解 ISO 走 JS Date，而 Date 只到毫秒，微秒位一律丢弃(见 vendor/satellite.js
-// omm2satrec 的 getUTCMilliseconds)。故 jdsatepoch 会有 ≤0.5ms 的舍入(LEO 上 ~4mm 位置差)。这是既有
+// omm2satrec 的 getUTCMilliseconds)。故 jdsatepoch 可能截去不足 1 ms (LEO 上约 8 m 位置差)。这是既有
 // OMM 通路对【所有】官方 OMM 文件的共同上限——官方 CSV 的 6 位微秒同样落到毫秒，与 TLE 来源无关。
 // 本模块只保证转出的 ISO 串本身精确到微秒(官方体例)，下游用不用得到那一档由引擎决定。
 function buildFromTle(name, l1, l2, lineNo, errors, warnings) {
@@ -554,7 +575,7 @@ function buildFromTle(name, l1, l2, lineNo, errors, warnings) {
     const sat1 = l1.substring(2, 7).trim(), sat2 = l2.substring(2, 7).trim()
     const noradId = decodeSatnum(sat1)
     if (!noradId || noradId === '0') { errors.push(`第 ${lineNo} 行：无法解析 NORAD 编号`); return null }
-    if (sat1 !== sat2) warnings.push(`NORAD ${noradId}：两行编号不一致（${sat1} / ${sat2}）`)
+    if (sat1 !== sat2) { errors.push(`第 ${lineNo} 行 TLE 编号不一致（${sat1} / ${sat2}）`); return null }
     // 校验和（警告级：手工/老 TLE 校验位常不准，但根数仍可用；不因此拒收）
     const cs1 = Number(l1[68]), cs2 = Number(l2[68])
     if (Number.isFinite(cs1) && tleChecksum(l1) !== cs1) warnings.push(`NORAD ${noradId}：第 1 行校验和不符`)
@@ -562,6 +583,10 @@ function buildFromTle(name, l1, l2, lineNo, errors, warnings) {
 
     const epochyr = parseInt(l1.substring(18, 20), 10)
     const epochdays = num(l1.substring(20, 32))
+    if (!/^\d{5}\.\d{8}$/.test(l1.slice(18, 32)) || !Number.isFinite(T.parseTimeToken(l1.slice(18, 32), 'YYDDD'))) {
+      errors.push('第 ' + lineNo + ' 行 TLE 历元无效')
+      return null
+    }
     if (!Number.isInteger(epochyr) || !Number.isFinite(epochdays)) { errors.push(`NORAD ${noradId}：历元解析失败`); return null }
     const epoch = tleEpochToIso(epochyr, epochdays)
     if (!epoch) { errors.push(`NORAD ${noradId}：历元无效`); return null }
@@ -748,7 +773,7 @@ function detectFormat(text) {
   if (/^\s*CCSDS_OMM_VERS\s*=/im.test(head)) return 'omm-kvn'
   if (/(^|\r?\n)\s*[^\r\n]*\bMEAN_MOTION\b[^\r\n]*(\r?\n|$)/.test(head) && /,/.test(head)) return 'omm-csv'
   const t = parseTleText(s.slice(0, 8192))
-  if (t.records.length) return t.threeLine ? '3le' : 'tle'
+  if (t.records.length || /^1 [A-Z0-9 ]{5}[A-Z ]/m.test(head)) return t.threeLine ? '3le' : 'tle'
   return ''
 }
 // 统一解析：不给 format 就按内容嗅探。返回 { format, records, errors, warnings }
@@ -764,7 +789,13 @@ function parseEphemeris(text, format) {
     case 'tle': case '3le': { const t = parseTleText(src); r = { records: t.records, errors: t.errors, warnings: t.warnings }; break }
     default: return { format: '', records: [], errors: ['无法识别的星历格式（支持 OMM 的 CSV/JSON/KVN/XML 与 TLE/3LE）'], warnings: [] }
   }
-  return { format: fmt, records: r.records, errors: r.errors || [], warnings: r.warnings || [] }
+  const records = r.records.filter((rec, i) => {
+    const why = validateMeanRecord(rec, fmt)
+    if (why) r.errors.push('第 ' + (i + 1) + ' 条 NORAD ' + rec.noradId + ' ' + why)
+    return !why
+  })
+  if (!records.length && !r.errors.length) r.errors.push(fmt + ' 缺少有效轨道记录或必需字段')
+  return { format: fmt, records, errors: r.errors, warnings: r.warnings || [] }
 }
 // 统一序列化：records → 指定格式文本
 function serializeEphemeris(records, format, opts) {

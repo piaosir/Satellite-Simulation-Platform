@@ -45,8 +45,6 @@ export function defaultVideoSettings() {
     framing: true,
     // 取景框摆位（videoPlan.normFrame）：框心相对舞台的位置 x / y（0…1）+ 大小 s（相对最大可容框，0.2…1）；出厂 = 最大居中
     frame: { x: 0.5, y: 0.5, s: 1 },
-    // 2D 经纬图框（SATSOFT 式）：step 0 = 自动；fmt 'num' −50.00 / 'hemi' 50°W；theme 留白底色；lines 框内点线网格
-    geo: { on: true, step: 0, fmt: 'num', theme: 'light', lines: true },
     hud: {
       size: 1, panel: false, opacity: 0.62, font: 'ui',
       items: {
@@ -83,7 +81,6 @@ function loadSettings() {
       // 旧存档里改过出厂值的项是旧出厂值顺手存下来的，按版本各迁一次（按版本门槛判，升版不把用户后来的选择再冲掉）
       const ver = Number(raw.ver) || 1
       if (ver < 2) d.hud.panel = false   // 底板 → 关
-      if (ver < 3) d.geo.on = true       // 经纬图框 → 开
     }
   } catch { /* 坏档：出厂值 */ }
   d.ver = SETTINGS_VER
@@ -119,7 +116,8 @@ const p2 = (n) => String(n).padStart(2, '0')
  *   timeline(),                        { fixed, startMs, stopMs, viewLo, viewHi }
  *   sources(),                         面板里的候选：{ sats, stations, points, antennas, activeAnt }
  *   hudData(tMs, items),               本帧叠加数据：{ sats, aer, field, legend }（只算开着的项）
- *   geoView(),                         2D 平面图此刻的投影与屏上变换 { pj, k, tx, ty }（经纬图框用；3D / 未就绪给 null）
+ *   geoFrame(),                        视图菜单统一设置的图框（已解析跟随外观的底色）
+ *   geoView(),                         2D 平面图此刻的投影、屏上变换及间隔 { pj, k, tx, ty, gridStep }（经纬图框用；3D / 未就绪给 null）
  *   uiFont(), log(msg)
  * }
  */
@@ -130,6 +128,7 @@ export function useVideoExport(host) {
   const T = (zh, en) => (lang.value === 'en' ? en : zh)
 
   const S = reactive(loadSettings())
+  const geoFrame = computed(host.geoFrame)
   let saveT = 0
   watch(S, () => { clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem(STORE_KEY, JSON.stringify(S)) } catch { /* 存不下就算了 */ } }, 400) }, { deep: true })
 
@@ -267,7 +266,7 @@ export function useVideoExport(host) {
   }
   // 2D 经纬图框：取景框里的投影与变换（成片像素 ⇄ 经纬）；3D 视图、没开图框、平面图未就绪时为 null
   function geoViewFor(crop) {
-    if (!S.geo.on || !(host.isFlat && host.isFlat()) || !host.geoView) return null
+    if (!geoFrame.value.on || !(host.isFlat && host.isFlat()) || !host.geoView) return null
     const g = host.geoView()
     return g && g.pj ? { ...g, crop } : null
   }
@@ -275,7 +274,7 @@ export function useVideoExport(host) {
   // 刻度字号跟叠加信息的「字号」走（基准字号的 0.78），字体同叠加信息
   function drawGeo(ctx, W, H, crop) {
     const v = geoViewFor(crop)
-    return v ? drawGeoFrame(ctx, W, H, v, S.geo, { ...hudStyle(), fsA: hudFontPx(H, S.hud.size, W) * 0.78 }, T) : null
+    return v ? drawGeoFrame(ctx, W, H, v, { ...geoFrame.value, step: v.gridStep }, { ...hudStyle(), fsA: hudFontPx(H, S.hud.size, W) * 0.78 }, T) : null
   }
   function attachPreview(cv) {
     pvCanvas = cv || null
@@ -328,14 +327,15 @@ export function useVideoExport(host) {
   let geoRaf = 0, geoKey = ''
   function geoTick() {
     geoRaf = 0
-    if (!open.value || !S.geo.on || !(host.isFlat && host.isFlat()) || !host.geoView) { geoKey = ''; return }
+    if (!open.value || !geoFrame.value.on || !(host.isFlat && host.isFlat()) || !host.geoView) { geoKey = ''; return }
     const v = host.geoView()
-    const key = v && v.pj ? [v.pj.kind, v.pj.lon0, v.pj.lat0, v.k, v.tx, v.ty].join('|') : ''
+    const key = v && v.pj ? [v.pj.kind, v.pj.lon0, v.pj.lat0, v.k, v.tx, v.ty, v.gridStep].join('|') : ''
     if (key !== geoKey) { geoKey = key; schedulePreview() }
     geoRaf = requestAnimationFrame(geoTick)
   }
-  watch(() => [open.value, S.geo.on, !!(host.isFlat && host.isFlat())], ([o, on, fl]) => {
-    if (o && on && fl && !geoRaf) geoRaf = requestAnimationFrame(geoTick)
+  watch([open, geoFrame, () => !!(host.isFlat && host.isFlat())], ([o, frame, fl]) => {
+    if (o) schedulePreview()
+    if (o && frame.on && fl && !geoRaf) geoRaf = requestAnimationFrame(geoTick)
   }, { immediate: true })
   watch(() => [S.hud.items.logo.on, S.hud.items.logo.src, S.hud.items.logo.dataUrl], () => { if (S.hud.items.logo.on) ensureLogo() }, { immediate: true })
   // 选中卫星 / 站 / 天线这些不经时钟的变化：面板开着时 2 Hz 补画（只画一层 2D 叠加，开销可忽略）

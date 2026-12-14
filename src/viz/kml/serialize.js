@@ -24,11 +24,11 @@ function extDataXml(pairs) {
   return ['<ExtendedData>', ...rows.map(([k, v]) => `<Data name="${k}"><value>${esc(v)}</value></Data>`), '</ExtendedData>']
 }
 // 环坐标：lon,lat,0 空格分隔；首尾不同则补首点闭合（LinearRing 要求闭合环）
-function ringCoords(pts) {
+function ringCoords(pts, digits = 6, close = true) {
   if (!pts || pts.length < 2) return ''
   const first = pts[0], last = pts[pts.length - 1]
-  const all = (first[0] !== last[0] || first[1] !== last[1]) ? [...pts, first] : pts
-  return all.map((p) => `${Number(p[0]).toFixed(6)},${Number(p[1]).toFixed(6)},0`).join(' ')
+  const all = close && (first[0] !== last[0] || first[1] !== last[1]) ? [...pts, first] : pts
+  return all.map((p) => `${Number(p[0]).toFixed(digits)},${Number(p[1]).toFixed(digits)},0`).join(' ')
 }
 
 // Polygon（协调区多边形）→「样式定义 + Placemark 列表」片段。polys=[{ name, value, color:'#rrggbb', pts:[[lon,lat]...] }]。
@@ -94,6 +94,7 @@ export function serializePolysKml(polys = [], opts = {}) {
 const HEX6 = /^#?[0-9a-fA-F]{6}$/
 export function serializeKml(beams = [], opts = {}) {
   const docName = opts.name || '覆盖图'
+  const digits = Number.isInteger(opts.digits) && opts.digits >= 0 && opts.digits <= 10 ? opts.digits : 6
   const lw = Number.isFinite(opts.lineWidth) && opts.lineWidth >= 0 ? opts.lineWidth : 2
   const fa = Number.isFinite(opts.fillOpacity) ? Math.round(clamp01(opts.fillOpacity) * 255).toString(16).padStart(2, '0') : '33'
   const fillOn = opts.fill === false ? 0 : 1
@@ -126,7 +127,7 @@ export function serializeKml(beams = [], opts = {}) {
           `<name>${esc(typeof opts.peakName === 'function' ? opts.peakName(b) : `${b.name || '波束'} 波束中心`)}</name>`,
           '<styleUrl>#boreStyle</styleUrl>',
           '<Point>',
-          `<coordinates>${lon.toFixed(6)},${lat.toFixed(6)},0</coordinates>`,
+          `<coordinates>${lon.toFixed(digits)},${lat.toFixed(digits)},0</coordinates>`,
           '</Point>',
           '</Placemark>'
         )
@@ -149,17 +150,26 @@ export function serializeKml(beams = [], opts = {}) {
           '<Placemark>',
           `<name>${esc(typeof opts.contourName === 'function' ? opts.contourName(c, b) : (c.g == null ? (b.name || '') : `${c.g} dB`))}</name>`,
           `<styleUrl>#${sid}</styleUrl>`,
-          ...extDataXml([['gain', c.g == null ? GAIN_NONE : c.g]]),
-          '<Polygon>',
-          '<tessellate>1</tessellate>',
-          '<altitudeMode>clampToGround</altitudeMode>',
-          '<outerBoundaryIs><LinearRing><coordinates>', ringCoords(c.p), '</coordinates></LinearRing></outerBoundaryIs>',
-          '</Polygon>',
+          ...extDataXml([['gain', c.g == null ? GAIN_NONE : c.g], ...(opts.batch ? [['absoluteDb', c.abs], ['levelName', c.name]] : [])]),
+          // 不把地平、网格边界切断的开线强行首尾连成伪轮廓。跨日界线的段在 ±180° 配对断开。
+          ...(opts.batch && c.parts ? [
+            '<MultiGeometry>',
+            ...c.parts.map((p) => `<LineString><tessellate>1</tessellate><altitudeMode>clampToGround</altitudeMode><coordinates>${ringCoords(p, digits, false)}</coordinates></LineString>`),
+            '</MultiGeometry>'
+          ] : [
+            '<Polygon>',
+            '<tessellate>1</tessellate>',
+            '<altitudeMode>clampToGround</altitudeMode>',
+            '<outerBoundaryIs><LinearRing><coordinates>', ringCoords(c.p, digits), '</coordinates></LinearRing></outerBoundaryIs>',
+            '</Polygon>'
+          ]),
           '</Placemark>'
         )
       }
 
-      beamFolders.push('<Folder>', `<name>${esc(b.name || '波束')}</name>`, ...extDataXml([['type', b.type], ['band', b.band]]), ...placemarks, '</Folder>')
+      const extra = opts.batch ? [['satsimBatch', 1], ['beamId', b.seq], ['antenna', b.antName], ['peakDb', b.peak], ['epoch', b.epoch],
+        ['contourType', b.ctype], ['referenceDb', b.refDb], ['polarization', b.pol], ['gainOffset', b.gainOffset], ['pathLoss', b.pathLoss]] : []
+      beamFolders.push('<Folder>', `<name>${esc(b.name || '波束')}</name>`, ...extDataXml([['type', b.type], ['band', b.band], ...extra]), ...placemarks, '</Folder>')
     }
     const satLon = sbeams.map((b) => Number(b.lon)).find((v) => Number.isFinite(v))
     satFolders.push('<Folder>', `<name>${esc(satName)}</name>`, ...extDataXml([['satLon', satLon]]), ...beamFolders, '</Folder>')

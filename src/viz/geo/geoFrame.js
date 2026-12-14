@@ -1,7 +1,7 @@
 // 2D 平面图的经纬图框（SATSOFT 平面图同一种样子）：图框外留白，四边向内的主 / 次刻度，
-// 左、下两边标度数与轴标题，框内按主刻度画点线网格。两个调用方走同一支 drawGeoFrame：
+// 左、下两边标度数与轴标题，网格线只由底图绘制，图框按同一间隔放置主刻度。两个调用方走同一支 drawGeoFrame：
 //   视频导出（viz/video/useVideoExport.js）：每一帧与屏上取景预览，画面 = 成片；
-//   平面图本身（viz/flatmap/flatCoverage.js，地图设置 → 2D 投影）：屏上每帧与 PNG / PDF 导出，画面 = 画布。
+//   平面图本身（viz/flatmap/flatCoverage.js，视图菜单）：屏上每帧与 PNG / PDF 导出，画面 = 画布。
 //
 // 坐标一律是画面像素（W × H）。地理换算由调用方给的视图出：
 //   view = { pj, k, tx, ty, crop }
@@ -12,11 +12,11 @@
 // 图框 = 「画面扣掉四边留白」与「世界矩形」的交：整幅世界都在画面里时框贴着地图外沿收拢，不在地图外的空白上画刻度。
 // 刻度位置：沿图框四边取样 → 逆算经纬 → 找次步长整倍数的穿越点。等距圆柱沿边是线性的，插值即精确；
 // 其余投影（经线 / 纬线是曲线）再二分加密到亚像素。上下两边只标经线、左右两边只标纬线。
+import { AUTO_GRID_STEPS as NICE } from './borderStyle.js'
+
 const SANS = '"Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", Arial, sans-serif'
 const SERIF = '"Times New Roman", "SimSun", "宋体", serif'
 
-export const GEO_STEPS = [1, 2, 5, 10, 15, 20, 30, 45, 60, 90]
-const NICE = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 20, 30, 45, 60, 90]
 const MINUS = '−'
 
 /** 自动间隔：每轴约 4～7 个标注，且相邻两个标注之间至少 minPx 像素 */
@@ -179,7 +179,7 @@ export function geoFrameMargins(fsA, fmt, dec = 0) {
 }
 
 /**
- * 量出图框（纯计算，不画）：{ plot, ticks: { b, t, l, r }, labels: { b, l }, step, gap, line, latW, planeTf } 或 null（取景里没有地图）。
+ * 量出图框（纯计算，不画）：{ plot, ticks: { b, t, l, r }, labels: { b, l }, step, gap, line, latW } 或 null（取景里没有地图）。
  * o = { step（0 = 自动）, fmt }；fsA = 刻度字号（px）
  */
 export function geoFrameLayout(W, H, view, o, fsA) {
@@ -304,7 +304,7 @@ export function geoFrameLayout(W, H, view, o, fsA) {
   const dec = fmt === 'hemi' && step < 1 ? (step >= 0.1 ? 1 : 2) : 0
   const lonTpl = fmt === 'hemi' ? '000' + (dec ? '.' + '0'.repeat(dec) : '') + '°W' : MINUS + '000.00'
   const M = pl.M
-  return { plot: P, ticks, labels, step, minor, fmt, lonTpl, gap: M.gap, line: M.line, gT: M.gT, latW: M.latW, planeTf: [k * sc, (tx - crop.x) * sc, (ty - crop.y) * sc] }
+  return { plot: P, ticks, labels, step, minor, fmt, lonTpl, gap: M.gap, line: M.line, gT: M.gT, latW: M.latW }
 }
 
 // 抽稀候选：标注间隔的整倍数里取「整」的那些（自动间隔那张表，外加 120 / 180；都整除 360，经度平移 360° 不改抽中哪些）
@@ -328,8 +328,8 @@ export function thinGeoLabels(list, step, axis, need) {
 }
 
 const THEME = {
-  light: { bg: '#FFFFFF', frame: '#3F3F3F', label: '#1C1C1C', title: '#1C1C1C', grid: 'rgba(92,92,92,0.72)' },
-  dark: { bg: '#0F1216', frame: 'rgba(226,231,238,0.8)', label: 'rgba(238,242,246,0.9)', title: 'rgba(238,242,246,0.76)', grid: 'rgba(214,220,228,0.55)' }
+  light: { bg: '#FFFFFF', frame: '#3F3F3F', label: '#1C1C1C', title: '#1C1C1C' },
+  dark: { bg: '#0F1216', frame: 'rgba(226,231,238,0.8)', label: 'rgba(238,242,246,0.9)', title: 'rgba(238,242,246,0.76)' }
 }
 const CJK = /[\u2e80-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3000-\u303f\uff00-\uffef]/
 let _cache = { key: '', pj: null, L: null }
@@ -415,7 +415,7 @@ export function traceGraticule(ctx, G, a, b, c, P, per, pad) {
 }
 
 /**
- * 画经纬图框（坐标 = 画面像素 W × H，调用方已置好变换）。o = { step, fmt, theme: 'light'|'dark', lines }；
+ * 画经纬图框（坐标 = 画面像素 W × H，调用方已置好变换）。o = { step, fmt, theme: 'light'|'dark' }；
  * st = 字号与字体：fsA（刻度字号，缺省按画面高的 1.56%）/ lw（线宽，缺省按画面高）/ font 'doc' 衬线 / fontStack /
  *   fontLatin（PDF 的西文面：数字走它，汉字走 fontStack）/ cache（各调用方自己一份版式缓存，免得两处交替作废）。
  * T(zh, en) 出轴标题。返回图框内区 { x, y, w, h }；取景里没有地图时返回 null 且什么都不画。
@@ -454,42 +454,24 @@ export function drawGeoFrame(ctx, W, H, view, opt, st, T) {
   ctx.save()
   const skip0 = ctx.__i18nSkip
   ctx.__i18nSkip = true
-  // ① 网格线：点线，裁到图框内（等距圆柱直接画两族直线；其余投影走缓存的 d3 经纬网曲线（graticuleOf）—— 世界平面点逐个换到
-  //    画面像素再落笔，不靠 ctx.transform：画面像素那套变换之外再叠一层，线宽与虚线周期就跟着缩了）
-  if (o.lines !== false) {
-    ctx.save()
-    ctx.beginPath(); ctx.rect(P.x, P.y, P.w, P.h); ctx.clip()
-    ctx.strokeStyle = th.grid; ctx.lineWidth = lw; ctx.lineCap = 'butt'
-    ctx.setLineDash([lw * 1.2, lw * 2.8])
-    ctx.beginPath()
-    if (pj.identity || typeof pj.path !== 'function') {
-      for (const q of L.ticks.b) if (q.major) { const x = snap(q.x); ctx.moveTo(x, P.y); ctx.lineTo(x, P.y + P.h) }
-      for (const q of L.ticks.l) if (q.major) { const y = snap(q.y); ctx.moveTo(P.x, y); ctx.lineTo(P.x + P.w, y) }
-    } else {
-      const [a, b, cc] = L.planeTf
-      traceGraticule(ctx, graticuleOf(pj, L.step), a, b, cc, P, lw * 4, lw)
-    }
-    ctx.stroke()
-    ctx.restore()
-  }
-  // ② 留白：图框外一整圈，不透明。一条路径一次填完 —— 原先四个 fillRect 在相接处各自抗锯齿，拼缝漏底图。
+  // ① 留白：图框外一整圈，不透明。一条路径一次填完 —— 原先四个 fillRect 在相接处各自抗锯齿，拼缝漏底图。
   //    内框逆时针走，nonzero 规则下就是洞，不依赖 fill('evenodd')（矢量 PDF 那支 svgcanvas 不认这个入参）
   ctx.fillStyle = th.bg
   ctx.beginPath()
   ctx.moveTo(0, 0); ctx.lineTo(W, 0); ctx.lineTo(W, H); ctx.lineTo(0, H); ctx.closePath()
   ctx.moveTo(P.x, P.y); ctx.lineTo(P.x, P.y + P.h); ctx.lineTo(P.x + P.w, P.y + P.h); ctx.lineTo(P.x + P.w, P.y); ctx.closePath()
   ctx.fill()
-  // ③ 图框 + 四边内向刻度（主刻度长、次刻度短；实心矩形画，像素对齐）
+  // ② 图框 + 四边内向刻度（主刻度长、次刻度短；实心矩形画，像素对齐）
   ctx.setLineDash([])
   ctx.strokeStyle = th.frame; ctx.lineWidth = lw
   ctx.strokeRect(P.x + lw / 2, P.y + lw / 2, P.w - lw, P.h - lw)
   ctx.fillStyle = th.frame
   const lenMaj = Math.max(3, Math.round(fsA * 0.6)), lenMin = Math.max(2, Math.round(fsA * 0.32))
-  for (const q of L.ticks.b) { const len = q.major ? lenMaj : lenMin; ctx.fillRect(Math.round(q.x - lw / 2), P.y + P.h - len, lw, len) }
-  for (const q of L.ticks.t) { const len = q.major ? lenMaj : lenMin; ctx.fillRect(Math.round(q.x - lw / 2), P.y, lw, len) }
-  for (const q of L.ticks.l) { const len = q.major ? lenMaj : lenMin; ctx.fillRect(P.x, Math.round(q.y - lw / 2), len, lw) }
-  for (const q of L.ticks.r) { const len = q.major ? lenMaj : lenMin; ctx.fillRect(P.x + P.w - len, Math.round(q.y - lw / 2), len, lw) }
-  // ④ 标注：下边居中、左边右齐；挤不下的按绝对值抽稀（刻度照画，见 thinGeoLabels），出画面的不画
+  for (const q of L.ticks.b) { const len = q.major ? lenMaj : lenMin; ctx.fillRect(Math.round(q.x - lw / 2), P.y + P.h - (o.zoneStrips ? 0 : len), lw, len) }
+  for (const q of L.ticks.t) { const len = q.major ? lenMaj : lenMin; ctx.fillRect(Math.round(q.x - lw / 2), P.y - (o.zoneStrips ? len : 0), lw, len) }
+  for (const q of L.ticks.l) { if (o.zoneStrips && (q.y < P.y+18 || q.y > P.y+P.h-33)) continue; const len = q.major ? lenMaj : lenMin; ctx.fillRect(P.x, Math.round(q.y - lw / 2), len, lw) }
+  for (const q of L.ticks.r) { if (o.zoneStrips && (q.y < P.y+18 || q.y > P.y+P.h-33)) continue; const len = q.major ? lenMaj : lenMin; ctx.fillRect(P.x + P.w - len, Math.round(q.y - lw / 2), len, lw) }
+  // ③ 标注：下边居中、左边右齐；挤不下的按绝对值抽稀（刻度照画，见 thinGeoLabels），出画面的不画
   ctx.fillStyle = th.label; ctx.textBaseline = 'middle'
   ctx.textAlign = 'center'
   const yB = P.y + P.h + L.gap + L.line / 2
@@ -506,7 +488,7 @@ export function drawGeoFrame(ctx, W, H, view, opt, st, T) {
     ctx.font = fontOf(q.text)
     ctx.fillText(q.text, P.x - L.gap, q.y)
   }
-  // ⑤ 轴标题：紧挨标注外侧（图框随地图收拢时跟着走）
+  // ④ 轴标题：紧挨标注外侧（图框随地图收拢时跟着走）
   const tt = (zh, en) => (typeof T === 'function' ? T(zh, en) : zh)
   const hemi = L.fmt === 'hemi'
   const tLon = hemi ? tt('经度', 'Longitude') : tt('东经（°）', 'East Longitude (Degrees)')

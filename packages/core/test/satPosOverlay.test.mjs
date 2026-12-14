@@ -34,6 +34,14 @@ function mkTable(t0, n, dx) {
   const rend = tableFrom({ t, p, v, method: 'hermite', samples: 2 })
   return { core, rend }
 }
+// 点云每拍复用 propagate 的儒略日，跨日期和带毫秒的时刻逐位比对。
+for (const t of [new Date('2026-01-01T00:00:00.001Z'), new Date('2026-10-07T23:59:59.999Z'), new Date(EP)]) {
+  const jd = satR.jday(t)
+  for (const rec of [recR, { __fix: { r: [42000, 50, -123] }, jdsatepoch: jd }]) {
+    const a = posAt({ rec }, t), b = posAtMs({ rec }, +t, jd)
+    ok(a && JSON.stringify(a) === JSON.stringify(b), '点云共享儒略日与 Date 入口一致')
+  }
+}
 const A = mkTable(EP, 600, 5), B = mkTable(EP + 300 * 60000, 600, 9)
 // core：查找函数；渲染端：注册表（新导入的在前：B, A）
 OP.setOverlayResolver((id) => (id === '44067' ? [B.core, A.core] : null))

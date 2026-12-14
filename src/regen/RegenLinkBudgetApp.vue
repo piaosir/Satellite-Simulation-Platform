@@ -1,4 +1,6 @@
 <script setup>
+import WallTimeInput from '../components/WallTimeInput.vue'
+import { stateInKm } from '../shared/altitudeUnits.js'
 import { ref, shallowReactive, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { askConfirm, confirmState } from '../shared/ui/useConfirm.js'   // 确认框（全平台一份）
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -19,9 +21,9 @@ import { syncAutoNames, adoptAutoFlag, withAutoFlag, isAutoNamed, newCfgName, ne
 import { byLang } from '../shared/i18n/lang.js'   // 自动生成的名字是数据、呈现层翻不到，生成时就按平台语言出字
 import { loadSatTree } from '../ngso/satTree.js'   // 卫星树＝轨道来源（v1.4.5 起不再带方向图，见该文件头注）
 import { loadCustomSats, findPoolByNorad, orbitSpecOf as poolOrbitSpecOf } from '../ngso/satSearchPool.js'   // 自定义星座星（现读，历元按当天场景历元规则解析）；后两者：导入图上链路按 NORAD 取星（别名：本窗另有按库条目出 spec 的 orbitSpecOf）
-import { lbOrbitSpec, pickedTreeNode, scenarioEpochPatch, pinCircularEpoch } from '../shared/lbTreeOrbit.js'   // 库条目 spec 送引擎前补历元 / 跟上场景历元
-import { GEO_T0_MODES, normGeoT0Mode, normGeoT0ISO, geoT0State, resolveGeoT0ISO, sceneSecondISO, t0InputValue, parseT0Input } from '../shared/geoT0.js'   // 自动几何的搜索起点：时间轴 / 系统时钟 / 指定
-import { slantWgs84Max, altFromSlant } from '../shared/slantRange.js'   // 手动几何：斜距换算 / 等效轨道高度
+import { applyPfdOrbit, lbOrbitSpec, pickedTreeNode, scenarioEpochPatch, pinCircularEpoch } from '../shared/lbTreeOrbit.js'   // 库条目 spec 送引擎前补历元 / 跟上场景历元
+import { GEO_T0_MODES, normGeoT0Mode, normGeoT0ISO, geoT0State, resolveGeoT0ISO, sceneSecondISO, t0InputValue } from '../shared/geoT0.js'   // 自动几何的搜索起点：时间轴 / 系统时钟 / 指定
+import { slantWgs84Max, altFromSlant, isSpaceTerminal } from '../shared/slantRange.js'
 import { resolveRefId, LIB_WINDOWS, libCopyTargets, copyLibEntry, externalLibEntries, shareNgsoSat } from '../shared/lbShare.js'
 import { createPreviewJob } from '../shared/lbPreview.js'   // 站表实时列（EIRP / G·T / 功放尾标）：输入一变逐行重算，「计算」优先
 import Icon from '../components/Icon.vue'
@@ -35,6 +37,7 @@ import { useConfigAutosave } from '../shared/useConfigAutosave.js'
 import { useConfigVersions } from '../shared/useConfigVersions.js'
 import LbVersionsDialog from '../components/LbVersionsDialog.vue'
 import LbSection from '../components/LbSection.vue'
+import { createLibraryAdder } from '../shared/lbLibrary.js'
 import LbLibrary from '../components/LbLibrary.vue'
 import LbResourceIcon from '../components/LbResourceIcon.vue'
 import StationGrid from '../ngso/StationGrid.vue'
@@ -66,7 +69,7 @@ import LinkImportDialog from '../components/LinkImportDialog.vue'   // 「导入
 import { suggestIslRangeKm } from '../e2e/e2eParams.js'   // 导入的星间行在手动几何下先给建议距离（同端到端手动档的建议初值）
 import { importedLinkConfigName } from '../../packages/core/models/mapLinks.mjs'
 import { esStationType } from '../shared/lbStationType.js'   // 站带天线口径 / 天线罩 → 对号地球站库条目
-import { ngsoSatBandFacts } from '../shared/lbSatBand.js'
+import { ngsoSatBandFacts, satelliteBand, satelliteBandLabel } from '../shared/lbSatBand.js'
 import { fillStationGeo, loadDefaultSiteGeo, withDefaultSite, defaultSiteValue, seedDefaultSite, isDefaultSiteSeed, TX_SITE, RX_SITE } from '../shared/lbDefaultSite.js'   // 站址留空 → R0.01% / 海拔按默认站址取
 import { validateRows } from '../shared/lbValidate.js'   // D6：计算前数值预校验（不是数 / 越出字段范围）
 import { useNotice } from '../shared/useNotice.js'
@@ -240,8 +243,7 @@ function resolveSatellite(id) {
   if (!id) return satConfigs[0]
   return satConfigs.find((c) => c.id === id) || satConfigs.find((c) => c.name === id) || satConfigs[0]
 }
-const satSelectOptions = computed(() => [{ value: '', label: '（默认）' }, ...satConfigs.map((c) => ({ value: c.id, label: c.name }))])
-function addSatConfig() { satConfigs.push(makeSatConfig()); syncAutoNames(satConfigs, 'sat') }
+const satSelectOptions = computed(() => satConfigs.map((c) => ({ value: c.id, label: c.name })))
 // 复制：自动命名的条目复制出来仍是自动的（名字由 syncAutoNames 按参数出，重名自动加序号）；
 // 自定义名的条目才带「副本」后缀——那是用户起的名字，复制件跟着它走。
 function duplicateSatConfig(cfg) {
@@ -263,8 +265,6 @@ const satId = ref('')   // 配置级归属下本场景选用的卫星库条目�
 const curSat = computed(() => resolveSatellite(satId.value))
 // 某发/收信站行所用的卫星库条目：链路级取该行「卫星」列，配置级取场景单选
 const satOfRow = (row) => (satLink.value ? resolveSatellite(row && row.satelliteId) : curSat.value)
-// 卫星分区（配置级）的单选选项：库条目本身，不带「（默认）」
-const satPickOptions = computed(() => satConfigs.map((c) => ({ value: c.id, label: c.name })))
 // 切换归属：配置级→链路级 把场景卫星写进上/下行站表空着的「卫星」列（已有值的行留原值）；链路级→配置级
 // 场景卫星取当前模块首行所选，上/下行全部站行随之改用这一颗（各行原先不同星时，结果会变）
 function setSatScope(v) {
@@ -326,8 +326,7 @@ function resolveBaseband(id) {
   if (!id) return basebandConfigs[0]
   return basebandConfigs.find((c) => c.id === id) || basebandConfigs.find((c) => c.name === id) || basebandConfigs[0]
 }
-const basebandSelectOptions = computed(() => [{ value: '', label: '（默认）' }, ...basebandConfigs.map((c) => ({ value: c.id, label: c.name }))])
-function addBasebandConfig() { basebandConfigs.push(makeBasebandConfig()); syncAutoNames(basebandConfigs, 'carrier') }
+const basebandSelectOptions = computed(() => basebandConfigs.map((c) => ({ value: c.id, label: c.name })))
 function duplicateBasebandConfig(cfg) {
   basebandConfigs.push({ id: 'bb' + (_bbSeq++), name: cfg.nameAuto ? '' : copyNameOf(cfg.name), nameAuto: !!cfg.nameAuto, form: JSON.parse(JSON.stringify(cfg.form)) })
   syncAutoNames(basebandConfigs, 'carrier')
@@ -345,8 +344,7 @@ function resolveEs(id) {
   if (!id) return esConfigs[0]
   return esConfigs.find((c) => c.id === id) || esConfigs.find((c) => c.name === id) || esConfigs[0]
 }
-const esSelectOptions = computed(() => [{ value: '', label: '（默认）' }, ...esConfigs.map((c) => ({ value: c.id, label: c.name }))])
-function addEsConfig() { esConfigs.push(makeEsConfig()); syncAutoNames(esConfigs, 'es') }
+const esSelectOptions = computed(() => esConfigs.map((c) => ({ value: c.id, label: c.name })))
 function duplicateEsConfig(cfg) {
   esConfigs.push({ id: 'es' + (_esSeq++), name: cfg.nameAuto ? '' : copyNameOf(cfg.name), nameAuto: !!cfg.nameAuto, form: JSON.parse(JSON.stringify(cfg.form)) })
   syncAutoNames(esConfigs, 'es')
@@ -664,6 +662,11 @@ const selEsId = ref('')
 const selSatId = ref('')
 // 站表/链路表库引用列（载波信号配置 / 地球站配置 / 卫星）格内「编辑参数」钮的去处：
 // 展开资源库侧栏、切到对应子栏并选中该条目。id 留空即由资源库自行落到首份配置（与引擎「空→第一份」一致）。
+const addLibConfig = createLibraryAdder({
+  station: { items: esConfigs, create: makeEsConfig },
+  sat: { items: satConfigs, create: makeSatConfig },
+  carrier: { items: basebandConfigs, create: makeBasebandConfig }
+}, editInLibrary)
 function editInLibrary(kind, id) {
   showLibrary.value = true
   libTab.value = kind
@@ -681,7 +684,7 @@ const bbSummary = (c) => (isAutoNamed('carrier', c) ? '' : `${c.form.modulation 
 const esSummary = (c) => [isAutoNamed('es', c) ? '' : `${c.form.antennaDiameter || '2.4'} m`, c.form.opPowerW ? `功放预设 ${c.form.opPowerW} W` : ''].filter(Boolean).join(' · ')
 // 自动名只有星名（见 lbAutoName），频段与轨道不再进名字 → 摘要一律报轨道来源与高度倾角，与名字不重影
 const satSummary = (c) => (c ? [
-  c.form.frequencyBand ? c.form.frequencyBand + ' 频段' : '',
+  satelliteBandLabel(c.form),
   (c.ngsoSat && c.ngsoSat.mode !== 'manual' && c.ngsoSat.orbit) ? '选星定轨' : '手动轨道',
   `h=${c.form.orbitAltitude || '?'} km · i=${c.form.orbitInclination || '?'}°`
 ].filter(Boolean).join(' · ') : '')
@@ -727,7 +730,7 @@ const sceneSats = computed(() => {
   return [...out.values()]
 })
 const sceneSatName = computed(() => sceneSats.value.map((s) => s.form.satelliteName || s.name).filter(Boolean).join(' / '))
-const sceneBand = computed(() => [...new Set(sceneSats.value.map((s) => s.form.frequencyBand || '').filter(Boolean))].join(' / '))
+const sceneBand = computed(() => [...new Set(sceneSats.value.map((s) => satelliteBand(s.form) || '').filter(Boolean))].join(' / '))
 // 切换模块：只显示该模块的表格分区。各模块的结果各存各的（linksBy，按行 _id 落表），
 // 切走再切回来还在——报告要的是整份配置，屏幕上看着哪个模块不该决定别的模块有没有数。
 watch(linkMode, () => {
@@ -762,11 +765,11 @@ const geoManual = computed(() => geoMode.value === 'manual')
 // 手动几何注入：斜距/仰角照抄单元格；轨道高度顺带按二者反算成【等效值】覆盖进去——引擎在
 // slantRange 模式下不用它，但链路视图与几何读数会去读，不覆盖就会拿卫星条目里那个对不上的高度画图。
 // 再生式一条链路只有一侧是真的（上行走 up、下行走 dn），另一侧是让弯管引擎良定的镜像占位，故两侧同值。
-function applyManualGeom(lp, slantKm, elevDeg) {
+function applyManualGeom(lp, slantKm, elevDeg, stationKm) {
   const d = pf(slantKm), e = pf(elevDeg) || 0
   lp.distanceMode = 'slantRange'; lp.slantRange = d; lp.minElevation = e
   lp.rxDistanceMode = 'slantRange'; lp.rxSlantRange = d; lp.rxMinElevation = e
-  const h = altFromSlant(d, e)
+  const h = altFromSlant(d, e, (pf(stationKm) || 0))
   if (h != null) { lp.orbitAltitude = h; lp.rxOrbitAltitude = h }
 }
 
@@ -1204,7 +1207,7 @@ function groundPreviewSpec(mode, inp) {
   if (geoManual.value) {
     const s = mode === 'downlink' ? MANUAL_RX : MANUAL_TX
     link = { ...inp.linkParams }
-    applyManualGeom(link, inp.site[s.dKey], inp.site[s.eKey])
+    applyManualGeom(link, inp.site[s.dKey], inp.site[s.eKey], inp.site[s.staAltKey])
   }
   return { mode, sat: inp.satParams, link, opt: inp.opt }
 }
@@ -1340,13 +1343,11 @@ watch(tzMode, (v) => { try { localStorage.setItem(TZ_KEY, String(v)) } catch (e)
 // 「起点 = 指定」的时刻框：按同一个时区档位显示与解释（换档不改所指的瞬间），角标同几何卡片。
 // 草稿只在回车 / 失焦提交：datetime-local 每敲一键就发一次 input，年份段键到一半是 0002 —— 逐键提交会把公元 2 年落进场景。
 // 解析不出就丢掉草稿，框回到已存值。
-const t0Draft = ref(null)
-const t0Val = computed(() => (t0Draft.value != null ? t0Draft.value : t0InputValue(geoT0ISO.value, tzMode.value)))
+const t0Val = computed(() => t0InputValue(geoT0ISO.value, tzMode.value))
 const t0RefMs = computed(() => { const t = Date.parse(geoT0ISO.value); return Number.isFinite(t) ? t : Date.now() })
 const t0TzTag = computed(() => (tzMode.value === 'utc' ? 'UTCG' : tzTag(tzMode.value, t0RefMs.value)))
-function t0Commit() {
-  const typed = t0Draft.value; t0Draft.value = null
-  const iso = typed == null ? null : parseT0Input(typed, tzMode.value)
+function t0Commit(ms) {
+  const iso = new Date(ms).toISOString()
   if (iso) geoT0ISO.value = iso
 }
 const UTCG_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -1447,7 +1448,7 @@ watch(linkMode, () => { if (!reportFigureCapture.value) selectedRowIds.value = [
 // 只做换算与填入；填多少、填哪几行由用户点。填入按【各行自己的仰角】算，不是把同一个数刷满全表。
 // 作用于当前子链路模式那张表（上行→发信站群、下行→收信站群；星间/激光不受几何模式约束）。
 const slantToolOpen = ref(false)
-// 两张表各自的站址/仰角/斜距列名（站表海拔单位是 m，换算函数吃 km）
+// 两张表各自的站址/仰角/斜距列名（站表海拔与斜距均为 km）
 const MANUAL_TX = { rows: null, eKey: 'minElevation', dKey: 'slantRange', latKey: 'latitude', staAltKey: 'altitude', label: '上行' }
 const MANUAL_RX = { rows: null, eKey: 'rxMinElevation', dKey: 'rxSlantRange', latKey: 'rxLatitude', staAltKey: 'rxAltitude', label: '下行' }
 const slantSide = computed(() => (linkMode.value === 'downlink'
@@ -1455,7 +1456,7 @@ const slantSide = computed(() => (linkMode.value === 'downlink'
 // 某行某侧：按 WGS-84 椭球 + 该站纬度/海拔算「绕站一圈最大斜距」（口径见 shared/slantRange.js）。
 // 纬度 / 海拔 / 仰角取入算行（发信站 effTx / 收信站 effRx）：留空的仰角按灰字 10° 推，不再当 0° 推出一个擦地平线的斜距
 const effSide = (row, side) => (side.eKey === MANUAL_RX.eKey ? effRx(row) : effTx(row))
-const rowSlant = (row, side, altKm) => { const r = effSide(row, side); return slantWgs84Max(pf(r[side.latKey]), (pf(r[side.staAltKey]) || 0) / 1000, pf(r[side.eKey]) || 0, altKm) }
+const rowSlant = (row, side, altKm) => { const r = effSide(row, side); return slantWgs84Max(pf(r[side.latKey]), (pf(r[side.staAltKey]) || 0), pf(r[side.eKey]) || 0, altKm) }
 const slantToolRow = computed(() => slantSide.value.rows.find((r) => r._id === focusRowId.value) || null)
 const _slantSeedRow = computed(() => slantToolRow.value || slantSide.value.rows[0] || null)
 const slantToolAlt = computed(() => {
@@ -1517,6 +1518,7 @@ function refreshSlant() {
       if (!(changed || empty) || !(h > 0)) continue
       const d = rowSlant(r, side, h)
       if (d != null) r[side.dKey] = d.toFixed(2)
+      else if (changed && isSpaceTerminal(pf(r[side.staAltKey]))) r[side.dKey] = ''
     }
   }
   // 系统填的派生值与手改一样随自动保存落盘。★ 不在这里推进基线：自动保存下那等于把它标成已落盘，
@@ -1800,21 +1802,23 @@ async function computeGround(mode) {
         const rxName = siteNameOf(st, 'rxEarthStationLocation', rxGridFields.value, ti, '收')
         const { satParams, linkParams } = inp
         const freqGHz = parseFloat(sat.form.rxCenterFrequency) || 12.5   // 下行频率（几何多普勒/FSL）
-        const stationGeo = { lonDeg: parseFloat(site.rxLongitude), latDeg: parseFloat(site.rxLatitude), altKm: (parseFloat(site.rxAltitude) || 0) / 1000, minElevDeg: parseFloat(site.rxMinElevation) || 0, freqGHz }
+        const stationGeo = { lonDeg: parseFloat(site.rxLongitude), latDeg: parseFloat(site.rxLatitude), altKm: (parseFloat(site.rxAltitude) || 0), minElevDeg: parseFloat(site.rxMinElevation) || 0, freqGHz }
         let geo = null, acc = null
         if (geoManual.value) {
           // 手动几何：仰角与斜距就是本行那两个数，不解算轨道（无 t*、无过境窗口、§8 不适用）
           if (!(pf(site.rxSlantRange) > 0)) {
             out.push({ ti, rowId: st._id, txName: rxName, satName, data: null, margin: '—', error: '手动几何：斜距未填或非正数', geom: null, access: null }); continue
           }
-          applyManualGeom(linkParams, site.rxSlantRange, site.rxMinElevation)
+          applyManualGeom(linkParams, site.rxSlantRange, site.rxMinElevation, site.rxAltitude)
         } else {
           geo = await api.linkBudget.ngsoGeometry({ orbit: orbitSpec, tx: stationGeo, rx: stationGeo, t0ISO, horizonHours: geoHorizonHours.value })
           if (!(geo && geo.feasible)) {
             out.push({ ti, rowId: st._id, txName: rxName, satName, data: null, margin: '—', error: (geo && geo.reason) || '轨道几何不可行', geom: geo, access: null }); continue
           }
           regenHopGeometry(geo, side)   // 单站求解的 oneWayDelayMs 是上下两侧之和 → 改写成本跳（几何卡 / 回填 / 报告同读这一个数）
+          applyPfdOrbit(satParams, linkParams, geo.elements)
           // 下行几何注入（单站：收=发，up/dn 同值）
+          linkParams.pathAzimuth = linkParams.rxPathAzimuth = geo.worst.dn.azDeg
           linkParams.rxDistanceMode = 'slantRange'; linkParams.rxSlantRange = geo.worst.dn.slantKm; linkParams.rxMinElevation = geo.worst.dn.elevDeg
           linkParams.distanceMode = 'slantRange'; linkParams.slantRange = geo.worst.dn.slantKm; linkParams.minElevation = geo.worst.dn.elevDeg
           // §8 统计口径（仅下行侧；最低仰角取收信站门限字段，非最差瞬时仰角；不适用时为空对象=原口径）
@@ -1846,19 +1850,20 @@ async function computeGround(mode) {
       }
       const copt = inp.opt
       const freqGHz = parseFloat(sat.form.centerFrequency) || 14.25
-      const stationGeo = { lonDeg: parseFloat(site.longitude), latDeg: parseFloat(site.latitude), altKm: (parseFloat(site.altitude) || 0) / 1000, minElevDeg: parseFloat(site.minElevation) || 0, freqGHz }
+      const stationGeo = { lonDeg: parseFloat(site.longitude), latDeg: parseFloat(site.latitude), altKm: (parseFloat(site.altitude) || 0), minElevDeg: parseFloat(site.minElevation) || 0, freqGHz }
       let geo = null, acc = null
       if (geoManual.value) {
         if (!(pf(site.slantRange) > 0)) {
           out.push({ ti, rowId: st._id, txName, satName, data: null, margin: '—', error: '手动几何：斜距未填或非正数', geom: null, access: null }); continue
         }
-        applyManualGeom(linkParams, site.slantRange, site.minElevation)
+        applyManualGeom(linkParams, site.slantRange, site.minElevation, site.altitude)
       } else {
         geo = await api.linkBudget.ngsoGeometry({ orbit: orbitSpec, tx: stationGeo, rx: stationGeo, t0ISO, horizonHours: geoHorizonHours.value })
         if (!(geo && geo.feasible)) {
           out.push({ ti, rowId: st._id, txName, satName, data: null, margin: '—', error: (geo && geo.reason) || '轨道几何不可行', geom: geo, access: null }); continue
         }
         regenHopGeometry(geo, side)   // 单站求解的 oneWayDelayMs 是上下两侧之和 → 改写成本跳
+        linkParams.pathAzimuth = linkParams.rxPathAzimuth = geo.worst.up.azDeg
         linkParams.distanceMode = 'slantRange'; linkParams.slantRange = geo.worst.up.slantKm; linkParams.minElevation = geo.worst.up.elevDeg
         linkParams.rxDistanceMode = 'slantRange'; linkParams.rxSlantRange = geo.worst.up.slantKm; linkParams.rxMinElevation = geo.worst.up.elevDeg
         // §8 统计口径（仅上行侧；最低仰角取发信站门限字段，非最差瞬时仰角；不适用时为空对象=原口径）
@@ -1934,7 +1939,7 @@ async function refreshSlaScan(out, store, mode, gen) {
     if (!l || !l.data) continue
     const p = store[l.rowId]
     if (!p) continue
-    const samples = slaSamplesFor({ up: l.data.uplinkAvailabilityResult, dn: l.data.downlinkAvailabilityResult, single })
+    const samples = slaSamplesFor({ visibility: l.data.exact?.visibilityFactor ?? l.data.visibilityFactor, up: l.data.uplinkAvailabilityResult, dn: l.data.downlinkAvailabilityResult, single })
     if (!samples.length) continue
     jobs.push({ rowId: l.rowId, spec: { engine, satParams: p.satParams, linkParams: p.linkParams, opt: p.opt, samples } })
   }
@@ -2361,7 +2366,7 @@ async function importChains(chains, newConfig) {
         const r = newStation(g.fields)
         r[g.name] = site.name || ''; r[g.lon] = String(site.lon); r[g.lat] = String(site.lat)
         const fixAlt = Number.isFinite(site.altM)   // 航迹代表点带实际高度：「海拔」列写它，autoGeo 只补降雨率
-        if (fixAlt) r[g.alt] = String(site.altM)
+        if (fixAlt) r[g.alt] = String(site.altM / 1000)
         if (satLink.value) r.satelliteId = sat.id
         const ref = esRefForSite(site, esConfigs[0], sat, t === 'up')
         if (ref) r.stationId = ref.id
@@ -2399,7 +2404,7 @@ function serializeState() {
   // v3 场景 = 装了哪些模块（有序）+ 各模块的链路行（站址/链路量 + 各列引用的库条目 id）+ 模式/时窗等计算策略。
   // 三库是全局资产（userData/library.json），不再随场景存副本。没装的模块那张表就是空的。
   return {
-    orbitType: 'REGEN', v: 3,
+    orbitType: 'REGEN', v: 3, altitudeUnit: 'km',
     linkMode: linkMode.value,
     modules: [...modules.value],
     tx: txStations.map(stripRow),
@@ -2419,6 +2424,7 @@ function serializeState() {
 // 四张表（发信站 / 收信站 / 星间 / 激光，同屏只挂当前模块那一张）：载入配置时要清它们的撤销 / 重做栈
 const txGridRef = ref(null), rxGridRef = ref(null), islGridRef = ref(null), laserGridRef = ref(null)
 function applyState(st) {
+  st = stateInKm(st)
   if (!st || typeof st !== 'object') return
   // 换了一份内容（切换 / 新建 / 还原历史版本 / 导入）：表格撤销栈里存的是上一份的行，不清的话一按撤销
   // 就把它整张灌进当前配置、约 1 s 后自动写盘（模块不换时表格不重建，栈不会自己清）
@@ -2609,7 +2615,7 @@ function cfgLabelOf(st) {
 // state.orbitType 照写：瀑布表/报表按它分体制（配置库的归属已改由文件分家决定，是另一件事）。
 function blankState() {
   return {
-    orbitType: 'REGEN', v: 3, linkMode: '', modules: [],
+    orbitType: 'REGEN', v: 3, altitudeUnit: 'km', linkMode: '', modules: [],
     tx: [], rx: [], isl: [], laser: [],
     satScope: 'link', satId: '',
     geoMode: 'manual', geoHorizonHours: 24,
@@ -2859,8 +2865,8 @@ const { reportDlg, reportVariant, reportFigureCapture, openReportDialog, openSla
     // 取入算值（留空格即灰字那个值），与这条链路实际解的几何一致
     let staGeo = null
     if (!isSpace) {
-      if (isDown) { const st = effRx(rxStations[l.ti] || {}); staGeo = { name: l.txName, lat: parseFloat(st.rxLatitude), lon: parseFloat(st.rxLongitude), altM: parseFloat(st.rxAltitude) || 0, minEl: parseFloat(st.rxMinElevation) || 0 } }
-      else { const st = effTx(txStations[l.ti] || {}); staGeo = { name: l.txName, lat: parseFloat(st.latitude), lon: parseFloat(st.longitude), altM: parseFloat(st.altitude) || 0, minEl: parseFloat(st.minElevation) || 0 } }
+      if (isDown) { const st = effRx(rxStations[l.ti] || {}); staGeo = { name: l.txName, lat: parseFloat(st.rxLatitude), lon: parseFloat(st.rxLongitude), altM: (parseFloat(st.rxAltitude) || 0) * 1000, minEl: parseFloat(st.rxMinElevation) || 0 } }
+      else { const st = effTx(txStations[l.ti] || {}); staGeo = { name: l.txName, lat: parseFloat(st.latitude), lon: parseFloat(st.longitude), altM: (parseFloat(st.altitude) || 0) * 1000, minEl: parseFloat(st.minElevation) || 0 } }
     }
     return {
       // 下行的信号流向是「卫星 → 收信站」，链路两端名字据此对调（与结果区一致）
@@ -2967,7 +2973,7 @@ onMounted(async () => {
           <span class="lb-cfg-hd-t">资源库</span>
           <span class="lb-cfg-acts">
             <button class="lb-mini lb-mini-ico" :title="`新增${(LIB_TABS.find((t) => t.key === libTab) || {}).label}配置`"
-              @click="libTab === 'station' ? addEsConfig() : libTab === 'sat' ? addSatConfig() : addBasebandConfig()"><Icon name="plus" :size="12" /></button>
+              @click="addLibConfig(libTab)"><Icon name="plus" :size="12" /></button>
             <button class="lb-mini lb-mini-ico" title="隐藏资源库" @click="showLibrary = false"><Icon name="x" :size="12" /></button>
           </span>
         </div>
@@ -2979,7 +2985,7 @@ onMounted(async () => {
         <div class="lb-libpane">
           <LbLibrary v-if="libTab === 'station'" v-model="selEsId" layout="column" :items="esConfigs" :summary="esSummary" name-placeholder="站型名称"
             auto-tip="天线口径" :copy-targets="copyTargetsOf('es')" @copy-to="(c, ns) => copyLibTo('es', c, ns)"
-            @add="addEsConfig" @duplicate="duplicateEsConfig" @remove="removeEsConfig" @toast="toast">
+            @add="addLibConfig('station')" @duplicate="duplicateEsConfig" @remove="removeEsConfig" @toast="toast">
             <template #editor-actions="{ cfg }">
               <button class="lb-mini" title="创建此配置的副本" @click="duplicateEsConfig(cfg)"><Icon name="copy" :size="12" /> 创建副本</button>
               <button class="lb-mini" title="删除此配置（被引用时提示引用数）" :disabled="esConfigs.length <= 1" @click="removeEsConfig(cfg)">删除</button>
@@ -2988,18 +2994,18 @@ onMounted(async () => {
           </LbLibrary>
           <LbLibrary v-else-if="libTab === 'sat'" v-model="selSatId" layout="column" :items="satConfigs" :summary="satSummary" name-placeholder="卫星名（列表用）"
             auto-tip="所选卫星" :copy-targets="copyTargetsOf('sat')" @copy-to="(c, ns) => copyLibTo('sat', c, ns)"
-            @add="addSatConfig" @duplicate="duplicateSatConfig" @remove="removeSatConfig" @toast="toast">
+            @add="addLibConfig('sat')" @duplicate="duplicateSatConfig" @remove="removeSatConfig" @toast="toast">
             <template #editor-actions="{ cfg }">
               <button class="lb-mini" title="创建此卫星的副本" @click="duplicateSatConfig(cfg)"><Icon name="copy" :size="12" /> 创建副本</button>
               <button class="lb-mini" title="删除此卫星（被引用时提示引用数）" :disabled="satConfigs.length <= 1" @click="removeSatConfig(cfg)">删除</button>
             </template>
             <!-- 取星只定轨道（卫星/天线树 / 星历搜索）；EIRP·G/T 逐行手填。
-                 :key＝条目 id：换条目即重建编辑器——同一实例换 form，频段 watcher 会把「换条目」当成「改频段」套预设。 -->
+                 :key＝条目 id：换条目即重建编辑器。 -->
             <template #default="{ cfg }"><RegenSatPanel :key="cfg.id" :form="cfg.form" :fields="SAT_FIELDS" :ngso-sat="cfg.ngsoSat" :sat-tree="satTree" /></template>
           </LbLibrary>
           <LbLibrary v-else v-model="selBbId" layout="column" :items="basebandConfigs" :summary="bbSummary" name-placeholder="载波名称"
             auto-tip="速率与调制" :copy-targets="copyTargetsOf('carrier')" @copy-to="(c, ns) => copyLibTo('carrier', c, ns)"
-            @add="addBasebandConfig" @duplicate="duplicateBasebandConfig" @remove="removeBasebandConfig" @toast="toast">
+            @add="addLibConfig('carrier')" @duplicate="duplicateBasebandConfig" @remove="removeBasebandConfig" @toast="toast">
             <template #editor-actions="{ cfg }">
               <button class="lb-mini" title="创建此配置的副本" @click="duplicateBasebandConfig(cfg)"><Icon name="copy" :size="12" /> 创建副本</button>
               <button class="lb-mini" title="删除此配置（被引用时提示引用数）" :disabled="basebandConfigs.length <= 1" @click="removeBasebandConfig(cfg)">删除</button>
@@ -3048,7 +3054,7 @@ onMounted(async () => {
                   <select v-model="geoT0Mode" style="width: 86px"><option v-for="m in GEO_T0_MODES" :key="m.v" :value="m.v">{{ m.l }}</option></select>
                 </label>
                 <div v-if="geoT0Mode === 'fixed'" class="lbr-row">
-                  <input type="datetime-local" step="1" class="lbr-dt" title="搜索时窗起点" :value="t0Val" @input="t0Draft = $event.target.value" @blur="t0Commit" @keyup.enter="t0Commit" />
+                  <WallTimeInput :tz="tzMode" step="1" class="lbr-dt" title="搜索时窗起点" :value="t0Val" @commit="t0Commit" />
                   <TzPicker v-model="tzMode" :ms="t0RefMs" class="lbr-tz" title="时刻的时标时区：本机 / UTC / UTC±N">{{ t0TzTag }}</TzPicker>
                 </div>
               </div>
@@ -3140,8 +3146,9 @@ onMounted(async () => {
                 <span class="lbx-satgut">配置</span>
                 <div class="lbx-satmain">
                   <select class="lbx-satsel" :value="(curSat && curSat.id) || ''"
-                    title="从卫星库选择本配置使用的卫星（统一指定：上/下行全部链路共用；轨道来源随卫星条目走）" @change="satId = $event.target.value">
-                    <option v-for="o in satPickOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
+                    title="从卫星库选择本配置使用的卫星（统一指定：上/下行全部链路共用；轨道来源随卫星条目走）" @change="satId = $event.target.value || addLibConfig('sat')">
+                    <option value="">新增配置</option>
+                    <option v-for="o in satSelectOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
                   </select>
                   <span v-if="curSat" class="lbx-satname" title="卫星名称：取星后由所选卫星确定" data-i18n-skip>{{ satNameOf(curSat) }}</span>
                   <span class="lbx-satnote">全部 {{ nLinks }} 条链路共用</span>
@@ -3188,7 +3195,7 @@ onMounted(async () => {
               <span class="lbx-gridbar" data-gridbar="regen.tx"></span>
             </template>
             <div class="lbx-grid">
-              <StationGrid ref="txGridRef" grid-id="regen.tx" bar-to="[data-gridbar='regen.tx']" :focus-id="rowReadout ? rowReadout.rowId : ''" :stations="txStations" :fields="txGridFields" :ghost-of="ghostOf" :groups="GROUPS_STATION" :freeze-keys="false" :extra-values="gridVals" :cell-class="cellClassFn" :cell-sub="txCellSub" :cell-tag="txCellTag" :cities="cities" :city-search="citySearch" label="发信站" :auto-geo="autoGeoTx" :site-type="applySiteType" :select-options="{ basebandId: basebandSelectOptions, stationId: esSelectOptions, satelliteId: satSelectOptions }" :lib-fields="{ basebandId: 'carrier', stationId: 'station', satelliteId: 'sat' }" @edit-lib="editInLibrary" :row-menu-extra="txRowMenu" @xlsx-done="onXlsxDone" @selection-change="onRowSelection" @row-focus="onRowFocus" />
+              <StationGrid ref="txGridRef" grid-id="regen.tx" bar-to="[data-gridbar='regen.tx']" :focus-id="rowReadout ? rowReadout.rowId : ''" :stations="txStations" :fields="txGridFields" :ghost-of="ghostOf" :groups="GROUPS_STATION" :freeze-keys="false" :extra-values="gridVals" :cell-class="cellClassFn" :cell-sub="txCellSub" :cell-tag="txCellTag" :cities="cities" :city-search="citySearch" label="发信站" :auto-geo="autoGeoTx" :site-type="applySiteType" :select-options="{ basebandId: basebandSelectOptions, stationId: esSelectOptions, satelliteId: satSelectOptions }" :lib-fields="{ basebandId: 'carrier', stationId: 'station', satelliteId: 'sat' }" :add-lib-config="addLibConfig" @edit-lib="editInLibrary" :row-menu-extra="txRowMenu" @xlsx-done="onXlsxDone" @selection-change="onRowSelection" @row-focus="onRowFocus" />
             </div>
             <LbCapFoot :readouts="rowReadouts" />
           </LbSection>
@@ -3221,7 +3228,7 @@ onMounted(async () => {
               <span class="lbx-gridbar" data-gridbar="regen.rx"></span>
             </template>
             <div class="lbx-grid">
-              <StationGrid ref="rxGridRef" grid-id="regen.rx" bar-to="[data-gridbar='regen.rx']" :focus-id="rowReadout ? rowReadout.rowId : ''" :stations="rxStations" :fields="rxGridFields" :ghost-of="ghostOf" :groups="GROUPS_STATION" :freeze-keys="false" :extra-values="gridVals" :cell-class="cellClassFn" :cell-sub="rxCellSub" :cities="cities" :city-search="citySearch" label="收信站" :auto-geo="autoGeoRx" :site-type="applySiteType" :select-options="{ basebandId: basebandSelectOptions, stationId: esSelectOptions, satelliteId: satSelectOptions }" :lib-fields="{ basebandId: 'carrier', stationId: 'station', satelliteId: 'sat' }" @edit-lib="editInLibrary" :row-menu-extra="rxRowMenu" @xlsx-done="onXlsxDone" @selection-change="onRowSelection" @row-focus="onRowFocus" />
+              <StationGrid ref="rxGridRef" grid-id="regen.rx" bar-to="[data-gridbar='regen.rx']" :focus-id="rowReadout ? rowReadout.rowId : ''" :stations="rxStations" :fields="rxGridFields" :ghost-of="ghostOf" :groups="GROUPS_STATION" :freeze-keys="false" :extra-values="gridVals" :cell-class="cellClassFn" :cell-sub="rxCellSub" :cities="cities" :city-search="citySearch" label="收信站" :auto-geo="autoGeoRx" :site-type="applySiteType" :select-options="{ basebandId: basebandSelectOptions, stationId: esSelectOptions, satelliteId: satSelectOptions }" :lib-fields="{ basebandId: 'carrier', stationId: 'station', satelliteId: 'sat' }" :add-lib-config="addLibConfig" @edit-lib="editInLibrary" :row-menu-extra="rxRowMenu" @xlsx-done="onXlsxDone" @selection-change="onRowSelection" @row-focus="onRowFocus" />
             </div>
             <LbCapFoot :readouts="rowReadouts" />
           </LbSection>
@@ -3250,7 +3257,7 @@ onMounted(async () => {
               <span class="lbx-gridbar" data-gridbar="regen.isl"></span>
             </template>
             <div class="lbx-grid">
-              <StationGrid ref="islGridRef" grid-id="regen.isl" bar-to="[data-gridbar='regen.isl']" :focus-id="rowReadout ? rowReadout.rowId : ''" :stations="islLinks" :fields="islGridFields" :groups="GROUPS_ISL" :freeze-keys="false" :extra-values="gridVals" :cell-class="cellClassFn" :cities="cities" :city-search="citySearch" label="星间链路" :show-import="false" :select-options="{ basebandId: basebandSelectOptions, txSatelliteId: satSelectOptions, rxSatelliteId: satSelectOptions }" :lib-fields="{ basebandId: 'carrier', txSatelliteId: 'sat', rxSatelliteId: 'sat' }" @edit-lib="editInLibrary" :row-menu-extra="islRowMenu" @xlsx-done="onXlsxDone" @selection-change="onRowSelection" @row-focus="onRowFocus" />
+              <StationGrid ref="islGridRef" grid-id="regen.isl" bar-to="[data-gridbar='regen.isl']" :focus-id="rowReadout ? rowReadout.rowId : ''" :stations="islLinks" :fields="islGridFields" :groups="GROUPS_ISL" :freeze-keys="false" :extra-values="gridVals" :cell-class="cellClassFn" :cities="cities" :city-search="citySearch" label="星间链路" :show-import="false" :select-options="{ basebandId: basebandSelectOptions, txSatelliteId: satSelectOptions, rxSatelliteId: satSelectOptions }" :lib-fields="{ basebandId: 'carrier', txSatelliteId: 'sat', rxSatelliteId: 'sat' }" :add-lib-config="addLibConfig" @edit-lib="editInLibrary" :row-menu-extra="islRowMenu" @xlsx-done="onXlsxDone" @selection-change="onRowSelection" @row-focus="onRowFocus" />
             </div>
             <LbCapFoot :readouts="rowReadouts" />
           </LbSection>
@@ -3279,7 +3286,7 @@ onMounted(async () => {
               <span class="lbx-gridbar" data-gridbar="regen.laser"></span>
             </template>
             <div class="lbx-grid">
-              <StationGrid ref="laserGridRef" grid-id="regen.laser" bar-to="[data-gridbar='regen.laser']" :focus-id="rowReadout ? rowReadout.rowId : ''" :stations="laserLinks" :fields="laserGridFields" :groups="GROUPS_LASER" :freeze-keys="false" :extra-values="gridVals" :cell-class="cellClassFn" :cities="cities" :city-search="citySearch" label="激光星间链路" :show-import="false" :select-options="{ txSatelliteId: satSelectOptions, rxSatelliteId: satSelectOptions }" :lib-fields="{ txSatelliteId: 'sat', rxSatelliteId: 'sat' }" @edit-lib="editInLibrary" :row-menu-extra="laserRowMenu" @xlsx-done="onXlsxDone" @selection-change="onRowSelection" @row-focus="onRowFocus" />
+              <StationGrid ref="laserGridRef" grid-id="regen.laser" bar-to="[data-gridbar='regen.laser']" :focus-id="rowReadout ? rowReadout.rowId : ''" :stations="laserLinks" :fields="laserGridFields" :groups="GROUPS_LASER" :freeze-keys="false" :extra-values="gridVals" :cell-class="cellClassFn" :cities="cities" :city-search="citySearch" label="激光星间链路" :show-import="false" :select-options="{ txSatelliteId: satSelectOptions, rxSatelliteId: satSelectOptions }" :lib-fields="{ txSatelliteId: 'sat', rxSatelliteId: 'sat' }" :add-lib-config="addLibConfig" @edit-lib="editInLibrary" :row-menu-extra="laserRowMenu" @xlsx-done="onXlsxDone" @selection-change="onRowSelection" @row-focus="onRowFocus" />
             </div>
             <!-- 激光星间不出容量汇总（载波带宽/频谱效率口径不适用），但本行读数照给 -->
             <LbCapFoot :readouts="rowReadouts" />
@@ -3474,7 +3481,7 @@ onMounted(async () => {
       @update:cols="linkMode && (customColsBy[linkMode] = $event)" @close="ccDlgOpen = false" />
 
     <!-- 斜距工具（几何=手动 时可用）：算斜距 + 按各行仰角批量填 -->
-    <LbSlantTool :open="slantToolOpen" :alt-km="slantToolAlt" :elev-deg="slantToolElev" :lat-deg="slantToolLat" :sta-alt-m="slantToolStaAlt"
+    <LbSlantTool :open="slantToolOpen" :alt-km="slantToolAlt" :elev-deg="slantToolElev" :lat-deg="slantToolLat" :sta-alt-km="slantToolStaAlt"
       :row-count="slantSide.rows.length" :has-row="!!slantToolRow" :side-label="slantSide.label" @fill="applySlantFill" @close="slantToolOpen = false" />
 
     <!-- 星间链路距离工具（几何=手动 时可用）：两星轨道 → 时间轴上的星间距离 → 填入链路表 -->

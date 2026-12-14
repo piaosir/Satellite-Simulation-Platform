@@ -1,9 +1,9 @@
 <script setup>
-import { computed, watch, ref, toRaw, onMounted, onBeforeUnmount } from 'vue'
-import { BAND_FREQ, BAND_LABEL } from './satPresets.js'
+import { computed, watch, ref, onMounted, onBeforeUnmount } from 'vue'
 import { listPlans, getPlan, transponderOptions, applyChannel, MANAGED_KEYS } from '../shared/lbFreqPlanRef.js'
 import { antennaGroups, staleAntOption, folderOfKey } from '../shared/lbGrdImport.js'
 import { fmtGeoSlot } from '../shared/orbitClass.js'
+import LbPrimaryFields from '../components/LbPrimaryFields.vue'
 import Icon from '../components/Icon.vue'
 
 // 卫星模块（资源库「卫星」库的条目编辑器）：方向图匹配 + 完整卫星参数表单。
@@ -24,6 +24,9 @@ const props = defineProps({
   onRemoveAnt: { type: Function, default: null },  // (antName) => Promise<void>：删除本模块导入的天线
   importing: { type: Boolean, default: false }
 })
+
+const primaryFields = computed(() => props.fields.filter(f => f.hero))
+const otherFields = computed(() => props.fields.filter(f => !f.hero))
 
 // 当前选中的卫星树节点（「星座3D」页导入的那颗星；本条目自己导入的方向图不占这一格）
 const curSat = computed(() => props.satTree.find((s) => s.folder === props.sel.satFolder) || null)
@@ -55,20 +58,6 @@ function onPickSat() {
   }
 }
 
-// 选完工作频段，上/下行频率跟随预设变（与小程序一致；仍可手改）。
-// ★ 只认「同一份表单里改了频段」：换了一份表单（资源库换条目、库从盘上重载成新对象）时新条目的频段与上一条
-//    不同，不是用户改了频段——照套预设就把新条目手填的频率冲成预设值，约 0.5 s 后落盘、所有引用它的配置跟着错。
-//    父组件已按条目 id 重建本组件（:key），这里按表单身份再兜一道。
-// ★ 已引用频率计划时不动：频段本身也归转发器托管（由其实际频率判定），
-//    频段预设再来覆盖就把引用值冲掉了。
-watch([() => toRaw(props.form), () => props.form.frequencyBand], ([form, band], [prevForm]) => {
-  if (form !== prevForm) return
-  if (fpActive.value) return
-  const f = BAND_FREQ[band]; if (!f) return
-  props.form.centerFrequency = String(f.up)
-  props.form.rxCenterFrequency = String(f.dn)
-})
-const bandLabel = (o) => BAND_LABEL[o] || o
 
 /* ---- 频率计划引用：选「计划 → 转发器」，上下行频率/极化/转发器带宽由该转发器托管 ----
    引用关系存在 sel（即卫星库条目的 grd 属性）里，随条目入库/复制/分享，与方向图匹配同一去处。 */
@@ -91,7 +80,7 @@ async function loadFpPlan() {
   try {
     fpPlan.value = await getPlan(id)
     // 解引用后按当前计划重取一次托管字段。存量条目的转发器早就选定，不会再触发 @change——
-    // 不在这里重取，则计划在别处被改过、或托管字段清单扩充过（「工作频段」就是后加的），
+    // 不在这里重取，则计划在别处被改过、或托管字段清单扩充过，
     // 这些条目会一直停在旧值上。值没变时赋值不触发响应式，对已同步的条目是空操作。
     applyFp()
   } finally { fpLoading.value = false }
@@ -179,7 +168,7 @@ onBeforeUnmount(() => { if (typeof _offFp === 'function') _offFp() })
     <!-- 频率计划引用：选「计划 → 转发器」，上下行频率/极化/转发器带宽由该转发器托管 -->
     <div class="sp-grd sp-fp">
       <div class="sp-gmain">
-        <label class="sp-gf" title="转发器频率计划（挂在卫星下，与 GRD 天线平级）。选定后本卫星的工作频段/上下行频率/极化/转发器带宽由所选转发器托管。">
+        <label class="sp-gf" title="转发器频率计划（挂在卫星下，与 GRD 天线平级）。选定后本卫星的上下行频率/极化/转发器带宽由所选转发器托管。">
           <span class="sp-gl">频率计划</span>
           <select v-model="sel.fpId" class="sp-gi" :class="{ unset: !sel.fpId }" @change="onPickPlan">
             <option value="">— 未引用 —</option>
@@ -191,32 +180,34 @@ onBeforeUnmount(() => { if (typeof _offFp === 'function') _offFp() })
             </optgroup>
           </select>
         </label>
-        <label v-if="sel.fpId" class="sp-gf" title="选定转发器后，其频段/上下行频率/极化/带宽即刻填入下方卫星参数并锁定">
+        <label v-if="sel.fpId" class="sp-gf" title="选定转发器后，其上下行频率/极化/带宽即刻填入下方卫星参数并锁定">
           <span class="sp-gl">转发器</span>
           <select v-model="sel.fpNo" class="sp-gi wide" :class="{ unset: !sel.fpNo }" @change="applyFp">
             <option value="">— 未选 —</option>
             <option v-for="o in fpOptions" :key="o.no" :value="o.no">{{ o.label }}</option>
           </select>
         </label>
-        <button v-if="sel.fpId" class="sp-gbtn" title="解除引用，六项频率参数交回手工填写" @click.prevent="clearFp">
+        <button v-if="sel.fpId" class="sp-gbtn" title="解除引用，频率参数交回手工填写" @click.prevent="clearFp">
           <Icon name="lock-open" :size="12" /><span>解除引用</span>
         </button>
         <span v-if="fpLoading" class="sp-tip">加载中…</span>
-        <span v-else-if="fpActive" class="sp-tip" title="工作频段 · 上/下行频率 · 上/下行极化 · 转发器带宽">已锁定</span>
+        <span v-else-if="fpActive" class="sp-tip" title="上/下行频率 · 上/下行极化 · 转发器带宽">已锁定</span>
         <span v-else-if="!fpIndex.length" class="sp-tip">尚无频率计划。</span>
       </div>
     </div>
+
+    <LbPrimaryFields :fields="primaryFields" :form="form" />
 
     <!-- 卫星参数：自适应多列密排。f.br=true 的字段前插一个整行占位（sp-break），令其另起一行——
          用于把上/下行干扰各自归为一行，按上下行区分而不做成带边框的分区块。
          被频率计划托管的字段置为只读并淡显：值的来源只有一处，免得手改了却不生效。 -->
     <div class="sp-fields">
-      <template v-for="f in fields" :key="f.key">
+      <template v-for="f in otherFields" :key="f.key">
         <span v-if="f.br" class="sp-break" aria-hidden="true"></span>
-        <label class="sp-f" :title="isManaged(f.key) ? '由所引用的转发器托管 — 到频率计划工作台修改，或先解除引用' : (f.tip || f.label)">
+        <label class="sp-f" :class="{ 'lb-sat-name': f.key === 'satelliteName' }" :title="isManaged(f.key) ? '由所引用的转发器托管 — 到频率计划工作台修改，或先解除引用' : (f.tip || f.label)">
           <span class="sp-l">{{ f.label }}<i v-if="f.unit"> ({{ f.unit }})</i><i v-if="isManaged(f.key)" class="sp-lk">·计划</i></span>
           <select v-if="f.type === 'select'" v-model="form[f.key]" class="sp-i" :disabled="isManaged(f.key)" :class="{ managed: isManaged(f.key) }">
-            <option v-for="o in f.options" :key="o" :value="o">{{ f.key === 'frequencyBand' ? bandLabel(o) : o }}</option>
+            <option v-for="o in f.options" :key="o" :value="o">{{ o }}</option>
           </select>
           <input v-else v-model="form[f.key]" class="sp-i mono" :placeholder="f.ph || ''" :readonly="isManaged(f.key)" :class="{ managed: isManaged(f.key) }" />
         </label>

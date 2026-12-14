@@ -657,7 +657,7 @@ ok('分享码往返出来的是新对象（深拷贝，不与源共用引用）'
     dc.eqSlots.join(','))
   ok('档位表用的连乘系数 = 各因子之积', near(dc.eqFactor, Math.pow(0.9999, 3), 1e-12), String(dc.eqFactor))
   // 着色参照：扫描给的是【传播档】，要按同一系数折算到综合域才和采用值可比
-  const fakeScan2 = { pin: { kind: 'pa', powerW: 12.3 }, rows: [{ tag: '99.9', tier: 99.9, data: { linkmargin: '1.44' } }], clear: null, message: '' }
+  const fakeScan2 = { pin: { kind: 'pa', powerW: 12.3 }, rows: [{ tag: '99.9', tier: 99.9, up: 99.9, data: { linkmargin: '1.44' } }], clear: null, message: '' }
   const dcScan = deriveSla(Object.assign({}, geoCtx, { scan: fakeScan2, slaParams: DEFAULT_SLA_PARAMS }))
   ok('最高可行档按设备因子折算后当参照（99.9 传播档 → 99.87 综合，采用 99.9 即着色）',
     !slaRows(dcScan, { adopt: { sysAvail: '99.8' } }, DEFAULT_SLA_PARAMS).find((r) => r.key === 'sysAvail').bad
@@ -871,11 +871,11 @@ ok('分享码往返出来的是新对象（深拷贝，不与源共用引用）'
 
   const MON = Object.assign({}, PROP_ONLY, { monthly: 1 })
   const dMon = deriveSla(Object.assign({}, geoCtx, { slaParams: MON }))
-  ok('月口径：传播先折到最坏月（99.800 → 99.298）再向下取档 99.0',
-    dMon.items.sysAvail.suggest === 99 && /= 99\.298 % → 99\.000 %$/.test(basisText(dMon.items.sysAvail.basis)),
+  ok('月口径：传播先折到最坏月（两条 99.9% 路径分别换算）再向下取档 99.0',
+    dMon.items.sysAvail.suggest === 99 && /= 99\.233 % → 99\.000 %$/.test(basisText(dMon.items.sysAvail.basis)),
     basisText(dMon.items.sysAvail.basis))
   ok('月口径依据列把折算那一步写全',
-    /^100 − Q\(p\) × 0\.199900 = /.test(basisText(dMon.items.sysAvail.basis)),
+    /^\(100 − Q\(p\) × 0\.100000\) % × \(100 − Q\(p\) × 0\.100000\) % = /.test(basisText(dMon.items.sysAvail.basis)),
     basisText(dMon.items.sysAvail.basis))
   ok('月口径依据列无汉字可漏（纯算式）', !/[\u4e00-\u9fff]/.test(basisText(dMon.items.sysAvail.basis, true)))
   const rMon = slaRows(dMon, {}, MON)
@@ -892,7 +892,7 @@ ok('分享码往返出来的是新对象（深拷贝，不与源共用引用）'
     rMon.find((r) => r.key === 'outageMin').basisText)
   // 设备因子在折算【之后】乘（设备可用度本就是长期平均，不折算）
   const dMonEq = deriveSla(Object.assign({}, geoCtx, { slaParams: Object.assign({}, DEFAULT_SLA_PARAMS, { monthly: 1 }) }))
-  const wm = worstMonthAvail(parseFloat(geo.data.systemAvailabilityResult))
+  const wm = worstMonthAvail(99.9) ** 2 / 100
   ok('月口径 + 设备：连乘的第一项是折算后的传播值',
     near(dMonEq.items.propAvail.suggest, wm, 1e-9)
     && basisText(dMonEq.items.sysAvail.basis).indexOf('传播 ' + wm.toFixed(3) + ' %') === 0,
@@ -908,15 +908,14 @@ ok('分享码往返出来的是新对象（深拷贝，不与源共用引用）'
   ok('星间互视可用度不做 P.841 折算（那是降雨统计的经验式）',
     dIslMon.items.sysAvail.suggest === 99.8 && basisText(dIslMon.items.sysAvail.basis).indexOf('Q(p)') < 0,
     basisText(dIslMon.items.sysAvail.basis))
-  // 端到端：各星地跳之积先算年口径，再整体折一次
   const dE2eMon = deriveSla({ orbitType: 'E2E', data: e2eData, ok: true, resolvedMargin: 3, params: null, carrierForm: {}, slaParams: MON })
-  ok('端到端月口径：先乘完各跳再整体折算（依据列只出现一次折算式）',
-    basisText(dE2eMon.items.sysAvail.basis).split('Q(p)').length === 2
-    && /^100 − Q\(p\) × 0\.399600/.test(basisText(dE2eMon.items.sysAvail.basis)),
+  ok('端到端月口径：逐跳换算后合并',
+    basisText(dE2eMon.items.sysAvail.basis).split('Q(p)').length === 3
+    && basisText(dE2eMon.items.sysAvail.basis).includes((worstMonthAvail(99.8) ** 2 / 100).toFixed(3)),
     basisText(dE2eMon.items.sysAvail.basis))
   // 着色参照：扫描给的是【传播域 · 年口径】的档，得折到同一个域才可比
   {
-    const fake = { pin: { kind: 'pa', powerW: 12.3 }, rows: [{ tag: '99.9', tier: 99.9, data: { linkmargin: '1.44' } }], clear: null, message: '' }
+    const fake = { pin: { kind: 'pa', powerW: 12.3 }, rows: [{ tag: '99.9', tier: 99.9, up: 99.9, data: { linkmargin: '1.44' } }], clear: null, message: '' }
     const dScanMon = deriveSla(Object.assign({}, geoCtx, { scan: fake, slaParams: MON }))
     ok('月口径下最高可行档按 P.841 折算后当参照（99.9 年 → 99.615 月）',
       near(dScanMon.items.sysAvail.ref, worstMonthAvail(99.9), 1e-9), String(dScanMon.items.sysAvail.ref))

@@ -4,11 +4,13 @@
 // 数据分工：城市列表 / 选项 / 城市组的【编辑】在本地（usePerfTable 的编辑模型，网格回调当场拿到行数、
 // 撤销重做也在本地），改完整份发回主窗口；主窗口按天线取值后把结果行推回来。城市在地图上的
 // 指向误差框由主窗口按同一份城市与设置画（见 viz/grd/cityBoxes.js）。
+import { kmToMetres } from '../shared/altitudeUnits.js'
 import { ref, computed, watch, nextTick, onMounted } from 'vue'
 import Icon from '../components/Icon.vue'
 import ExcelGrid from '../components/ExcelGrid.vue'
+import { usePerfColumns } from '../viz/grd/perfColumns.js'
 import { useGridSelect } from '../viz/grd/useGridSelect.js'
-import { usePerfTable, PERF_COL_DEFS, PERF_COL_GROUPS, perfVisibleColumns, fillOpts } from '../viz/grd/usePerfTable.js'
+import { usePerfTable, PERF_COL_DEFS, PERF_COL_GROUPS, fillOpts } from '../viz/grd/usePerfTable.js'
 import { sheetModel, exportSheets, importWorkbook, sheetToRecords, sheetToTsv, pickSheet, safeFileName } from '../shared/gridXlsx.js'
 import { appAlert } from '../stores/alert.js'
 import NoticeLine from '../components/NoticeLine.vue'
@@ -24,6 +26,7 @@ import PwDialog from './PwDialog.vue'
 import CityPicker from '../components/CityPicker.vue'
 import MarkerPick from './MarkerPick.vue'
 import PerfOptsDialog from './PerfOptsDialog.vue'
+import StationWindow from '../analysis/StationWindow.vue'
 
 const B = useBridge()
 const { st, act, req } = B
@@ -33,7 +36,7 @@ pl.setActiveKey(key)
 // 「时间」列按主窗口的显示时区读写（本机 / UTC / UTC±N）；粘贴 / 导入的时间文本同一口径。
 // 只敲时分（12:00）落在时间轴当前那一天，不落在系统今天：日期基准＝宿主推来的 nowMs（有的话）> 主窗口时钟镜像（sceneClock）
 const tzMode = computed(() => (st.tzMode == null ? 'local' : st.tzMode))
-const sceneBaseMs = () => { const t = Number(st.nowMs); return Number.isFinite(t) && t > 0 ? t : sceneNowMs() }
+const sceneBaseMs = () => { const t = Number(st.nowMs); return Number.isFinite(t) && st.nowMs != null ? t : sceneNowMs() }
 pl.setTimeParser((txt) => parseTzText(txt, tzMode.value, sceneBaseMs()))
 const tText = (ms) => fmtTzTime(ms, tzMode.value)
 
@@ -80,11 +83,12 @@ const inCols = [
   { key: 'city', label: '城市' },
   { key: 'desig', label: '代号' },
   { key: 'tMs', label: '时间' },
-  { key: 'altM', label: '高度', num: true, unit: 'm' },
+  { key: 'altM', label: '高度', num: true, unit: 'km' },
   { key: 'lon', label: '经度', num: true, unit: '°E' },
   { key: 'lat', label: '纬度', num: true, unit: '°N' }
 ]
-const inText = (r, c) => { if (c.key === 'tMs') return tText(r.tMs); const v = r[c.key]; return v == null ? '' : String(v) }
+const cellValue = (r, c) => c.key === 'altM' && r.altM != null ? r.altM / 1000 : r[c.key]
+const inText = (r, c) => { if (c.key === 'tMs') return tText(r.tMs); const v = cellValue(r, c); return v == null ? '' : String(v) }
 // 改时间：只敲时分（HH:mm）沿用该行原来那一天；清空 = 不带时刻（按当前仿真时刻取值）；认不出不落
 function editTime(id, val) {
   const s = pl.stations.value.find((x) => x.id === id); if (!s) return
@@ -98,7 +102,7 @@ const inGrid = useGridSelect({
   cols: () => inCols,
   cellText: inText,
   // 编辑城市名后，若精确命中城市库 → 自动补全经纬度（与 GEO 链路预算一致）
-  onEdit: (id, k, val) => { if (k === 'tMs') { editTime(id, val); return } pl.updateStation(id, { [k]: val }); if (k === 'city') pl.applyCityGeo(id) },
+  onEdit: (id, k, val) => { if (k === 'tMs') { editTime(id, val); return } pl.updateStation(id, { [k]: k === 'altM' ? kmToMetres(val) : val }); if (k === 'city') pl.applyCityGeo(id) },
   onPasteBlock: (anchorId, startKey, text) => pl.pasteBlock(anchorId, startKey, text),
   onPasteAppend: (text) => pl.addStationsBulk(text),
   onClear: (cells) => cells.forEach(({ rowId, key: k }) => pl.updateStation(rowId, { [k]: '' })),
@@ -141,7 +145,7 @@ const polygonOpen = ref(false)
 const markers = computed(() => st.markers || { pts: [], sts: [], trajs: [] })
 const importItems = computed(() => [
   { key: 'mk', label: '从标记 / 航迹导入…', icon: 'map-pin', title: '勾选地图上的点标记 / 地球站 / 航迹导入为城市（航迹每个航点一行）' },
-  { key: 'polygon', label: byLang('从 Polygon 导入…', 'Import from Polygon…'), icon: 'polygon' },
+  { key: 'polygon', label: byLang('导入多边形顶点…', 'Import from Polygon…'), icon: 'polygon' },
   { key: 'xlsx', label: '从 Excel 导入…', icon: 'file-import', title: '按表头匹配列；无表头时末两列作经纬度' },
   { key: 'clip', label: '粘贴剪贴板', icon: 'clipboard', title: '每行一站，末两列 = 经度、纬度，可含 国家/城市/代号' }
 ])
@@ -176,8 +180,8 @@ async function confirmPolygons(sel) {
   polygonOpen.value = false
   let rows
   try { rows = await req('polygonPts', { ids: sel.polygons }) }
-  catch { appAlert(byLang('读取 Polygon 失败。', 'Could not load polygons.')); return }
-  if (!rows?.length) { appAlert(byLang('暂无 Polygon 顶点。', 'No polygon vertices.')); return }
+  catch { appAlert(byLang('读取多边形失败。', 'Could not load polygons.')); return }
+  if (!rows?.length) { appAlert(byLang('暂无多边形顶点。', 'No polygon vertices.')); return }
   pl.pushUndo()
   pl.addStations(rows, { keepCoincident: true })
 }
@@ -201,7 +205,7 @@ async function importXlsx() {
   if (records) {
     for (const rec of records) {
       const s = pl.addEmptyStation()
-      pl.updateStation(s.id, { country: rec.country || '', city: rec.city || '', desig: rec.desig || '', lon: rec.lon, lat: rec.lat, altM: rec.altM == null ? '' : rec.altM })
+      pl.updateStation(s.id, { country: rec.country || '', city: rec.city || '', desig: rec.desig || '', lon: rec.lon, lat: rec.lat, altM: kmToMetres(rec.altM) ?? '' })
       if (rec.tMs != null && String(rec.tMs).trim() !== '') { const ms = parseTzText(rec.tMs, tzMode.value, sceneBaseMs()); if (Number.isFinite(ms)) pl.updateStation(s.id, { tMs: ms }) }
       n++
     }
@@ -212,7 +216,7 @@ async function importXlsx() {
 // 时间列导出为带偏移的文本（换台机器 / 换显示时区读回来不走样），其余照原值
 const xlsxVal = (r, c) => {
   if (c.key === 'tMs') return Number.isFinite(r.tMs) ? fmtTzTimeOff(r.tMs, tzMode.value) : null
-  const v = r[c.key]; if (v == null || v === '') return null; return (c.num && typeof v === 'number') ? v : String(v)
+  const v = cellValue(r, c); if (v == null || v === '') return null; return (c.num && typeof v === 'number') ? v : String(v)
 }
 // 导出回执（「已导出 · 打开 · 在文件夹中显示」，shared/useNotice + NoticeLine）。结果栏那一条兼本窗失败出口；城市栏那一条只管城市列表的导出。
 const N = useNotice()
@@ -268,6 +272,7 @@ function deleteGroup(g) { if (delId.value !== g.id) { delId.value = g.id; return
 const setOpen = ref(false)
 
 // ===== 下：性能结果（只读）=====
+const statisticsOpen = ref(false)
 const query = ref('')
 const optsOpen = ref(false)
 const rows = computed(() => (Array.isArray(st.rows) ? st.rows : []))
@@ -276,18 +281,24 @@ const filteredRows = computed(() => {
   if (!q) return rows.value
   return rows.value.filter((r) => [r.country, r.city, r.desig].some((v) => String(v || '').toLowerCase().includes(q)))
 })
-const cols = computed(() => perfVisibleColumns(opts.value))
+const { ratioMode, thresholdLabel, columnDefs, cols } = usePerfColumns(PERF_COL_DEFS, opts, ctx)
 const resGrid = useGridSelect({
   gridId: 'pw-res',
   rows: () => filteredRows.value,
   cols: () => cols.value,
   readOnly: true,
-  cellText: (r, c) => { if (c.time) return tText(r[c.key]); const v = r[c.key]; if (c.num && c.fix != null) return v == null ? '' : Number(v).toFixed(c.fix); return v == null ? '' : String(v) }
+  cellText: (r, c) => { if (c.time) return tText(r[c.key]); const v = cellValue(r, c); if (c.num && c.fix != null) return v == null ? '' : Number(v).toFixed(c.fix); return v == null ? '' : String(v) }
 })
 const fx = (v, n) => (v == null ? '—' : Number(v).toFixed(n == null ? 2 : n))
+const selectedStations = computed(() => {
+  const { r0, r1 } = resGrid.rect.value
+  if (r0 < 0) return []
+  const ids = new Set(resGrid.rows.value.slice(r0, r1+1).map(r => r.stationNo))
+  return rows.value.filter(r => ids.has(r.stationNo))
+})
 function resText(r, c) {
   if (c.time) return tText(r[c.key])
-  if (c.num) return c.fix != null ? fx(r[c.key], c.fix) : (r[c.key] == null ? '—' : String(r[c.key]))
+  if (c.num) return c.fix != null ? fx(cellValue(r, c), c.fix) : (r[c.key] == null ? '—' : String(r[c.key]))
   return r[c.key] || ''
 }
 // 列单位：param 随参数计算口径动态（dB / 功率 / 电压；Same as Antenna 恒 dB），其余取列定义
@@ -318,13 +329,13 @@ function copyResult() {
   const cs = cols.value, rs = filteredRows.value
   if (!rs.length) { appAlert('结果表为空'); return }
   const head = cs.map((c) => { const u = colUnit(c); return c.label + (u ? '(' + u + ')' : '') }).join('\t')
-  const body = rs.map((r) => cs.map((c) => { const v = r[c.key]; if (c.time) return tText(v); if (c.num && c.fix != null) return v == null ? '' : Number(v).toFixed(c.fix); return v == null ? '' : String(v) }).join('\t')).join('\n')
+  const body = rs.map((r) => cs.map((c) => { const v = cellValue(r, c); if (c.time) return tText(v); if (c.num && c.fix != null) return v == null ? '' : Number(v).toFixed(c.fix); return v == null ? '' : String(v) }).join('\t')).join('\n')
   if (!writeClipboard(head + '\n' + body)) appAlert('复制失败。')
 }
 async function exportResult() {
   if (!cols.value.length) { appAlert('当前没有显示任何列'); return }
   const c = ctx.value
-  const note = [c ? '卫星 ' + c.satName : '', c ? '天线 ' + c.antName : '', c ? c.beams + ' 波束' : ''].filter(Boolean).join(' · ')
+  const note = [c ? '源卫星 ' + c.satName : '', c ? '天线 ' + c.antName : '', c ? c.beams + ' 波束' : ''].filter(Boolean).join(' · ')
   const sheets = [
     sheetModel({ name: '性能结果', cols: cols.value, rows: resGrid.rows.value, value: xlsxVal, unitOf: colUnit, note }),
     citySheet()
@@ -359,13 +370,13 @@ const ptText = computed(() => { const o = opts.value; return o ? `Az ${Number(o.
         <span class="pw-sep"></span>
         <button type="button" class="ptb btn" title="在选中行下方增加一行（直接在表格中键入或粘贴）" @click="addRow"><Icon name="plus" :size="12" /> 增加</button>
         <button type="button" class="ptb btn" @click="cityOpen = true"><Icon name="map-pin" :size="12" /> 典型城市…</button>
-        <PwMenu label="导入" icon="import" :items="importItems" title="从标记 / 航迹 / Excel / 剪贴板导入城市" @pick="onImport" />
+        <PwMenu label="导入" icon="import" :items="importItems" title="从标记、航迹、多边形顶点、Excel 或剪贴板导入城市" @pick="onImport" />
         <button type="button" :disabled="!pl.stations.value.length" class="ptb btn" :class="{ dis: !pl.stations.value.length }" title="把城市列表导出为 Excel" @click="exportCities"><Icon name="file-export" :size="12" /> 导出 Excel</button>
         <button type="button" :disabled="!inGrid.selRowCount.value" class="ptb btn" :class="{ dis: !inGrid.selRowCount.value }" title="删除选中的城市（可撤销；表内 Ctrl+- 同）" @click="inGrid.deleteRows()"><Icon name="minus" :size="12" /> 删除选中<em v-if="inGrid.selRowCount.value" class="ptb-n">{{ inGrid.selRowCount.value }}</em></button>
         <button type="button" :disabled="!pl.stations.value.length" class="ptb btn" :class="{ dis: !pl.stations.value.length }" title="清空城市列表（可撤销）" @click="clearStations"><Icon name="trash" :size="12" /> 清空</button>
         <span class="pw-sep"></span>
         <PwMenu label="城市组" icon="layers" :items="groupItems" title="载入已存的城市组，或管理城市组（存为新组 / 追加 / 覆盖 / 重命名 / 删除）" @pick="onGroupPick" />
-        <button type="button" :aria-pressed="(setOpen) ? 'true' : 'false'" class="ptb btn" :class="{ on: setOpen }" title="城市设置：标签 / 标记 / 指向误差（指向误差同时决定 Min/Max Pointing 列与地图上的误差框）" @click="setOpen = true"><Icon name="settings" :size="12" /> 城市设置…</button>
+        <button type="button" :aria-pressed="(setOpen) ? 'true' : 'false'" class="ptb btn" :class="{ on: setOpen }" title="设置城市标签、标记和指向误差。误差范围用于计算电平极值并绘制地图误差框" @click="setOpen = true"><Icon name="settings" :size="12" /> 城市设置…</button>
         <NoticeLine :n="Nin" />
         <span class="pw-cnt">{{ pl.stations.value.length }} 城市</span>
       </div>
@@ -381,31 +392,35 @@ const ptText = computed(() => { const o = opts.value; return o ? `Az ${Number(o.
     <div class="pw-split" title="拖拽调整上下高度" @mousedown="dragSplit"><span class="grip"></span></div>
 
     <!-- 下：性能结果 -->
+    <StationWindow v-if="statisticsOpen" :rows="rows" :filtered="filteredRows" :selected="selectedStations"
+      :cols="cols" :col-unit="colUnit" :stamp="st.stamp" :filtered-by-dir="opts.filterOn"
+      :load-all="()=>req('statistics',{})" @close="statisticsOpen=false" @locate="p=>act('locate',{lon:p.lon,lat:p.lat})"/>
     <section class="pw-res">
       <div class="pw-bar">
         <span class="pw-t">性能结果<em>只读</em></span>
-        <label class="pw-chk" title="仅列方向性≥阈值（覆盖该城市）的波束"><input type="checkbox" v-model="opts.filterOn" /> 阈值</label>
+        <button type="button" class="ptb btn" @click="statisticsOpen=true"><Icon name="chart-bell-curve" :size="12"/>{{byLang('统计分析…','Statistics…')}}</button>
+        <label class="pw-chk" :title="ratioMode ? '仅显示极化比不低于门限的波束' : '仅显示方向性系数不低于门限的波束'"><input type="checkbox" v-model="opts.filterOn" /> {{ thresholdLabel }}</label>
         <!-- 数字框 .lazy：每敲一个字符就整表重算一次，且中途拿的是半截数字；失焦或回车才生效 -->
-        <label class="pw-chk" :class="{ dis: !opts.filterOn }"><input class="ci" type="number" step="0.5" :aria-label="byLang('阈值', 'Threshold')" v-model.lazy.number="opts.minDir" :disabled="!opts.filterOn" /><span class="u">dB</span></label>
+        <label class="pw-chk" :class="{ dis: !opts.filterOn }"><input class="ci" type="number" step="0.5" :aria-label="thresholdLabel" v-model.lazy.number="opts.minDir" :disabled="!opts.filterOn" /><span class="u">dB</span></label>
         <input class="pw-q search-field" v-model="query" placeholder="查询：国家 / 城市 / 代号" />
         <button type="button" class="ptb btn" title="复制整张结果表（含表头，TSV，可粘进 Excel）" @click="copyResult"><Icon name="copy" :size="12" /> 复制全表</button>
-        <button type="button" class="ptb btn" title="导出为 Excel（性能结果 + 城市输入两张工作表；数字列存真数字）" @click="exportResult"><Icon name="file-export" :size="12" /> 导出 Excel</button>
-        <button type="button" :aria-pressed="(optsOpen) ? 'true' : 'false'" class="ptb btn" :class="{ on: optsOpen }" title="显示列 / 波束筛选 / 过滤 / 参数计算" @click="optsOpen = true"><Icon name="sliders-horizontal" :size="12" /> 选项…</button>
+        <button type="button" class="ptb btn" title="将性能结果和城市输入导出为两张 Excel 工作表" @click="exportResult"><Icon name="file-export" :size="12" /> 导出 Excel</button>
+        <button type="button" :aria-pressed="(optsOpen) ? 'true' : 'false'" class="ptb btn" :class="{ on: optsOpen }" title="选择显示列、筛选波束及设置电平计算参数" @click="optsOpen = true"><Icon name="sliders-horizontal" :size="12" /> 选项…</button>
         <NoticeLine :n="N" />
         <span class="pw-cnt">{{ filteredRows.length }} 行</span>
       </div>
-      <ExcelGrid class="pw-grid eg-host" :grid="resGrid" :cols="cols" :text="resText"
+      <ExcelGrid class="pw-grid eg-host" virtual-rows :grid="resGrid" :cols="cols" :text="resText"
                  :serial="!cols.some((c) => c.key === 'no')" :head-unit="colUnit"
-                 :head-tip="(c) => (c.na ? '本数据仅含功率（无相位），AR 暂无法计算' : (c.tip || c.label))"
+                 :head-tip="(c) => (c.na ? '缺少相位数据，无法计算极化轴比' : (c.tip || c.label))"
                  :row-class="(r) => (r.inPattern ? null : 'out')"
-                 :empty-text="pl.stations.value.length ? '没有波束覆盖所选城市。' : '暂无城市。'" />
+                 :empty-text="pl.stations.value.length ? '暂无符合条件的结果。' : '暂无城市。'" />
     </section>
 
     <!-- 状态栏：上下文 + 指向误差 + 取值时刻 -->
     <div class="pw-status">
       <span v-if="ctx" data-i18n-skip>{{ ctx.satName }} / {{ ctx.antName }}</span>
       <span v-if="ctx">{{ ctx.beams }} 波束</span>
-      <span title="指向误差（全幅）：Min/Max Pointing 列与地图上的误差框按 ±输入/2 取值"><span>指向误差</span> <span data-i18n-skip>{{ ptText }}</span></span>
+      <span title="指向误差按全幅输入，计算和绘图时向两侧各取一半"><span>指向误差</span> <span data-i18n-skip>{{ ptText }}</span></span>
       <span v-if="st.stamp" class="r" data-i18n-skip>{{ st.stamp }}</span>
     </div>
 
@@ -413,7 +428,7 @@ const ptText = computed(() => { const o = opts.value; return o ? `Az ${Number(o.
     <CityPicker v-if="cityOpen" :has="hasLL" :table-cities="tableCities" @add="addCities" @close="cityOpen = false" />
     <MarkerPick v-if="polygonOpen" :polygons="st.polygons || []" @confirm="confirmPolygons" @close="polygonOpen = false" />
     <MarkerPick v-if="mkOpen" :pts="markers.pts || []" :sts="markers.sts || []" :trajs="markers.trajs || []" traj-note="每个航点一行，城市名取「航迹名#序号」；航迹有时刻 / 飞行高度的一并带入（取值按该时刻、该高度）" @confirm="confirmMk" @close="mkOpen = false" />
-    <PerfOptsDialog v-if="optsOpen" title="性能表选项" :sub="ctx ? ctx.antName : ''" :opts="opts" :col-defs="PERF_COL_DEFS" :col-groups="PERF_COL_GROUPS" :ctx-beams="pl.ctxBeams.value" unit-choice @close="optsOpen = false" @reset="resetOpts" />
+    <PerfOptsDialog v-if="optsOpen" title="性能表选项" :sub="ctx ? ctx.antName : ''" :opts="opts" :col-defs="columnDefs" :threshold-label="thresholdLabel" :col-groups="PERF_COL_GROUPS" :ctx-beams="pl.ctxBeams.value" unit-choice @close="optsOpen = false" @reset="resetOpts" />
 
     <!-- 城市设置（SATSOFT §4.2.2 Cities：Label / Marker / Pointing Error） -->
     <PwDialog v-if="setOpen" title="城市设置" :sub="ctx ? ctx.antName : ''" :width="560" @close="setOpen = false">

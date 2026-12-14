@@ -16,6 +16,7 @@
 // 每个字段 target：'sat'→satParams，'link'→linkParams，'meta'→仅 UI（载波信号/卫星 id，不进引擎）。
 
 import { defaultsFor, withFieldDefaults } from '../ngso/ngsoParams.js'
+import { satelliteBand } from '../shared/lbSatBand.js'
 import { halfStr, pf } from '../shared/num.js'   // 全角减号/数字归一到半角，避免负数（经纬度/EIRP/SFDref 等）被引擎 Number()/parseFloat() 吞掉
 // 数值字段（type:'num'）先归一全角→半角再入参；文本/select 原样（勿改站名等）
 const putNum = (obj, f, v) => { obj[f.key] = f.type === 'num' ? halfStr(v) : v }
@@ -53,7 +54,6 @@ export const FIELD_GROUPS = [
     key: 'sat', title: '卫星群', icon: 'sat',
     fields: [
       { key: 'satelliteName', label: '卫星名称', type: 'text', def: 'Satellite', target: 'sat' },
-      { key: 'frequencyBand', label: '工作频段', type: 'select', options: ['L', 'S', 'X', 'ExtC', 'C', 'ExtKu', 'Ku', 'Ku-BSS', 'Ka', 'Q', 'V'], def: 'Ku', target: 'sat' },
       { key: 'centerFrequency', label: '上行中心频率', tip: '上行中心频率', unit: 'GHz', type: 'num', min: 0.1, max: 100, def: '14.25', target: 'link', pair: 'up' },
       { key: 'uplinkPolarization', label: '上行极化方式', tip: '上行极化方式', type: 'select', options: ['V', 'H', 'L', 'R'], def: 'V', target: 'link', pair: 'up' },
       // 下行频率/极化：再生式下行模式用（上行模式忽略）。一颗星天然有上/下行两套频率极化，故并入卫星群。
@@ -120,13 +120,13 @@ export const FIELD_GROUPS = [
       { key: 'latitude', label: '纬度', unit: '°N', type: 'num', min: -90, max: 90, def: '39.9042', target: 'link' },
       // 仰角：几何=自动最差 时它是【门限】（决定最差几何，斜距最大）；几何=手动 时它就是【本条链路的仰角】，
       // 与同组的「斜距」一起直接送进引擎，不解算任何轨道关系。故标签/口径随几何模式切换（见 _geoCols）。
-      { key: 'minElevation', label: '最小工作仰角', alias: ['最低仰角', 'Min. Elevation', 'Tx station · Min. Elevation', '发信站·最低仰角', 'Tx station · Minimum operating elevation'], manualLabel: '仰角', tip: '发信站对卫星的最低工作仰角，决定最差几何（斜距最大）', manualTip: '发信站对卫星的仰角（手动几何：直接送进引擎，不解算轨道）', unit: '°', type: 'num', min: 0, max: 90, def: '10', target: 'link' },
+      { key: 'minElevation', label: '最小工作仰角', alias: ['最低仰角', 'Min. Elevation', 'Tx station · Min. Elevation', '发信站·最低仰角', 'Tx station · Minimum operating elevation'], manualLabel: '仰角', tip: '发信站对卫星的最低工作仰角，决定最差几何（斜距最大）', manualTip: '发信站对卫星的仰角（手动几何：直接送进引擎，不解算轨道）', unit: '°', type: 'num', min: -90, max: 90, def: '10', target: 'link' },
       // 斜距（手动几何专用列）：几何=自动最差 时由几何求解器覆盖，故只在手动模式下显示与生效。
       { key: 'slantRange', label: '斜距', tip: '发信站到卫星的星地斜距。随仰角 / 纬度 / 海拔 / 轨道高度自动计算（WGS-84，取绕站一圈的最大值），也可直接改；上述四项变化时重新计算。', unit: 'km', type: 'num', min: 0, minEx: true, def: '', target: 'link', manualOnly: true },
-      { key: 'altitude', label: '海拔高度', alias: ['海拔', 'Altitude', 'Tx station · Altitude', '发信站·海拔', 'Tx station · Height above mean sea level'], tip: '相对于平均海平面的地球站高度', unit: 'm', type: 'num', def: '', target: 'link', auto: 'elev' },
+      { key: 'altitude', label: '海拔高度', alias: ['海拔', 'Altitude', 'Tx station · Altitude', '发信站·海拔', 'Tx station · Height above mean sea level'], tip: '相对于平均海平面的地球站高度', unit: 'km', type: 'num', def: '', target: 'link', auto: 'elev' },
       // 工作点（功放功率）已随站型移入「地球站配置」发射参数（opPowerW，见 station 组）
       { key: 'rainRate', label: '降雨率 R₀.₀₁', alias: ['R0.01%', 'Tx station · R0.01%', '发信站·R0.01%', 'Tx station · Rain rate R₀.₀₁'], tip: 'ITU-R P.837-8 平均年内超越 0.01% 时间的 1 分钟点降雨率', unit: 'mm/h', type: 'num', min: 0, def: '', target: 'link', auto: 'rain' },
-      { key: 'uplinkAvailability', label: '年可用度', alias: ['可用度', 'Availability', 'Tx station · Availability', '发信站·可用度', 'Tx station · Annual availability'], unit: '%', type: 'num', min: 0, max: 100, def: '100', target: 'link' }   // 出厂 100%＝晴天（p=0：雨衰 / 云衰 / XPD 全不计入，2026-09-16 用户拍板）
+      { key: 'uplinkAvailability', label: '年可用度', tip: '超过 99.999% 为雨衰外推估算，最高 99.99999%，100% 为晴空', alias: ['可用度', 'Availability', 'Tx station · Availability', '发信站·可用度', 'Tx station · Annual availability'], unit: '%', type: 'num', min: 0, max: 100, def: '100', target: 'link' }   // 出厂 100%＝晴天（p=0：雨衰 / 云衰 / XPD 全不计入，2026-09-16 用户拍板）
     ]
   },
   {
@@ -146,11 +146,11 @@ export const FIELD_GROUPS = [
       { key: 'rxEarthStationLocation', label: '地球站位置', type: 'text', def: '北京', target: 'link', city: 'rx' },
       { key: 'rxLongitude', label: '经度', unit: '°E', type: 'num', min: -180, max: 360, def: '116.4074', target: 'link' },
       { key: 'rxLatitude', label: '纬度', unit: '°N', type: 'num', min: -90, max: 90, def: '39.9042', target: 'link' },
-      { key: 'rxMinElevation', label: '最小工作仰角', alias: ['最低仰角', 'Min. Elevation', 'Rx station · Min. Elevation', '收信站·最低仰角', 'Rx station · Minimum operating elevation'], manualLabel: '仰角', tip: '收信站对卫星的最低工作仰角，决定最差几何（斜距最大）', manualTip: '收信站对卫星的仰角（手动几何：直接送进引擎，不解算轨道）', unit: '°', type: 'num', min: 0, max: 90, def: '10', target: 'link' },
+      { key: 'rxMinElevation', label: '最小工作仰角', alias: ['最低仰角', 'Min. Elevation', 'Rx station · Min. Elevation', '收信站·最低仰角', 'Rx station · Minimum operating elevation'], manualLabel: '仰角', tip: '收信站对卫星的最低工作仰角，决定最差几何（斜距最大）', manualTip: '收信站对卫星的仰角（手动几何：直接送进引擎，不解算轨道）', unit: '°', type: 'num', min: -90, max: 90, def: '10', target: 'link' },
       { key: 'rxSlantRange', label: '斜距', tip: '收信站到卫星的星地斜距。随仰角 / 纬度 / 海拔 / 轨道高度自动计算（WGS-84，取绕站一圈的最大值），也可直接改；上述四项变化时重新计算。', unit: 'km', type: 'num', min: 0, minEx: true, def: '', target: 'link', manualOnly: true },
-      { key: 'rxAltitude', label: '海拔高度', alias: ['海拔', 'Altitude', 'Rx station · Altitude', '收信站·海拔', 'Rx station · Height above mean sea level'], tip: '相对于平均海平面的地球站高度', unit: 'm', type: 'num', def: '', target: 'link', auto: 'elev' },
+      { key: 'rxAltitude', label: '海拔高度', alias: ['海拔', 'Altitude', 'Rx station · Altitude', '收信站·海拔', 'Rx station · Height above mean sea level'], tip: '相对于平均海平面的地球站高度', unit: 'km', type: 'num', def: '', target: 'link', auto: 'elev' },
       { key: 'rxRainRate', label: '降雨率 R₀.₀₁', alias: ['R0.01%', 'Rx station · R0.01%', '收信站·R0.01%', 'Rx station · Rain rate R₀.₀₁'], tip: 'ITU-R P.837-8 平均年内超越 0.01% 时间的 1 分钟点降雨率', unit: 'mm/h', type: 'num', min: 0, def: '', target: 'link', auto: 'rain' },
-      { key: 'rxDownlinkAvailability', label: '年可用度', alias: ['可用度', 'Availability', 'Rx station · Availability', '收信站·可用度', 'Rx station · Annual availability'], unit: '%', type: 'num', min: 0, max: 100, def: '100', target: 'link' }   // 出厂 100%＝晴天（p=0：雨衰 / 云衰 / XPD 全不计入，2026-09-16 用户拍板）
+      { key: 'rxDownlinkAvailability', label: '年可用度', tip: '超过 99.999% 为雨衰外推估算，最高 99.99999%，100% 为晴空', alias: ['可用度', 'Availability', 'Rx station · Availability', '收信站·可用度', 'Rx station · Annual availability'], unit: '%', type: 'num', min: 0, max: 100, def: '100', target: 'link' }   // 出厂 100%＝晴天（p=0：雨衰 / 云衰 / XPD 全不计入，2026-09-16 用户拍板）
     ]
   },
   {
@@ -250,8 +250,8 @@ const DL_LINK_DEFAULTS = {
 // + 某发信站(txStation) + 该站所选地球站配置(esForm，发射链射频参数；缺省用库默认值)。
 export function buildRegenParams(satForm, carrierForm, txStation, esForm) {
   if (!esForm) esForm = { ...defaultsFor(ES_COMMON_FIELDS), ...defaultsFor(ES_TX_FIELDS) }
-  const satParams = {}
-  const linkParams = {}
+  const satParams = { frequencyBand: satelliteBand(satForm) }
+  const linkParams = { altitudeUnit: 'km' }
   // 卫星群字段按 target 分流
   for (const f of SAT_FIELDS) putNum(f.target === 'link' ? linkParams : satParams, f, satForm[f.key])
   // 载波
@@ -335,8 +335,8 @@ const UP_LINK_DEFAULTS = {
 // 收信站 G/T 由配置的天线/噪温/馈线走引擎原生 gOverTe（含精确雨致 G/T 劣化）；卫星下行 EIRP(rxEIRP,target:'link') 直发（再生无转发器回退）。
 export function buildRegenDownlinkParams(satForm, carrierForm, rxStation, esForm) {
   if (!esForm) esForm = { ...defaultsFor(ES_COMMON_FIELDS), ...defaultsFor(ES_RX_FIELDS) }
-  const satParams = {}
-  const linkParams = {}
+  const satParams = { frequencyBand: satelliteBand(satForm) }
+  const linkParams = { altitudeUnit: 'km' }
   // 卫星群字段按 target 分流（含上/下行频率极化、轨道）
   for (const f of SAT_FIELDS) putNum(f.target === 'link' ? linkParams : satParams, f, satForm[f.key])
   // 载波
@@ -411,7 +411,7 @@ export function buildRegenIslParams(txSatForm, carrierForm, islLink) {
   txSatForm = txSatForm || {}
   // 卫星身份取发射卫星（频段等；ISL RF 预算不依赖，仅标注）
   satParams.satelliteName = txSatForm.satelliteName
-  satParams.frequencyBand = txSatForm.frequencyBand
+  satParams.frequencyBand = satelliteBand(txSatForm)
   // 载波（门限/带宽）
   for (const f of CARRIER_FIELDS) { if (f.target === 'op') continue; putNum(linkParams, f, carrierForm[f.key]) }   // 求解策略(target:'op')不进引擎
   // ISL 各项（target:'sat'，含星间干扰 islCI——留空即引擎不计入）；islAtmMargin(target:'geom') 只喂几何，不进引擎

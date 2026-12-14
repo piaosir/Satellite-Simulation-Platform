@@ -1,4 +1,5 @@
 <script setup>
+import WallTimeInput from './WallTimeInput.vue'
 // 航迹时间：出发 / 到达 / 历时 / 速度 四项联动。两处共用 ——
 //   layout="form"  地图标记属性检查器（选中航迹）：逐行，标签列与检查器里的 .srow 对齐
 //   layout="bar"   航迹表格参数栏：根节点与行都是 display: contents，各件并进外层 flex 行
@@ -7,12 +8,12 @@
 //   （缺出发取时间轴游标，缺地速取 defSpeed）。
 // 输入框一律草稿 + 回车 / 失焦提交、Esc 撤回（页面逐秒重渲染，直绑会吞输入）。
 // ★ 时刻框是 datetime-local：Chromium 每敲一键发一次 input，年份段键到一半是 0002 —— 只在回车 / 失焦时解析，
-//   parseLocalInput 不认首位为 0 的年份；没填全时 value 是空串，空串不当清除（回到原值），清除走「清除」。
+//   WallTimeInput 不认首位为 0 的年份；没填全时 value 是空串，空串不当清除（回到原值），清除走「清除」。
 import { computed, reactive, ref, watch, onBeforeUnmount } from 'vue'
 import NumIn from '../model/NumIn.vue'
 import { trajTiming } from '@core/models/trajTiming.mjs'
 import { SPEED_KMH_MAX } from '@core/models/entityRuntime.mjs'
-import { fmtLocalInput, parseLocalInput, parseDur } from '../shared/tlPeriod.js'
+import { fmtLocalInput, parseDur } from '../shared/tlPeriod.js'
 import { tzTag } from '../shared/tz.js'
 import { clock } from '../stores/simClock'
 
@@ -30,9 +31,9 @@ const off = computed(() => !(tm.value.L > 0))
 const hasTime = computed(() => tm.value.moving || tm.value.t0Set || tm.value.pins > 0)
 
 // —— 读数（草稿优先）——
-const draft = reactive({ dep: null, arr: null, dur: null })
-const vDep = computed(() => draft.dep ?? (tm.value.moving ? fmtLocalInput(Math.round(tm.value.depMs), props.tz) : ''))
-const vArr = computed(() => draft.arr ?? (tm.value.moving ? fmtLocalInput(Math.round(tm.value.arrMs), props.tz) : ''))
+const draft = reactive({ dur: null })
+const vDep = computed(() => (tm.value.moving ? fmtLocalInput(Math.round(tm.value.depMs), props.tz) : ''))
+const vArr = computed(() => (tm.value.moving ? fmtLocalInput(Math.round(tm.value.arrMs), props.tz) : ''))
 const vDur = computed(() => draft.dur ?? fmtDur(tm.value.durMs))
 const spVal = computed(() => (Number.isFinite(tm.value.speedKmh) ? tm.value.speedKmh : null))
 const spPh = computed(() => (Number.isFinite(props.defSpeed) && props.defSpeed > 0 ? String(props.defSpeed) : ''))
@@ -40,7 +41,7 @@ const spKey = ref(0)   // 速度被拒时重挂 NumIn：它只在外部值变了
 // 两个时刻框按哪个时区读写（UTC / UTC+8…，同时间轴设置、卫星历元框的角标），挂在到达框后面那格空着的单位位上。
 // 本机档按到达那一刻的实际偏移取（夏令时如实）；没排程时取现在 —— 不读 clock：读了这一小块就逐拍重渲染
 const tzText = computed(() => tzTag(props.tz, tm.value.moving ? Math.round(tm.value.arrMs) : Date.now()))
-watch(() => props.t, () => { draft.dep = null; draft.arr = null; draft.dur = null; setErr('') })
+watch(() => props.t, () => { draft.dur = null; setErr('') })
 
 // 历时：1d2h31m12s（零项省掉，至少一项）；输入认单位连写（1h30m、90min、2小时）、h:mm[:ss]，纯数字按小时
 function fmtDur(ms) {
@@ -85,17 +86,11 @@ function run(edit) {
   setErr(ok ? '' : (r && r.err) || 'bad')
   return ok
 }
-function commitDep() {
-  const v = draft.dep; draft.dep = null
-  if (v == null || v === '') return
-  const ms = parseLocalInput(v, props.tz)
+function commitDep(ms) {
   if (ms == null || (tm.value.moving && ms === Math.round(tm.value.depMs))) return
   run({ key: 'dep', value: ms })
 }
-function commitArr() {
-  const v = draft.arr; draft.arr = null
-  if (v == null || v === '') return
-  const ms = parseLocalInput(v, props.tz)
+function commitArr(ms) {
   if (ms == null || (tm.value.moving && ms === Math.round(tm.value.arrMs))) return
   run({ key: 'arr', value: ms })
 }
@@ -122,16 +117,16 @@ function esc(k, e) { draft[k] = null; if (e && e.target) e.target.blur() }
   <div class="ttf" :class="layout">
     <div class="ttr">
       <label>出发</label>
-      <input class="ci ttdt" type="datetime-local" step="1" :value="vDep" :disabled="off"
+      <WallTimeInput class="ci ttdt" :tz="tz" :key="t.id" :value="vDep" :disabled="off"
              title="离开首航点的时刻（显示时区）；改出发 = 整条航迹平移，历时不变"
-             @input="draft.dep = $event.target.value" @keydown.enter.prevent="commitDep" @keydown.esc.prevent="esc('dep', $event)" @blur="commitDep" />
+             @commit="commitDep" />
       <button type="button" class="ttb" :disabled="off" title="出发设为时间轴当前时刻" @click="setNow">此刻</button>
     </div>
     <div class="ttr">
       <label>到达</label>
-      <input class="ci ttdt" type="datetime-local" step="1" :value="vArr" :disabled="off"
+      <WallTimeInput class="ci ttdt" :tz="tz" :key="t.id" :value="vArr" :disabled="off"
              title="到达末航点的时刻（显示时区）；改到达 = 出发不动，历时随之变"
-             @input="draft.arr = $event.target.value" @keydown.enter.prevent="commitArr" @keydown.esc.prevent="esc('arr', $event)" @blur="commitArr" /><span class="u tz" data-i18n-skip>{{ tzText }}</span>
+             @commit="commitArr" /><span class="u tz" data-i18n-skip>{{ tzText }}</span>
     </div>
     <div class="ttr">
       <label>历时</label>

@@ -6,6 +6,7 @@ let _rowSeq = 1
 </script>
 
 <script setup>
+import { stationPasteRows } from '../shared/altitudeUnits.js'
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import Icon from '../components/Icon.vue'
 import LbResourceIcon from '../components/LbResourceIcon.vue'
@@ -44,6 +45,7 @@ const props = defineProps({
   // 列的值是资源库条目 id，格内与下拉项各挂一个「编辑参数」钮，点击 emit('editLib', 子栏key, 条目id)，
   // 由 App 展开资源库、切到该子栏并选中该条目——与卫星分区节头「编辑参数」同一去处。不传即空表，行为不变。
   libFields: { type: Object, default: () => ({}) },
+  addLibConfig: { type: Function, default: null },   // (子栏 key) → 新条目 id
   // 动态只读字段（按字段 key）：这些字段**可选中/可复制但不可编辑**（雨衰计算的结果列 / GEO 模式的
   // 仰角 / 自动降雨模型的 R0.01）。加法式：不传即空数组，链路预算 GEO/NGSO/Regen 行为完全不变。
   readonlyKeys: { type: Array, default: () => [] },
@@ -521,16 +523,20 @@ const optVal = (o) => (o && typeof o === 'object') ? o.value : o
 const optLabel = (o) => (o && typeof o === 'object') ? o.label : o
 // 该列是否为库引用列 → 返回其资源库子栏 key（'carrier'/'station'/'sat'），否则 null
 const libOf = (f) => (f && f.type === 'select' ? (props.libFields[f.key] || null) : null)
+// 库引用留空时引擎取第一份。显示、勾选和编辑都指向它，不回写旧场景。
+function selectedValue(row, f) {
+  const value = row[f.key] ?? ''
+  if (value === '' && libOf(f)) return optVal(fieldOptions(f)[0]) ?? ''
+  return value
+}
 // 格内「编辑参数」钮：先把焦点落到本格（详细预算随之切到该行），再让 App 导航到资源库的对应条目。
-// 值留空（显示「（默认）」）时传空串——资源库按其自身口径落到首份配置，与引擎「空→第一份」一致。
 function editLibCell(r, c) {
   const f = props.fields[c]
   const lib = libOf(f)
   if (!lib) return
   if (editing.value) endEdit()
   setFocus(r, c, false)
-  const v = props.stations[r][f.key]
-  emit('editLib', lib, v == null ? '' : v)
+  emit('editLib', lib, selectedValue(props.stations[r], f))
 }
 // 下拉项内「编辑参数」钮：编辑的是该选项对应的条目，**不改变本行选择**（选值仍走点标签本身）
 function editLibOpt(o) {
@@ -542,11 +548,10 @@ function editLibOpt(o) {
   emit('editLib', lib, v == null ? '' : v)
 }
 // 单元格显示值：select 字段按选项表把存值换算成展示名，其余原样。
-// 旧数据（升级前保存、缺该字段）值为 undefined，按空字符串对待以匹配“（默认）”选项。
 function displayValue(s, f) {
   if (f.ro) return roVal(s, f)   // 计算列：显示/复制一律取 extraValues 映射
   if (f.type !== 'select') return s[f.key]
-  const v = s[f.key] == null ? '' : s[f.key]
+  const v = selectedValue(s, f)
   const hit = fieldOptions(f).find((o) => optVal(o) === v)
   return hit ? optLabel(hit) : s[f.key]
 }
@@ -1067,11 +1072,14 @@ const ddFiltered = computed(() => {
   if (!q) return all
   return all.filter((o) => String(optLabel(o)).toLowerCase().includes(q) || String(optVal(o)).toLowerCase().includes(q))
 })
-// 当前存值（列表打钩/预高亮用）：null/undefined 归一为 '' 以匹配「（默认）」项
+// 新增只在显式点击或按 Enter 时执行，不参与选项筛选、粘贴和失焦提交。
+const ddCanAdd = computed(() => !!props.addLibConfig && !!libOf(ddField.value))
+function addDropdownConfig() {
+  if (ddCanAdd.value) commitDropdown(props.addLibConfig(libOf(ddField.value)))
+}
 const ddCurrent = computed(() => {
-  if (dd.r < 0 || dd.c < 0 || !props.stations[dd.r]) return ''
-  const v = props.stations[dd.r][props.fields[dd.c].key]
-  return v == null ? '' : v
+  if (!ddField.value || !props.stations[dd.r]) return ''
+  return selectedValue(props.stations[dd.r], ddField.value)
 })
 
 // seed：以某初值打开（打字/组字进入时把已输入内容带进过滤框）；无 seed=纯选择打开，输入框空、占位显示当前值、全表并高亮当前项。
@@ -1084,7 +1092,7 @@ function openDropdown(r, c, seed) {
   _editSnap = snapshot()
   editing.value = { r, c, typed: false }
   setFocus(r, c, false)   // 确保编辑格==聚焦格：组合框输入靠本格的 .sg-cap，二者必须重合（editing 先置好，watch 不会抢焦）
-  const cur = props.stations[r][f.key] == null ? '' : props.stations[r][f.key]
+  const cur = selectedValue(props.stations[r], f)
   dd.r = r; dd.c = c; dd.open = true; dd.flip = false
   dd.query = seed == null ? '' : String(seed)
   const all = fieldOptions(f)
@@ -1146,6 +1154,7 @@ function onOptDown(o) { commitDropdown(optVal(o)) }   // 点选项：提交该�
 // 提交解析：优先取当前高亮的过滤项；无过滤项（打了字但无匹配）则把输入文本按显示名兜底归一为存值（支持自由录入）。
 function ddCommitValue() {
   const filtered = ddFiltered.value
+  if (ddCanAdd.value && (dd.active === -1 || (!dd.query && optVal(filtered[dd.active]) === ddCurrent.value))) return _editOrig
   if (filtered.length && dd.active >= 0 && dd.active < filtered.length) return optVal(filtered[dd.active])
   return normalizeFieldValue(props.fields[dd.c], dd.query == null ? '' : dd.query)
 }
@@ -1160,9 +1169,11 @@ function scrollActive() {
 // 可打印字符/Backspace/左右键不拦截 → 落进 .sg-cap 输入框驱动过滤（@input→onCapInput 更新 dd.query）；空输入时 Home/End 跳首末项。
 function onDropdownKey(e) {
   const opts = ddFiltered.value, n = opts.length
+  const first = ddCanAdd.value ? -1 : 0
+  if (ddCanAdd.value && dd.active === -1 && e.key === 'Enter') { e.preventDefault(); addDropdownConfig(); return }
   if (e.key === 'ArrowDown') { if (n) dd.active = Math.min(n - 1, dd.active + 1); scrollActive(); e.preventDefault(); return }
-  if (e.key === 'ArrowUp') { if (n) dd.active = Math.max(0, dd.active - 1); scrollActive(); e.preventDefault(); return }
-  if (e.key === 'Home' && !dd.query) { if (n) dd.active = 0; scrollActive(); e.preventDefault(); return }
+  if (e.key === 'ArrowUp') { dd.active = Math.max(first, dd.active - 1); scrollActive(); e.preventDefault(); return }
+  if (e.key === 'Home' && !dd.query) { dd.active = first; scrollActive(); e.preventDefault(); return }
   if (e.key === 'End' && !dd.query) { if (n) dd.active = n - 1; scrollActive(); e.preventDefault(); return }
   if (e.key === 'Enter') { props.stations[dd.r][props.fields[dd.c].key] = ddCommitValue(); const fr = range.fr, fc = range.fc; endEdit(); setFocus(fr + (e.shiftKey ? -1 : 1), fc); e.preventDefault(); return }
   if (e.key === 'Tab') { props.stations[dd.r][props.fields[dd.c].key] = ddCommitValue(); endEdit(); tabMove(e.shiftKey); e.preventDefault(); return }
@@ -1204,7 +1215,7 @@ function copyRange(withHeader) {
 function parseTsv(text) {
   if (!text) return []
   const rows = String(text).replace(/\r/g, '').split('\n'); if (rows.length && rows[rows.length - 1] === '') rows.pop()
-  return rows.map((r) => r.split('\t'))
+  return stationPasteRows(rows.map(r => r.split('\t')))
 }
 // 把一组 [原始列下标, 原始串] 写进一行（粘贴 / 导入 Excel 共用口径）：只读列跳过；经纬度归一化、select 按显示名归一；
 // 写了「地球站位置」就按城市库带出经纬度（不覆盖本轮显式给的经纬度）；经纬度变了按站址组联动 autoGeo（跳过本轮显式给的降雨 / 海拔）。
@@ -1496,7 +1507,7 @@ function writeSite(row, g, item) {
   if (g.lat && 'lat' in item) row[g.lat] = clampLatLon(item.lat)
   const altKey = g.kind === 'rx' ? 'rxAltitude' : 'altitude'
   const hasHeight = Number.isFinite(item.altM) && props.fields.some(f => f.key === altKey)
-  if (hasHeight) row[altKey] = String(item.altM)
+  if (hasHeight) row[altKey] = String(item.altM / 1000)
   if ('lon' in item || 'lat' in item) props.autoGeo?.(row, hasHeight ? new Set([altKey]) : undefined, g.kind)
   if (item.diaM != null || item.radome === true || item.pwrW != null) props.siteType?.(row, g.kind, item)
 }
@@ -1530,6 +1541,10 @@ function importItems(items) {
 // —— 批量设值（选中行）——
 const batch = reactive({ open: false, key: '', value: '' })
 function openBatch() { if (!selectedRows.value.length) return; batch.key = props.fields[0].key; batch.value = ''; batch.open = true }
+function addBatchConfig() {
+  batch.value = props.addLibConfig(libOf(batchField.value))
+  doBatch()
+}
 function doBatch() {
   if (props.readonlyKeys.includes(batch.key)) { batch.open = false; return }   // 只读字段：批量设值无效
   pushUndo()
@@ -1749,7 +1764,7 @@ function clearColContents() {
                    点击直达资源库该条目（与卫星分区节头「编辑参数」同一去处）。悬停才显＝不常占格宽，
                    现形时是不透明小钮盖住值的尾部（Airtable 展开记录钮的做法），列宽不因它变化。 -->
               <button v-if="libOf(f)" type="button" class="sg-libed"
-                      :title="'到资源库编辑「' + (displayValue(s, f) || ghost(s, f) || '（默认）') + '」的参数'"
+                      :title="'到资源库编辑「' + displayValue(s, f) + '」的参数'"
                       @mousedown.left.stop.prevent @click.stop="editLibCell(i, c)"><Icon name="pencil" :size="12" /></button>
               <!-- 单元格第二行小字（只读）：链路表「地球站配置」下方挂实时 EIRP/G·T。导航态透明捕获框(inset:0)不遮它、编辑 select 时才盖住，均属预期 -->
               <span v-if="cellSub && cellSub(f, s)" class="sg-sub">{{ cellSub(f, s) }}</span>
@@ -1793,6 +1808,7 @@ function clearColContents() {
           <template v-if="batchField.type === 'select'">
             <input v-model="batch.value" class="sg-search" list="sg-batch-opts" placeholder="输入或选择…（可输入筛选）" autocomplete="off" />
             <datalist id="sg-batch-opts"><option v-for="o in fieldOptions(batchField)" :key="optVal(o)" :value="optLabel(o)" /></datalist>
+            <button v-if="addLibConfig && libOf(batchField) && !readonlyKeys.includes(batch.key)" type="button" class="sg-btn" @click="addBatchConfig"><Icon name="plus" :size="12" />新增配置并应用</button>
           </template>
           <input v-else v-model="batch.value" class="sg-search" :placeholder="'值（' + (batchField.unit || '') + '）'" />
         </div>
@@ -1840,6 +1856,10 @@ function clearColContents() {
          每个选项各自绑定其值并 @mousedown.prevent 提交——点谁提交谁，从结构上根除原生 <select> 弹层坐标错位「点卫星2却选中卫星1」。 -->
     <Teleport to="body">
       <div v-if="dd.open" ref="ddEl" class="sg-dd" :class="{ flip: dd.flip }" :style="dd.style" role="listbox" @contextmenu.prevent>
+        <div v-if="ddCanAdd" class="sg-opt sg-opt-add" :class="{ active: dd.active === -1 }" role="option" aria-selected="false"
+             @mousedown.left.prevent="addDropdownConfig" @mouseenter="dd.active = -1">
+          <Icon name="plus" :size="12" /><span>新增配置</span>
+        </div>
         <div v-for="(o, oi) in ddFiltered" :key="optVal(o)" class="sg-opt"
              :class="{ active: oi === dd.active, sel: optVal(o) === ddCurrent }"
              role="option" :aria-selected="optVal(o) === ddCurrent"
@@ -2069,6 +2089,9 @@ function clearColContents() {
 .sg-opt:hover { background: var(--wash-hover); }
 .sg-opt.active { background: color-mix(in srgb, var(--accent-ui) 16%, var(--bg)); }
 .sg-opt.sel { color: var(--accent); font-weight: 600; }
+.sg-opt-add { position: sticky; top: -3px; z-index: 1; color: var(--accent); background: var(--bg); border-bottom: 1px solid var(--border); }
+.sg-opt-add:hover { background: var(--surface-2); }
+.sg-opt:not(.sg-opt-add) { scroll-margin-top: 28px; }
 .sg-opt-ck { flex: none; width: 12px; color: var(--accent); }
 .sg-opt:not(.sel) .sg-opt-ck { visibility: hidden; }   /* 占位对齐，未选中项留白 */
 .sg-opt-lb { flex: 1; overflow: hidden; text-overflow: ellipsis; }

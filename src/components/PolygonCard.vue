@@ -1,6 +1,7 @@
 <script setup>
 import { ref } from 'vue'
 import Icon from './Icon.vue'
+import { byLang } from '../shared/i18n/lang.js'
 import PolygonVertices from './PolygonVertices.vue'
 
 defineProps({
@@ -24,21 +25,21 @@ function setField(key, value, live = false) {
 <template>
   <article class="plg" :data-pg="pg.id" :class="{ active: selected || drawing || moving || editing, hiddenPoly: pg.show === false }">
     <header>
-      <button class="disclose" type="button" :aria-expanded="expanded" :aria-label="pg.name || 'Polygon'" @click="emit('expand')">
+      <button class="disclose" type="button" :aria-expanded="expanded" :aria-label="pg.name || byLang('未命名多边形', 'Unnamed polygon')" @click="emit('expand')">
         <Icon :name="expanded ? 'chevron-down' : 'chevron-right'" />
         <Icon class="symbol" name="polygon" :size="20" :style="{ color: pg.color }" />
-        <span class="name" data-i18n-skip :title="pg.name">{{ pg.name || 'Polygon' }}</span>
+        <span class="name" data-i18n-skip :title="pg.name">{{ pg.name || byLang('未命名多边形', 'Unnamed polygon') }}</span>
       </button>
-      <span v-if="pg.value != null && pg.value !== ''" class="gain" :title="'gain = ' + pg.value" data-i18n-skip><small>gain</small> {{ pg.value }}</span>
-      <button type="button" class="layersw" :class="{ on: pg.show !== false }" role="switch" :aria-checked="pg.show !== false" :title="pg.show === false ? '显示该 Polygon' : '隐藏该 Polygon（数据保留）'" @click="emit('visibility')"><i /></button>
+      <span v-if="pg.value != null && pg.value !== ''" class="gain" :title="'gain = ' + pg.value"><small>电平</small> {{ pg.value }}</span>
+      <button type="button" class="layersw" :class="{ on: pg.show !== false }" role="switch" :aria-checked="pg.show !== false" :title="pg.show === false ? '显示多边形' : '隐藏多边形'" @click="emit('visibility')"><i /></button>
     </header>
     <div v-if="!expanded" class="summary">
       <span v-if="pg.satName" class="sat" :title="pg.satName" data-i18n-skip>{{ pg.satName }}</span>
       <span v-if="pg.satLon != null && pg.satLon !== ''" title="long_nom">{{ pg.satLon }}°E</span>
-      <span class="count">{{ pg.pts.length }} 点</span>
+      <span class="count">{{ pg.pts.length }} 个顶点</span>
     </div>
     <div v-if="expanded" class="body">
-      <div class="sections" role="group" aria-label="Polygon">
+      <div class="sections" role="group" aria-label="多边形属性">
         <button v-for="s in sections" :key="s.key" type="button" :aria-pressed="section === s.key" @click="section = s.key">{{ s.label }}<span v-if="s.key === 'points'" class="n">{{ pg.pts.length }}</span></button>
       </div>
       <div v-if="section === 'data'" class="fields">
@@ -47,16 +48,16 @@ function setField(key, value, live = false) {
           <span v-if="pg.gxtSource.beamId" :title="'beam_id = ' + pg.gxtSource.beamId">{{ pg.gxtSource.beamId }}</span>
           <code>[{{ pg.gxtSource.section }}]</code>
         </div>
-        <label class="wide"><span>名称</span><input :value="pg.name" placeholder="Polygon" @change="setField('name', $event.target.value)" /></label>
+        <label class="wide"><span>名称</span><input :value="pg.name" placeholder="多边形名称" @change="setField('name', $event.target.value)" /></label>
         <label class="wide" title="[GeoMain] sat_name"><span>卫星名称</span><input :value="pg.satName" placeholder="—" @change="setField('satName', $event.target.value)" /></label>
-        <label title="[GeoMain] long_nom"><span>轨位 (°E)</span><input class="num" :value="pg.satLon" placeholder="—" @change="setField('satLon', $event.target.value)" /></label>
-        <label title="[Cn] gain"><span>等值线值</span><input class="num" :value="pg.value" placeholder="—" @change="setField('value', $event.target.value)" /></label>
+        <label title="[GeoMain] long_nom"><span>轨位经度 (°E)</span><input class="num" :value="pg.satLon" placeholder="—" @change="setField('satLon', $event.target.value)" /></label>
+        <label title="[Cn] gain"><span>电平值</span><input class="num" :value="pg.value" placeholder="—" @change="setField('value', $event.target.value)" /></label>
       </div>
       <PolygonVertices v-else-if="section === 'points'" v-model:draft="vertexDraft" :points="pg.pts" @update="setField('pts', $event)" @copy="emit('clipboard', $event)" />
       <div v-else class="styles" @change="emit('finish')" @focusout="emit('finish')">
         <div class="style-row">
-          <span>线粗</span><input type="color" :value="pg.color" title="线条颜色" @input="setField('color', $event.target.value, true)" />
-          <div class="slider"><input type="range" min="0.1" max="8" step="0.01" :value="pg.width ?? 2" title="线粗" @input="setField('width', +$event.target.value, true)" /><span>{{ Number(pg.width ?? 2).toFixed(2) }}</span></div>
+          <span>线宽</span><input type="color" :value="pg.color" title="线条颜色" @input="setField('color', $event.target.value, true)" />
+          <div class="slider"><input type="range" min="0.1" max="8" step="0.01" :value="pg.width ?? 2" title="线宽" @input="setField('width', +$event.target.value, true)" /><span>{{ Number(pg.width ?? 2).toFixed(2) }}</span></div>
         </div>
         <div class="style-row">
           <label><input type="checkbox" :checked="pg.fillOn !== false" @change="setField('fillOn', $event.target.checked)" />填充</label>
@@ -75,9 +76,9 @@ function setField(key, value, live = false) {
       </div>
       <div class="tools">
         <button type="button" @click="emit('copy')"><Icon name="copy" />复制</button>
-        <button type="button" title="生成外扩的 Polygon" @click="emit('offset', 1)"><Icon name="plus" />扩大</button>
-        <button type="button" title="生成内缩的 Polygon" @click="emit('offset', -1)"><Icon name="minus" />缩小</button>
-        <button class="remove" type="button" title="删除该 Polygon（Ctrl+Z 撤销）" @click="emit('remove')"><Icon name="trash" /></button>
+        <button type="button" title="向外偏移边界，生成新多边形" @click="emit('offset', 1)"><Icon name="plus" />外扩边界</button>
+        <button type="button" title="向内偏移边界，生成新多边形" @click="emit('offset', -1)"><Icon name="minus" />内缩边界</button>
+        <button class="remove" type="button" title="删除多边形（Ctrl+Z 撤销）" @click="emit('remove')"><Icon name="trash" /></button>
       </div>
     </div>
   </article>
@@ -125,7 +126,7 @@ header { gap: 8px; min-height: 32px; padding: 3px 9px 3px 5px; background: var(-
 .map-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; border-top: 1px solid var(--border); margin-top: 8px; padding-top: 7px; }
 .map-tools button { justify-content: center; gap: 4px; min-height: var(--h-ctl-sm); height: auto; padding: 3px 2px; white-space: normal; line-height: 1.25; }
 .map-tools button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent-ui); }
-.tools { gap: 5px; margin-top: 3px; }
+.tools { flex-wrap: wrap; gap: 5px; margin-top: 3px; }
 .tools button { gap: 3px; font-size: var(--fs-2); color: var(--text-muted); padding: 4px; border-radius: var(--r-ctl); }
 .tools button:hover, .disclose:hover .name, .sections button:hover { color: var(--accent); }
 .tools .remove { margin-left: auto; }

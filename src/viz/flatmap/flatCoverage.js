@@ -6,11 +6,11 @@ import { ARCTIC_ISLAND_LAT, landColors, setLandPalette, getLandPalette } from '.
 // 底图的面/线/国名/点选全部由主权解算层按归属实时算出（与 3D 球体同一份），视角 = 一张归属表
 import { resolvedFeatures, resolvedLines, labelSet, ensureDetail, hasDetail, onPovChange } from '../geo/povResolver.js'
 // 五类边界线的渲染次序 / 出厂样式 / 屏幕像素虚线图案 / 缩放淡出档位：与 3D 球体共用同一份常量
-import { BORDER_DEF, DASH_PX, DASH_SCALE, BORDER_DRAW, CFG_KEY, fadeFactor, admFade } from '../geo/borderStyle.js'
+import { BORDER_DEF, gridSpacing, gridLatitudes, DASH_PX, DASH_SCALE, BORDER_DRAW, CFG_KEY, fadeFactor, admFade } from '../geo/borderStyle.js'
 import { SEL_MARK_COLOR, selHalf, strokeSelBrackets } from '../selMark.js'
 import { terminatorFlat, solarGeometry, nightRamp } from '../terminator.js'
 // 影像瓦片金字塔（EPSG:4326 / GIBS 网格）：网格数学与取片缓存，与 3D 球体共用同一份
-import { TILE, span as tileSpan, tileRange, pickZoom, getTileOrParent, getTileFallback, ancestorHit, prefetchParents, tileStats, tileGutter, tileImgSize, loadTiles, warm as warmTiles, MISS_TTL } from '../imageryTiles.js'
+import { TILE, span as tileSpan, tileClip, tileRange, pickZoom, getTileOrParent, getTileFallback, ancestorHit, prefetchParents, tileStats, tileGutter, tileImgSize, loadTiles, warm as warmTiles, MISS_TTL } from '../imageryTiles.js'
 // 投影档瓦片影像：同一份三角网按片分桶（纯几何，见其文件头）
 import { binByTiles, tileUvToPx, tileWindow } from '../geo/tileBins.js'
 // 点标记序号徽标（圈 1、圈 2）：与 3D 球体共用同一支画笔，两视图观感一致
@@ -25,7 +25,7 @@ import { aheadPoint } from '../../../packages/core/models/entityRuntime.mjs'
 // 注记描边色/粗细随底色现算：与 3D 球体共用单一来源
 import { haloColor, haloScale, IMAGERY_HALO, IMAGERY_SCALE } from '../labelHalo.js'
 // 时区图层的配色 / 墨色档（与 3D 共用一份）
-import { tzInkFor, TZ_INK, TZ_W, TZ_STRIP_H, tzBandColor, rgba } from '../geo/tzStyle.js'
+import { tzInkFor, TZ_INK, TZ_W, TZ_STRIP_H, tzBandColor, rgba, mixHex, TZ_PERIOD, supportsTzStrips } from '../geo/tzStyle.js'
 // 水域注记（大洋 + 海域）：与 3D 球体共用同一份表（../geo/waterNames.js）
 import { waterLabels } from '../geo/waterNames.js'
 // 岛链参考线：与 3D 球体共用同一份表
@@ -33,8 +33,8 @@ import { chainList, CHAIN_DEF, CHAIN_LABEL_PX } from '../geo/islandChains.js'
 import { seamCrossing } from '../geo/lineGeom.js'
 // 2D 投影（世界平面的定义）—— 出厂等距圆柱，与换投影前逐位相同
 import { makeProjection, DEFAULT_PROJECTION, isProjection, projParams, ALBERS_PARALLELS } from '../geo/projection.js'
-// 经纬图框（SATSOFT 式；地图设置 → 2D 投影）：与视频导出同一支
-import { drawGeoFrame, geoFrameMargins } from '../geo/geoFrame.js'
+// 经纬图框（SATSOFT 式；视图菜单）：与视频导出同一支
+import { drawGeoFrame, geoFrameMargins, graticuleOf, traceGraticule } from '../geo/geoFrame.js'
 // 影像重投影的三角网规划器：CPU 路（导出 / 无 WebGL2 / 环境场栅格）与 GPU 路共用同一份
 import { planRasterMesh, COARSE as MESH_BLOCK } from '../geo/rasterMesh.js'
 // 投影档影像的 GPU 后端（屏上绘制时启用；导出 / 无 WebGL2 / 深缩放退回 warpTri）
@@ -44,7 +44,7 @@ import { createGlField, GL_MAX_LEVELS, meshLattice } from './glField.js'
 // 线的 GPU 后端（同一上下文上的第二个程序）：线段打包器 + 颜色解析；程序本身由 glField().lines() 持有
 import { createLinePacker, parseColor } from './glLines.js'
 // 底图线的 GPU 路：按视口挑块（纯函数）；分类合成 + 缓存由 glField().baseLines() 持有
-import { buildChunks, visibleRanges, shiftStrips } from './glBaseLines.js'
+import { buildChunks, visibleRanges, shiftStrips, compactBaseLines } from './glBaseLines.js'
 // 等值线拼链（每链一个子路径烘 Path2D）：与几何层的数值标签 / 导出用的是同一个 stitchLoops
 import { stitchLoops } from '../grd/coverage.js'
 // 静态快照的调度口径（重不重建 / 何时补建 / 盖不住时垫哪张）：纯函数拆在这里，见其文件头
@@ -99,7 +99,7 @@ export function planeSigOf(kind, lon0, opts) {
   return out.join('|')
 }
 
-export function createFlatCoverage(canvas) {
+export function createFlatCoverage(canvas, quality = {}) {
   // ---- 投影 ----
   // 世界平面 = 投影定义的那一张平面（见 geo/projection.js）。出厂等距圆柱，
   // 此时 PJ.identity 为真 —— 下面每一处都走【换投影前那条一行没改的老路】，逐位相同。
@@ -156,7 +156,7 @@ export function createFlatCoverage(canvas) {
   // 屏上每帧、PNG / PDF 所见即所得导出一并画；视频取景（exportRender 带 viewport）不画 —— 视频有自己那一档，按成片画。
   // 宿主在视频取景时挂起它（frameHold）：取景框里看到的就是成片，不能夹着屏上这圈留白。
   const FRAME_FS = 12                       // 刻度 / 轴标题字号（CSS px；导出按 pixelScale 同比放大）
-  let frameCfg = { on: false, step: 0, fmt: 'num', theme: 'light', lines: true, lang: 'zh' }
+  let frameCfg = { on: false, fmt: 'num', theme: 'light', lang: 'zh' }
   let frameHold = false, framePlot = null   // framePlot：最近一次画出的图框内区（CSS px），留白处不算地图
   const frameCache = { key: '', pj: null, L: null }
   const frameOn = () => frameCfg.on && !frameHold
@@ -174,7 +174,7 @@ export function createFlatCoverage(canvas) {
   // ★ rs < dpr 时原样放行、不吸附：那是用户主动降档省性能（75% 档），吸到 1.0 等于把该档废掉。
   // ★ 3D 球体那边仍是「不吸附的常数封顶 2」（见 globe3d/scene.js 的 SS_CAP）—— 那条路上文字是
   //   精灵纹理、几何有 MSAA，像素栅格对位的收益远没有这里大，故不一并改。
-  let renderScale = null
+  let renderScale = Number.isFinite(quality.pixelRatio) ? quality.pixelRatio : null
   const SS_MULT_MAX = 2   // 吸附后最多渲到物理像素密度的几倍
   const effDpr = () => {
     const dpr = window.devicePixelRatio || 1
@@ -218,10 +218,11 @@ export function createFlatCoverage(canvas) {
   let glLinesOn = true
   const glLines = () => { if (!glLinesOn) return null; const g = glField(); return g ? g.lines() : null }
   const lnOk = () => !compat && !exporting && !!glLines()
-  const DL_KEY = 'data'          // 数据线集合（波束线 + 仰角线 + 聚焦几何）在线程序里的 id
-  let dlMeta = null, dlDirty = true   // 数据线集合：上传后的元数据（趟区间 / 跨度）；内容或平面变了就重打包
+  const DL_KEY = 'data', FOCUS_KEY = 'focus'
+  let dlMeta = null, dlDirty = true, focusMeta = null, focusDirty = true
+  let lineRaster = null, dataChangedAt = -Infinity
   // 上下文丢失 / 恢复：显存里的线集合全没了，等值线层按当前状态重传、数据线下一帧重打包
-  function resetGlLines() { dlMeta = null; dlDirty = true; for (const L of fieldLayers.concat(bmLayers)) { L._lnKey = null; L._lnMeta = null; L._lnPlaneKey = null } syncFieldLines(); resetBaseLines() }
+  function resetGlLines() { dlMeta = focusMeta = lineRaster = null; dlDirty = focusDirty = true; for (const L of fieldLayers.concat(bmLayers)) { L._lnKey = null; L._lnMeta = null; L._lnPlaneKey = null } syncFieldLines(); resetBaseLines() }
   // nLevels：本次要画多少档（几何层传入）。uniform 数组是定长的 → 超上限退回 CPU 路。
   function fieldBackend(nLevels) {
     // 导出恒走 CPU 路：exportRender 的 compat 分支只认 fillBands，PNG/PDF 逐字节一致是硬约束。
@@ -460,7 +461,9 @@ export function createFlatCoverage(canvas) {
   const asPoly = (rings, insidePt) => ({ type: 'Polygon', coordinates: orientRings(rings, insidePt) })
 
   let land = [], clabels = [], borderLines = null
-  let mapDetail0 = '10m', mapThin = 0
+  // 主视图通常已为球面加载 50m，直接复用，避免首帧多做一次 10m 投影和上传。
+  let mapDetail0 = quality.mapDetail && hasDetail(quality.mapDetail) ? quality.mapDetail : '10m'
+  let mapThin = quality.mapThin || 0, detailRev = 0
   // 「拖着转」进行中（setRotateMode + 拖动期间为真）：底图临时降到 110m 骨架。
   // 实测一次全量重烘 50m 档 44 ms（≈23 fps，转起来是顿的），110m 档 5.6 ms —— 转动要跟手就得降这一档。
   // 覆盖场与影像另有出路：它们烘在旧平面上，重烘太贵，转动期间整层不画（见 drawField / drawImagery）。
@@ -561,7 +564,7 @@ export function createFlatCoverage(canvas) {
     // pri = 国家「视觉大小」：地名避让按它排队，大国先得位、小国撞上就让（见 drawLabelLayer）
     for (const l of labelSet('zh', curDetail())) clabels.push({ zh: l.zh, en: l.en, lon: l.lon, lat: l.lat, px: clamp(Math.round(10 + l.ext * 0.22), 10, 20), pri: l.ext })
   }
-  buildBaseGeo(resolvedFeatures('10m'), 0)
+  buildBaseGeo(resolvedFeatures(mapDetail0), mapThin)
   // 全图背板要 110m 骨架：起手就把那份拉进来（几百 KB 的懒加载 chunk），第一次拖过余量时已经在手。
   // 没到之前 ensureBackplate 返回 null，那一次走老路（同步重建 / 海色垫底），不会拿 10m 冒充 110m 烘一张贵的。
   ensureDetail('110m').then(() => {
@@ -598,7 +601,7 @@ export function createFlatCoverage(canvas) {
       bmLayers = bmLayers.map((L) => ({ ...L, fillPaths: L.fillBands ? buildFillPaths(L.fillBands) : null, segPaths: null }))
       reprojectGlLayers()                       // GPU 层：投影档要按新平面重投顶点（等距圆柱只改 uniform）
       syncFieldLines()                          // 等值线的 GPU 线集合同理（投影档重投；等距圆柱不动）
-      dlDirty = true                            // 数据线集合：投影档要按新平面重投；等距圆柱重打包一次也无妨（几毫秒）
+      dlDirty = focusDirty = true               // 数据线集合：投影档要按新平面重投；等距圆柱重打包一次也无妨（几毫秒）
       fieldLayers = fieldLayers.map((L) => ({ ...L, bounds: layerBounds(L) }))   // 重投后跨度才是新的
       bmLayers = bmLayers.map((L) => ({ ...L, bounds: layerBounds(L) }))
     }
@@ -627,7 +630,19 @@ export function createFlatCoverage(canvas) {
   // dead：destroy() 之后置真。卸载后仍可能有到期的定时器（瓦片到货去抖 / 负缓存解锁）想重绘，
   // 一帧 draw 会经 glRaster() 把刚 dispose 掉的 WebGL 上下文再建一个 —— 浏览器的上下文数有硬上限。
   let dead = false
-  function requestDraw() { if (dead || rafId) return; rafId = requestAnimationFrame(() => { rafId = 0; draw() }) }
+  // 仅暂停屏幕画布。导出仍按当前图层和视角走 exportRender。
+  let screenVisible = true
+  function setScreenVisible(on) {
+    if (dead || screenVisible === on) return
+    screenVisible = on
+    if (on) { requestDraw(); measureNominal(); return }
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0 }
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = 0; rebuildAtRest() }
+    probeLeft = probeChase = 0
+    lineRaster = null
+    fxHide()
+  }
+  function requestDraw() { if (dead || !screenVisible || rafId) return; rafId = requestAnimationFrame(() => { rafId = 0; draw() }) }
 
   // 静态层快照（拖拽波束/调覆盖参数提速核心）：底图(海陆/冰盖/网格)与标注(省界/国家名/标记/卫星层)在拖拽中
   // 完全不变，却原本每帧重画（含上百国家名描边文字，开销大）。把它们渲到离屏缓冲，只在视图变换或静态数据
@@ -686,9 +701,10 @@ export function createFlatCoverage(canvas) {
   //   量出来之前 nominal 停在下限，代价一律偏贵（安全的那头）。
   let nominalBusy = false
   function measureNominal() {
-    if (nominalBusy) return
+    if (dead || !screenVisible || nominalBusy) return
     nominalBusy = true
     const run = () => {
+      if (dead || !screenVisible) { nominalBusy = false; return }
       if (dragging || probeLeft > 0 || idleTimer) { setTimeout(run, 400); return }
       const ts = []
       const step = () => requestAnimationFrame((t) => {
@@ -802,10 +818,15 @@ export function createFlatCoverage(canvas) {
   const clampPanAxis = (t, size, lo, len) => (size <= len ? lo + (len - size) / 2 : Math.min(lo, Math.max(lo + len - size, t)))
   // centerOn 的 ifOffscreen：点离可见区四边都还有这么远（CSS px）就算「在画面里」、不动 —— 大约一个卫星图标那么宽，贴边到看不清才平移
   const CENTER_EDGE = 24
+  // 同一视图的底图、刻度与视频取景共用实际步长。投影比例尺由弧度换算到度。
+  function gridStep() {
+    const u = PJ.d3 ? PJ.d3.scale() * Math.PI / 180 : 1
+    return gridSpacing(borderStyle.gridStep, k() * u)
+  }
   function drawMapFrame() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     const T = (zh, en) => (frameCfg.lang === 'en' ? en : zh)
-    framePlot = drawGeoFrame(ctx, cw, ch, { pj: PJ, k: k(), tx, ty, crop: { x: 0, y: 0, w: cw, h: ch } }, frameCfg,
+    framePlot = drawGeoFrame(ctx, cw, ch, { pj: PJ, k: k(), tx, ty, crop: { x: 0, y: 0, w: cw, h: ch } }, { ...frameCfg, step: gridStep(), zoneStrips: tzStripsOn(), theme: tzFillA() >= .5 ? 'light' : frameCfg.theme },
       { fsA: FRAME_FS, lw: 1, fontStack: textFont, fontLatin: textFontLatin, cache: frameCache }, T)
   }
   // 视频取景（exportRender / ensureImagery 的 view 档可选 viewport = { x, y, w, h, s }）：在当前屏上视图里取子矩形（CSS px），
@@ -1212,8 +1233,8 @@ export function createFlatCoverage(canvas) {
     while (diskBinsByZ.size > DISK_KEEP) diskBinsByZ.delete(diskBinsByZ.keys().next().value)
     return B
   }
-  // 片纹理每帧上传限额：手势中 4 片（≈ 8 ms），静止 12 片
-  const TEX_UPLOADS_HOT = 4, TEX_UPLOADS_IDLE = 12
+  // 投影画布也要分帧上传，避免一次把全部并发解码结果交给 GPU。
+  const TEX_UPLOADS_HOT = 2, TEX_UPLOADS_IDLE = 4
   // 静止时精确网格的分帧规划：每帧最多花这么多毫秒
   const PLAN_BUDGET_MS = 8
   // 与 reprojectRaster 同一套烘图分辨率口径（屏幕分辨率，只在超出像素预算时才降）
@@ -1225,6 +1246,8 @@ export function createFlatCoverage(canvas) {
   }
   function reprojectRasterTiles() {
     if (!imgSet) return null
+    // 屏上 GPU 正在等片时，不在同一帧再做一次全屏 CPU 重投影。导出仍按原路径烘图。
+    if (imgLiveNow() && (imgNotReady || tileStats().loading)) return null
     const kk = k()
     if (!(kk > 0)) return null
     const F = rasterFrame(kk)
@@ -1307,7 +1330,7 @@ export function createFlatCoverage(canvas) {
     if (!glr) {
       try { glr = createGlRaster() } catch { glrFail = true; return null }
       if (!glr.available()) { glrFail = true; glr = null; return null }
-      glr.setOnContextChange(() => { invalidateStatic(); requestDraw() })
+      glr.setOnContextChange(() => { liveKey = ''; invalidateStatic(); requestDraw() })
     }
     return glr.available() ? glr : null
   }
@@ -1412,7 +1435,6 @@ export function createFlatCoverage(canvas) {
     // 只画与视口相交的桶（整盘网格的桶铺满全世界，不裁就会为屏外的片发请求）
     const px = (F.vx1 - F.vx0) * 0.05, py = (F.vy1 - F.vy0) * 0.05
     const vis = rmBinsT.filter((b) => b.bx1 >= F.vx0 - px && b.bx0 <= F.vx1 + px && b.by1 >= F.vy0 - py && b.by0 <= F.vy1 + py)
-    if (replanned) prefetchParents(imgSet, zDraw, vis, onTileReady)   // 缩小一档要的父片顺手拉进来（只管屏上的）
     g.resize(Math.round(cw * dpr), Math.round(ch * dpr))
     const G = tileGutter(imgSet), N = tileImgSize(imgSet)
     let exact = 0
@@ -1429,7 +1451,9 @@ export function createFlatCoverage(canvas) {
       }
       return { img: t.img, u0: t.u0, v0: t.v0, u1: t.u1, v1: t.v1, alt: t.exact ? alt : null, fx: w[0], fy: w[1], G, N }
     }, gestureHot() ? TEX_UPLOADS_HOT : TEX_UPLOADS_IDLE)
-    if (g.skippedUploads() > 0) requestDraw()   // 欠着的上传下一帧接着传
+    if (replanned) prefetchParents(imgSet, zDraw, vis, onTileReady)
+    if (g.skippedUploads() > 0) { imgNotReady = true; requestDraw() }
+    liveComplete = !temp && zDraw === z && exact === vis.length && painted === exact && !g.skippedUploads()
     const _t2 = performance.now()
     globalThis.__rmStat = { path: 'tiles', z: zDraw, zWant: z, tris: rmCountT, bins: vis.length, binsAll: rmBinsT.length, tiles: rmTilesT.length, tilesExact: exact, painted, texMB: g.tileTexMB(), texCount: g.tileTexCount(), replanned, disk: rmKeyT === diskKeyOf(zDraw), temp, skipped: g.skippedUploads(), planMs: +planMs.toFixed(1), submitMs: +(_t2 - _t1).toFixed(1), ms: +(_t2 - _t1 + planMs).toFixed(1) }
     if (!painted) return false
@@ -1448,6 +1472,36 @@ export function createFlatCoverage(canvas) {
   // 条件：瓦片档、屏上（非导出 / 非 compat / 非矢量 PDF 底图）、不在「拖着转」（那时整层退回矢量）、
   // 没判成离线包缺失，且投影档要有 WebGL2（CPU 重投影每帧几十毫秒，那条路仍走快照）。
   let imgLiveOff = false, imgLiveOffTimer = 0
+  // 仅缓存已贴齐的屏上影像。视角连续变化时直接绘制，避免每帧都多拷贝整屏。
+  let liveCanvas = null, liveKey = '', lastLiveView = '', liveComplete = false
+  function releaseLiveImage() {
+    if (liveCanvas) liveCanvas.width = liveCanvas.height = 0
+    liveCanvas = null; liveKey = lastLiveView = ''
+  }
+  function liveBuffer() {
+    if (!liveCanvas) liveCanvas = document.createElement('canvas')
+    if (liveCanvas.width !== canvas.width) liveCanvas.width = canvas.width
+    if (liveCanvas.height !== canvas.height) liveCanvas.height = canvas.height
+    liveKey = ''
+    return liveCanvas.getContext('2d')
+  }
+  function paintLiveBase() {
+    const key = [planeKey(), LON0, tx, ty, k(), cw, ch, dpr, imgSet, imgMaxZ, imgBright, BG, oceanColor].join('|')
+    if (liveKey === key) {
+      ctx.drawImage(liveCanvas, 0, 0)
+      globalThis.__staticStat.imageCached = true
+      return
+    }
+    const stable = key === lastLiveView && !gestureHot()
+    lastLiveView = key
+    liveComplete = false
+    paintOceanBase()
+    const ok = drawImageryLive()
+    if (!stable || !ok || !liveComplete || canvas.width * canvas.height > 12e6) return
+    // 此时主画布上只有背景、海色和影像，卫星、时区与所有叠加层尚未绘制。
+    liveBuffer().drawImage(canvas, 0, 0)
+    liveKey = key
+  }
   const imgLiveNow = () => imgOn && !!imgSet && !exporting && !compat && !vecImg && !rotLive && !imgLiveOff && (PJ.identity || !!glRaster())
   // 判成「离线包缺失」之后的自愈有两条路：片到货（onTileReady）立即解锁；一片都没到（404 只写负缓存、不发
   // onReady）就等负缓存过期（imageryTiles 的 MISS_TTL）自动解锁再试 —— 否则某一级整片缺失时整层退回矢量
@@ -1564,13 +1618,15 @@ export function createFlatCoverage(canvas) {
       if (!(lonE > lonW)) continue
       const cc = tileRange(z, lonW, lonE, north, south)
       for (let r = rr.r0; r <= rr.r1; r++) {
-        const y0 = Math.round((ty + r * s * kk) * dpr), y1 = Math.round((ty + (r + 1) * s * kk) * dpr)
+        const y0 = Math.round((ty + r * s * kk) * dpr), y1 = Math.round((ty + Math.min(180, (r + 1) * s) * kk) * dpr)
         if (y1 <= 0 || y0 >= H || y1 <= y0) continue
         for (let c = cc.c0; c <= cc.c1; c++) {
           const wx = bandX + c * s                      // 该片西边缘的世界 X
-          const x0 = Math.round((tx + wx * kk) * dpr), x1 = Math.round((tx + (wx + s) * kk) * dpr)
+          // L0–L2 只绘制实际地球范围，补边不能盖到下一个经度周期。
+          const { spanX, fx, fy } = tileClip(z, r, c)
+          const x0 = Math.round((tx + wx * kk) * dpr), x1 = Math.round((tx + (wx + spanX) * kk) * dpr)
           if (x1 <= 0 || x0 >= W || x1 <= x0) continue
-          items.push({ r, c, x0, y0, x1, y1 })
+          items.push({ r, c, x0, y0, x1, y1, fx, fy })
         }
       }
     }
@@ -1581,30 +1637,38 @@ export function createFlatCoverage(canvas) {
   function drawImageryTiles() {
     const plan = imageryPlan()
     if (!plan || !plan.items.length) return false
-    if (plan.z !== lastPlanZ) { lastPlanZ = plan.z; prefetchParents(imgSet, plan.z, plan.items, onTileReady) }   // 换级：父片顺手拉进来
+    // 非原亮度下，把可见瓦片拼到同一个屏幕缓冲，只对合成结果做一次滤镜。
+    // 大倍率导出和 CPU 快照仍沿用各自的目标画布。
+    const batch = imgBright !== 1 && imgLiveNow() && canvas.width * canvas.height <= 12e6
+    const dest = batch ? liveBuffer() : ctx
+    if (batch) dest.clearRect(0, 0, canvas.width, canvas.height)
     const f = ctx.filter
     if (imgBright !== 1) ctx.filter = 'brightness(' + imgBright + ')'
     ctx.setTransform(1, 0, 0, 1, 0, 0)                  // 转设备像素：片边界要落在整像素上（见上）
     const G = tileGutter(imgSet)                        // 自切的离线包烘了 1px gutter
-    let painted = 0
+    let painted = 0, exact = 0
     for (const it of plan.items) {
       const t = (exporting || compat) ? getTileOrParent(imgSet, plan.z, it.r, it.c, onTileReady) : getTileFallback(imgSet, plan.z, it.r, it.c, onTileReady)
       if (!t) continue                                  // 连祖先都没有：这一片本帧留空，到货后重绘
+      if (t.exact) exact++
       if (t.children) {
         // 四个子片各占一角（中线取整到设备像素，四角共用同一条线才不留缝）
         const xm = Math.round((it.x0 + it.x1) / 2), ym = Math.round((it.y0 + it.y1) / 2)
         for (const c of t.children) {
           const x0 = c.i ? xm : it.x0, x1 = c.i ? it.x1 : xm, y0 = c.j ? ym : it.y0, y1 = c.j ? it.y1 : ym
-          if (x1 > x0 && y1 > y0) ctx.drawImage(c.img, G, G, TILE, TILE, x0, y0, x1 - x0, y1 - y0)
+          if (x1 > x0 && y1 > y0) dest.drawImage(c.img, G, G, TILE, TILE, x0, y0, x1 - x0, y1 - y0)
         }
         painted++
         continue
       }
-      ctx.drawImage(t.img,
-        G + t.u0 * TILE, G + t.v0 * TILE, (t.u1 - t.u0) * TILE, (t.v1 - t.v0) * TILE,
+      dest.drawImage(t.img,
+        G + t.u0 * TILE, G + t.v0 * TILE, (t.u1 - t.u0) * TILE * it.fx, (t.v1 - t.v0) * TILE * it.fy,
         it.x0, it.y0, it.x1 - it.x0, it.y1 - it.y0)
       painted++
     }
+    liveComplete = exact === plan.items.length
+    if (batch && painted) ctx.drawImage(liveCanvas, 0, 0)
+    if (plan.z !== lastPlanZ) { lastPlanZ = plan.z; prefetchParents(imgSet, plan.z, plan.items, onTileReady) }
     ctx.filter = f
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)   // 恢复屏幕坐标，后续图层照旧
     return painted > 0
@@ -1616,6 +1680,7 @@ export function createFlatCoverage(canvas) {
   //   只记 tilesDirty，静止补建时一并收（补建本来就重画瓦片）。放大跨级时几批连着来更是如此。
   let tileTimer = 0
   function onTileReady() {
+    if (dead || !imgOn || !imgSet) return
     tileGen++                        // CPU 路（投影档瓦片）的烘图键带它：到货就得重烘
     // 曾判「离线包缺失」退回过矢量底图：有片到货就是包在，回到实时影像
     if (imgLiveOff) { imgLiveOff = false; invalidateStatic(); requestDraw(); return }
@@ -1833,38 +1898,43 @@ export function createFlatCoverage(canvas) {
   // 投影档下它们是曲线，改用 d3 的 geoGraticule 烘一条平面 Path2D，缓存在 gridPath 里
   // （只随投影 / 切口 / 步长变，不随 pan/zoom 变），画时走与边界线同一套 setTransform + 线宽除 kk。
   let gridPath = null, gridKey = ''
-  function drawGrid() {
+  function drawGrid(step = gridStep()) {
     if (borderStyle.gridOn === false) return
     const kk = k(), x0 = tx, x1 = tx + PJ.W * kk
-    const step = borderStyle.gridStep > 0 ? borderStyle.gridStep : 15
     ctx.save()
-    ctx.strokeStyle = borderStyle.gridColor; ctx.globalAlpha = borderStyle.gridOpacity
+    ctx.strokeStyle = borderStyle.gridColor; ctx.globalAlpha = borderStyle.gridOpacity * (tzFillA() >= .5 ? .63 : 1)
     const px = DASH_PX[borderStyle.gridDash || 'solid']
     if (!PJ.identity) {
-      const key = planeKey() + '/' + step
-      if (!gridPath || gridKey !== key) { gridPath = PJ.path(PJ.graticule(step)(), new Path2D()); gridKey = key }
-      ctx.lineWidth = borderStyle.gridWidth / kk
-      ctx.setLineDash(px ? px.map((v) => v / kk) : [])
-      ctx.setTransform(dpr * kk, 0, 0, dpr * kk, dpr * tx, dpr * ty)
-      if (compat) { /* 矢量导出：svgcanvas 的 stroke() 不认 Path2D 入参，改逐点回放 */
+      if (compat) {
+        // PNG / PDF 和视频逐帧回放同一层的可见线段；svgcanvas 不支持 Path2D。
+        ctx.lineWidth = borderStyle.gridWidth
+        ctx.setLineDash(px || [])
         ctx.beginPath()
-        PJ.path(PJ.graticule(step)(), ctx)
+        traceGraticule(ctx, graticuleOf(PJ, step), kk, tx, ty, { x: 0, y: 0, w: cw, h: ch },
+          px ? px.reduce((a, b) => a + b, 0) : 0, borderStyle.gridWidth)
         ctx.stroke()
-      } else ctx.stroke(gridPath)
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      } else {
+        const key = planeKey() + '/' + step
+        if (!gridPath || gridKey !== key) { gridPath = PJ.path(PJ.graticule(step)(), new Path2D()); gridKey = key }
+        ctx.lineWidth = borderStyle.gridWidth / kk
+        ctx.setLineDash(px ? px.map((v) => v / kk) : [])
+        ctx.setTransform(dpr * kk, 0, 0, dpr * kk, dpr * tx, dpr * ty)
+        ctx.stroke(gridPath)
+      }
       ctx.restore()
       return
     }
     ctx.lineWidth = borderStyle.gridWidth
     ctx.setLineDash(px || [])            // ★ 屏幕坐标画的（不像边界线走缩放矩阵），图案不用除 kk
     ctx.beginPath()
-    for (let lon = -180; lon <= 180; lon += step) {
+    for (let i = 0; i < 360 / step; i++) {
+      const lon = i * step - 180
       const wx = WXN(lon)
       ctx.moveTo(wx * kk + tx, PY(90)); ctx.lineTo(wx * kk + tx, PY(-90))
       // 接缝那条经线 WXN=0 只画在左边缘，右边缘（+360）得补一条，否则整张图右边没有收口线
       if (wx < 1e-9) { const xr = 360 * kk + tx; ctx.moveTo(xr, PY(90)); ctx.lineTo(xr, PY(-90)) }
     }
-    for (let lat = -90 + step; lat <= 90 - step + 1e-9; lat += step) { const y = PY(lat); ctx.moveTo(x0, y); ctx.lineTo(x1, y) }
+    for (const lat of gridLatitudes(step)) { const y = PY(lat); ctx.moveTo(x0, y); ctx.lineTo(x1, y) }
     ctx.stroke()
     ctx.restore()
   }
@@ -1943,7 +2013,7 @@ export function createFlatCoverage(canvas) {
     const o = opt || {}
     // o.sx / o.sy：直接给屏幕坐标当锚点（城市标签贴框边那种，锚点不是某个经纬度而是框的屏幕包围盒）
     const x = (o.sx != null ? o.sx : PX(lon, lat)) + (o.dx || 0), y = (o.sy != null ? o.sy : PY(lat, lon)) + (o.dy || 0)
-    const fam = (textFontLatin && !CJK_RE.test(text)) ? textFontLatin : textFont
+    const fam = o.zone && !compat ? 'Arial, sans-serif' : (textFontLatin && !CJK_RE.test(text)) ? textFontLatin : textFont
     ctx.font = `${o.italic ? 'italic ' : ''}${o.bold ? 'bold ' : ''}${px}px ${fam}`
     ctx.textAlign = o.align || 'center'; ctx.textBaseline = 'middle'
     // 文字描边套色(casing)：沿字形勾一圈与底色同调的窄边，把字从背景里「切」出来——专业制图标准，不用底色色块
@@ -2203,7 +2273,7 @@ export function createFlatCoverage(canvas) {
   // 线集合保留名单：GRD 场与波束地图两条通道的等值线 + 数据线 + 底图线分类集合（任一通道整体替换时都得把另一条的带上）
   function keepLineSets() {
     const g = glf ? glf.lines() : null
-    if (g) g.keepOnly([DL_KEY, ...baseSets.keys(), ...fieldLayers.map((L) => L._lnKey).filter((x) => x != null), ...bmLayers.map((L) => L._lnKey).filter((x) => x != null)])
+    if (g) g.keepOnly([DL_KEY, FOCUS_KEY, ...baseSets.keys(), ...fieldLayers.map((L) => L._lnKey).filter((x) => x != null), ...bmLayers.map((L) => L._lnKey).filter((x) => x != null)])
   }
   // 投影档：把 GeoJSON（LineString / MultiLineString）经 d3 投成平面折线（含自适应加密与日界线切分）后打进打包器。
   // 与 drawPolylineProj / buildSegPaths 的投影档分支走的是同一个 PJ.path，出来的折线逐点相同。
@@ -2217,15 +2287,28 @@ export function createFlatCoverage(canvas) {
   function packGeoInto(pk, geo) { _capPk = pk; PJ.path(geo, _capAdapt); pk.end(); _capPk = null }
   // 数据线集合：波束线（geom.lines）→ 仰角线（satLayer 非 under 的线）→ 逐颗聚焦星的覆盖圈 / 轨迹（轨迹面时描扫过区域的轮廓），
   // 与 drawDataLines 的 Canvas2D 路同序同样式；实例按透明度分桶（见 glLines.js 文件头）。
-  function packDataLines() {
-    const pk = createLinePacker({ period: PJ.identity ? 360 : 0 })
+  function packDataLines(focus) {
+    const pk = createLinePacker({ period: PJ.identity ? 360 : 0, direct: true })
     const put = (pts, closed) => { if (PJ.identity) pk.polyline(pts, closed); else packGeoInto(pk, { type: 'LineString', coordinates: pts.map((a) => (Array.isArray(a) ? [a[0], a[1]] : [a.lon, a.lat])) }) }
-    if (geom) for (const ln of (geom.lines || [])) if (ln.p && ln.p.length > 1) { const c = parseColor(hex(ln.color)); pk.style({ rgb: c, alpha: c[3], width: Math.max(0.1, ln.width || 1.6), dash: null }); put(ln.p, false) }
-    if (satLayer) for (const ln of (satLayer.lines || [])) if (!ln.under && ln.p && ln.p.length > 1) { const c = parseColor(hex(ln.color != null ? ln.color : 0x66ddff)); pk.style({ rgb: c, alpha: c[3], width: Math.max(0.1, ln.width || 1.4), dash: null }); put(ln.p, false) }
+    if (!focus) {
+      if (geom) for (const ln of (geom.lines || [])) if (ln.p && ln.p.length > 1) { const c = parseColor(hex(ln.color)); pk.style({ rgb: c, alpha: c[3], width: Math.max(0.1, ln.width || 1.6), dash: null }); put(ln.p, false) }
+      if (satLayer) for (const ln of (satLayer.lines || [])) if (!ln.under && ln.p && ln.p.length > 1) { const c = parseColor(hex(ln.color != null ? ln.color : 0x66ddff)); pk.style({ rgb: c, alpha: c[3], width: Math.max(0.1, ln.width || 1.4), dash: null }); put(ln.p, false) }
+      return pk.finish()
+    }
     const fpC = parseColor(focusCfg.fpColor), trC = parseColor(focusCfg.trkColor)
     const fpSt = { rgb: fpC, alpha: fpC[3] * Math.max(0, Math.min(1, focusCfg.fpOpacity)), width: Math.max(0.1, focusCfg.fpWidth), dash: DASH_2D[focusCfg.fpDash] || null }
     const trSt = { rgb: trC, alpha: trC[3] * Math.max(0, Math.min(1, focusCfg.trkOpacity)), width: Math.max(0.1, focusCfg.trkWidth), dash: DASH_2D[focusCfg.trkDash] || null }
     for (const g of selGeomList) {
+      if (PJ.identity && g.packed && !g.swath) {
+        const f = g.packed, i = g.index
+        if (focusCfg.fpOn && f.fpOff[i + 1] - f.fpOff[i] > 1) {
+          pk.style(fpSt); pk.latLon(f.fpLL, f.fpOff[i], f.fpOff[i + 1])
+        }
+        if (focusCfg.trkOn && f.trkOff[i + 1] - f.trkOff[i] > 1) {
+          pk.style(trSt); pk.latLon(f.trkLL, f.trkOff[i], f.trkOff[i + 1])
+        }
+        continue
+      }
       if (focusCfg.fpOn && g.footprint && g.footprint.length > 1) { pk.style(fpSt); put(g.footprint, false) }
       if (focusCfg.trkOn && g.track && g.track.length > 1) {
         pk.style(trSt)
@@ -2240,7 +2323,7 @@ export function createFlatCoverage(canvas) {
   // （每像素只混合一次，与 Canvas2D 一条 Path2D 一次 stroke 同口径）。items=[{ id, meta, mul? }]；alphaMul=整组透明度，
   // it.mul = 该集合自己再乘的透明度（GRD 等值线：本层天线的线不透明度）—— 归并按「趟透明度 × mul」分桶，透明度不同的层各贴各的。
   // 等距圆柱按集合的经度跨度裁掉整份不可见的环绕副本。返回 false = GL 当场不可用（调用方退回 Canvas2D）。
-  function drawGlLineSets(items, alphaMul) {
+  function drawGlLineSets(items, alphaMul, cacheData = false) {
     const g = glLines()
     if (!g || !glf) return false
     const kk = k(), wl = -tx / kk, wr = (cw - tx) / kk
@@ -2261,6 +2344,20 @@ export function createFlatCoverage(canvas) {
     let nInst = 0
     for (const it of items) nInst += it.meta.n || 0
     ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0)
+    // 大批轨迹在全图平移时会反复光栅化相同的线。只缓存单趟、同分辨率、完整覆盖世界矩形的结果。
+    // 设备像素非整数位移直接重画。外层仍按本帧的世界矩形及图框裁剪。
+    const cacheable = cacheData && byA.size === 1 && nInst >= 20000 && u.w * u.h <= 8388608
+    if (cacheable && lineRaster && lineRaster.k === kk && lineRaster.dpr === dpr && lineRaster.lon0 === LON0) {
+      const rx = (tx - lineRaster.tx) * dpr, ry = (ty - lineRaster.ty) * dpr
+      const dx = Math.round(rx), dy = Math.round(ry)
+      if (Math.abs(dx - rx) < 1e-6 && Math.abs(dy - ry) < 1e-6) {
+        ctx.globalAlpha = sa * lineRaster.alpha
+        ctx.drawImage(lineRaster.canvas, dx, dy)
+        ctx.restore()
+        globalThis.__lineStat = { ms: +(performance.now() - _t0).toFixed(2), passes: 1, sets: items.length, instances: nInst, cached: true }
+        return true
+      }
+    }
     let ok = true
     for (const [alpha, list] of byA) {
       glf.clear()
@@ -2277,7 +2374,19 @@ export function createFlatCoverage(canvas) {
         if (g.draw(it.id, it.pass)) any = true
       }
       g.end()
-      if (any) { ctx.globalAlpha = sa * alphaMul * alpha; ctx.drawImage(glf.canvas(), sx, sy, ex - sx, ey - sy, sx, sy, ex - sx, ey - sy) }
+      if (any) {
+        ctx.globalAlpha = sa * alphaMul * alpha
+        ctx.drawImage(glf.canvas(), sx, sy, ex - sx, ey - sy, sx, sy, ex - sx, ey - sy)
+        if (cacheable && !gestureHot() && _wr.x >= 0 && _wr.y >= 0 && (_wr.x + _wr.w) * dpr <= u.w && (_wr.y + _wr.h) * dpr <= u.h) {
+          const cv = document.createElement('canvas')
+          cv.width = u.w; cv.height = u.h
+          const c = cv.getContext('2d')
+          if (c) {
+            c.drawImage(glf.canvas(), 0, 0)
+            lineRaster = { canvas: cv, tx, ty, k: kk, dpr, lon0: LON0, alpha: alphaMul * alpha }
+          }
+        }
+      }
     }
     glf.clear()   // 填充路（drawFieldGL）不自己清画布：留一张干净的给它
     ctx.restore()
@@ -2340,19 +2449,20 @@ export function createFlatCoverage(canvas) {
     const eq = PJ.identity, plane = eq ? 'eq' : planeKey(), bs = borderStyle
     // 经纬网（drawGrid）：等距圆柱下是屏幕坐标里的两族直线 —— 这里换成同一组直线的世界平面坐标；投影档 = gridPath 那份 graticule
     if (bs.gridOn !== false) {
-      const step = bs.gridStep > 0 ? bs.gridStep : 15
+      const step = gridStep()
       out.push({
         id: 'base:grid', key: 'grid|' + (eq ? 'eq|' + LON0 : plane) + '|' + step + '|' + bs.gridColor + '|' + bs.gridWidth + '|' + (bs.gridDash || 'solid'),
-        alpha: bs.gridOpacity, proj: true, w: bs.gridWidth,
+        alpha: bs.gridOpacity * (tzFillA() >= .5 ? .63 : 1), proj: true, w: bs.gridWidth,
         style: { color: bs.gridColor, width: bs.gridWidth, dash: DASH_PX[bs.gridDash || 'solid'] || null },
         feed(pk) {
           if (!eq) { packGeoInto(pk, PJ.graticule(step)()); return }
-          for (let lon = -180; lon <= 180; lon += step) {
+          for (let i = 0; i < 360 / step; i++) {
+            const lon = i * step - 180
             const wx = WXN(lon)
             pk.moveTo(wx, 0); pk.lineTo(wx, 180); pk.end()
             if (wx < 1e-9) { pk.moveTo(360, 0); pk.lineTo(360, 180); pk.end() }   // 接缝那条经线右边缘补一条（同 drawGrid）
           }
-          for (let lat = -90 + step; lat <= 90 - step + 1e-9; lat += step) { pk.moveTo(0, 90 - lat); pk.lineTo(360, 90 - lat); pk.end() }
+          for (const lat of gridLatitudes(step)) { pk.moveTo(0, 90 - lat); pk.lineTo(360, 90 - lat); pk.end() }
         }
       })
     }
@@ -2420,18 +2530,29 @@ export function createFlatCoverage(canvas) {
     return out
   }
   // 打包 + 上传一类（key 没变、显存里也还在就沿用那份）。返回集合记录，GPU 当场不可用时返回 null。
-  function ensureBaseSet(g, c) {
+  function ensureBaseSet(g, c, preview) {
     const e0 = baseSets.get(c.id)
-    if (e0 && e0.key === c.key && g.has(c.id)) return e0
+    if (e0 && e0.key === c.key && g.has(c.id)) return preview && e0.fast && g.has(e0.fast.id) ? e0.fast : e0
     const pk = createLinePacker({ period: c.proj ? 0 : 360 })
     pk.style({ color: c.style.color, alpha: 1, width: c.style.width, dash: c.style.dash, dashScale: c.style.dashScale || 1 })
     c.feed(pk)
     const packed = pk.finish()
-    const meta = g.upload(c.id, packed)
-    if (!meta) return null
-    const e = { key: c.key, n: packed.n, chunks: packed.n ? buildChunks(new Float32Array(packed.buf, 0, packed.n * 10), packed.n, c.proj ? 0 : 360) : [] }
+    function upload(id, data) {
+      if (!g.upload(id, data)) return null
+      const chunks = buildChunks(new Float32Array(data.buf, 0, data.n * 10), data.n, c.proj ? 0 : 360)
+      return { id, key: c.key, n: data.n, chunks }
+    }
+    const e = upload(c.id, packed)
+    if (!e) return null
+    // 一次打包派生两份，手势期间不再解析地图。虚线保留原始累计长度。
+    const fastId = c.id + ':preview'
+    if (!c.style.dash && packed.n >= 24000 && packed.passes.length === 1) {
+      const n = compactBaseLines(packed.buf, packed.n, 0.06)
+      e.fast = upload(fastId, { ...packed, n, passes: [{ ...packed.passes[0], n }] })
+      if (e.fast) baseSets.set(fastId, e.fast)
+    } else if (baseSets.delete(fastId)) g.remove(fastId)
     baseSets.set(c.id, e)
-    return e
+    return preview && e.fast ? e.fast : e
   }
   // 世界平面里的一块（视口裁剪后的可见并集）→ 设备像素剪裁框（左上原点，含线宽余量 m），全在画布外返回 null
   function baseDevRect(b, m) {
@@ -2443,12 +2564,12 @@ export function createFlatCoverage(canvas) {
   }
   // 各类在若干区域里要画的块 → 合成层（按类序，每类再按区域）。regions = null：整个视口；
   // 否则是平移后露出来的、互不重叠的设备像素矩形（shiftStrips）—— 每块按它自己的世界范围挑块，剪裁框也钉在块内。
-  function baseLayersFor(cls, g, kk, regions) {
+  function baseLayersFor(cls, g, kk, regions, preview) {
     const layers = []
     let inst = 0
     for (const c of cls) {
       if (!(c.alpha > 0)) continue
-      const e = ensureBaseSet(g, c)
+      const e = ensureBaseSet(g, c, preview)
       if (!e) return null
       if (!e.n) continue
       const m = (Math.max(1, c.w) * 0.5 + 2) / kk   // 半个线宽 + 圆帽 / 抗锯齿余量（CSS px → 世界单位）
@@ -2463,7 +2584,7 @@ export function createFlatCoverage(canvas) {
         }
         if (!rect) continue
         for (const r of vr.ranges) inst += r.n
-        layers.push({ alpha: c.alpha, proj: c.proj, rect, draws: [{ id: c.id, ranges: vr.ranges }] })
+        layers.push({ alpha: c.alpha, proj: c.proj, rect, draws: [{ id: e.id, ranges: vr.ranges }] })
       }
     }
     return { layers, inst }
@@ -2478,13 +2599,16 @@ export function createFlatCoverage(canvas) {
     if (!g || !R) return false
     const W = canvas.width, H = canvas.height, kk = k()
     const cls = baseClassList()
-    let fp = kk + '|' + LON0 + '|' + W + 'x' + H + '|' + dpr + '|' + planeKey()
+    // 只在高精卫星图的宽视角交互时使用简化线，偏差上限 0.96 CSS px，静止和导出用完整几何。
+    const preview = !!imgSet && imgOn && kk <= 16 && gestureHot()
+    if (preview && !idleTimer) scheduleRebuild()
+    let fp = kk + '|' + LON0 + '|' + W + 'x' + H + '|' + dpr + '|' + planeKey() + '|' + preview
     for (const c of cls) fp += '|' + c.key + '@' + c.alpha
     const u = { w: W, h: H, dpr, k: kk, tx, ty, lon0: LON0 }
     const _t0 = performance.now()
     let how = 'cache', inst = 0
     const full = () => {
-      const L = baseLayersFor(cls, g, kk, null)
+      const L = baseLayersFor(cls, g, kk, null, preview)
       if (!L || !R.render(u, L.layers)) return false
       baseCacheKey = fp; baseTx = tx; baseTy = ty; how = 'full'; inst = L.inst
       return true
@@ -2494,7 +2618,7 @@ export function createFlatCoverage(canvas) {
       const sx = (tx - baseTx) * dpr, sy = (ty - baseTy) * dpr, ix = Math.round(sx), iy = Math.round(sy)
       const strips = (Math.abs(sx - ix) < 1e-6 && Math.abs(sy - iy) < 1e-6) ? shiftStrips(ix, iy, W, H) : null
       if (strips && R.shift(ix, iy)) {
-        const L = baseLayersFor(cls, g, kk, strips)
+        const L = baseLayersFor(cls, g, kk, strips, preview)
         if (!L || !R.render(u, L.layers, { keep: true })) { baseCacheKey = ''; return false }
         baseTx = tx; baseTy = ty; how = 'strip'; inst = L.inst
       } else if (!full()) { baseCacheKey = ''; return false }
@@ -2965,7 +3089,7 @@ export function createFlatCoverage(canvas) {
       for (const an of (g.labels || [])) drawText(g.text, an.lon, an.lat, Math.max(7, 11 * (k() / 13.1)), g.labelColor || '#ffffff', { rot: an.a, strokeScale: CASE_K * 1.15, bold: !!g.bold })
     }
   }
-  // ===== 时区图层（地图综合设置「时区」分区；数据与口径见 ../geo/tzLayer.js，宿主 env/useTzLayer.js 推 spec）=====
+  // ===== 时区图层（视图「时区」；数据与口径见 ../geo/tzLayer.js，宿主 env/useTzLayer.js 推 spec）=====
   // 体例照 CIA 时区图（配色与线 / 字样式见 ../geo/tzStyle.js）：
   //   色块烘进静态快照的 below（紧跟陆地 / 影像之后 —— 实色即把陆地换成时区色、海区换成航海带浅调；环境场栅格照旧压在上面），
   //   时区界进底图线（GPU 路是四个线类、Canvas 路在 drawLinesContent，排在国界之上、岛链之下），
@@ -2976,11 +3100,10 @@ export function createFlatCoverage(canvas) {
   let tzLineCache = null, tzLineKey = ''
   let tzHovCache = null, tzHovKey = ''
   const tzPatCache = new Map()
-  const TZ_F1 = 14, TZ_F2 = 11   // 时区号 / 其下当地时刻的字号
+  const TZ_F2 = 11   // 当地时刻的字号
   const TZ_SAME_GAP = 170        // 同一连通区里的时区号在屏上至少隔这么远（CSS px）才再标一处
   const TZ_SF = 11, TZ_DF = 10   // 时区条：时区号与时刻 / 日期行的字号
   const TZ_DAY_H = 15            // 下条的日期行高
-  const TZ_STRIP_PROJ = new Set(['equirect', 'mercator', 'equalEarth', 'robinson'])
   const tzFillA = () => (tzSpec && tzSpec.style ? tzSpec.style.fillAlpha || 0 : 0)
   const tzInk = () => tzInkFor(imgOn, landBg(), tzFillA())
   // 四个线类：海上分界最底，陆上时区界其上，描亮外轮廓压在界线上，日界线最上
@@ -3026,10 +3149,10 @@ export function createFlatCoverage(canvas) {
     tzFillCache = out; tzFillKey = key
     return out
   }
-  // 半点区的 45° 斜纹：周期恒 12 CSS px（与 3D 同）。图块按设备像素画（12·dpr 见方，高分屏不糊），
+  // 半点区的 45° 斜纹：周期恒 TZ_PERIOD CSS px（与 3D 同）。图块按设备像素画（按 dpr 对齐），
   // 图案矩阵抵消 CTM 的缩放 → 随缩放不变形
   function tzPattern(a, b, alpha, kk) {
-    const P = Math.max(4, Math.round(12 * dpr))
+    const P = Math.max(4, Math.round(TZ_PERIOD * dpr))
     const key = a + b + alpha + '|' + P
     let pat = tzPatCache.get(key)
     if (!pat) {
@@ -3049,7 +3172,7 @@ export function createFlatCoverage(canvas) {
   function drawTzFill() {
     // 「拖着转」进行中平面逐帧在变：与覆盖场同口径整层不画（50m 一次全量重烘几十到上百毫秒，转不动），松手那次 rebuildPlane 补回
     if (rotLive) return
-    if (!tzSpec || !tzSpec.fills || !tzSpec.fills.length) return
+    if (!tzFillA() || !tzSpec.fills?.length) return
     const F = tzBakeFill()
     const kk = k(), wl = -tx / kk, wr = (cw - tx) / kk
     const fa = tzFillA()   // 现取：烘好的 sh.g 是烘那一刻的组对象，只换不透明度时不重烘（见 setTzLayer）
@@ -3058,13 +3181,18 @@ export function createFlatCoverage(canvas) {
       for (const sh of F) {
         if (sh.hi + off < wl || sh.lo + off > wr) continue
         const g = sh.g
-        ctx.fillStyle = (!compat && g.hatch) ? (tzPattern(g.color, g.hatch, fa, kk) || rgba(g.flat, fa)) : rgba(compat ? g.flat : g.color, fa)
+        const picked = tzSpec.hiOffs.includes(g.off)
+        const tint = color => picked ? mixHex(color, '#74491d', .085) : color
+        ctx.fillStyle = ((!compat || rasterOut) && g.hatch)
+          ? (tzPattern(tint(g.color), tint(g.hatch), 1, kk) || tint(g.flat)) : tint(g.flat)
+        ctx.globalAlpha = fa
         if (compat) {
           // 导出（svgcanvas 不认 Path2D 入参）：一组合成一条 path、点列回放
           ctx.beginPath()
           for (const r of sh.rings) { for (let i = 0; i < r.length; i++) i === 0 ? ctx.moveTo(r[i][0], r[i][1]) : ctx.lineTo(r[i][0], r[i][1]); ctx.closePath() }
           ctx.fill('evenodd')
         } else ctx.fill(sh.path, 'evenodd')
+        ctx.globalAlpha = 1
       }
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -3095,7 +3223,7 @@ export function createFlatCoverage(canvas) {
     return list
   }
   function tzBakeLines() {
-    const key = tzSpec.geomVer + '|' + planeKey()
+    const key = tzSpec.lineVer + '|' + planeKey()
     if (tzLineCache && tzLineKey === key) return tzLineCache
     const out = {}
     for (const cls of TZ_LINE_ORDER) out[cls] = tzBakeList((tzSpec.lines && tzSpec.lines[cls]) || [])
@@ -3133,7 +3261,7 @@ export function createFlatCoverage(canvas) {
       if (!src.length) continue
       const s = S[cls], dash = s.dash
       out.push({
-        id: 'base:tz-' + cls, key: 'tz|' + cls + '|' + tzSpec.geomVer + '|' + plane + '|' + s.color + '|' + s.width + '|' + (dash ? dash.join(',') : ''),
+        id: 'base:tz-' + cls, key: 'tz|' + cls + '|' + tzSpec.lineVer + '|' + plane + '|' + s.color + '|' + s.width + '|' + (dash ? dash.join(',') : ''),
         alpha: s.alpha, proj: !eq, w: s.width,
         style: { color: s.color, width: s.width, dash: dash || null },
         feed(pk) { for (const ln of src) { if (!ln || ln.length < 2) continue; if (eq) pk.polyline(ln, false); else packRingProj(pk, ln) } }
@@ -3158,53 +3286,77 @@ export function createFlatCoverage(canvas) {
     if (!tzSpec || !tzSpec.style) return
     const ink = tzInk(), kk = k(), strip = tzStripsOn(), bold = !!tzSpec.style.bold
     const SB = strip ? tzStripBands() : null
-    const halo = ink.halo || undefined
-    if (tzSpec.style.idl && tzSpec.lines && tzSpec.lines.idl && tzSpec.lines.idl.length) {
-      const t = '国际日期变更线', fs = 11, la = 30
-      const x = PX(180, la) + 9, y = PY(la, 180), hh = textW(t, fs) / 2 + 2, hw = fs * 0.6
-      if (Number.isFinite(x) && Number.isFinite(y) && x > hw && x < cw - hw && y > hh && y < ch - hh && slotFits(slots, x - hw, y - hh, x + hw, y + hh)) {
-        slotAdd(slots, x - hw, y - hh, x + hw, y + hh)
-        drawText(t, 180, la, fs, ink.idl, { rot: -90, dx: 9, bold: true, halo })
+    const rv = realView || { tx, ty, cw, ch }
+    const wr = worldRect(), dx = tx - rv.tx, dy = ty - rv.ty
+    const margins = frameOn() ? geoFrameMargins(FRAME_FS, frameCfg.fmt) : null
+    const left = Math.max(dx+(margins?.l || 0), wr.x) + 3
+    const right = Math.min(dx + rv.cw - (margins?.r || 0), wr.x + wr.w) - 3
+    const top = (SB?.top ?? Math.max(dy, wr.y)) + 2, bottom = (SB?.bot ?? Math.min(dy + rv.ch, wr.y + wr.h)) - 2
+    const outline = ink.halo ? { halo: ink.halo, strokeMin: .6, strokeScale: .08 } : {}
+    const fits = (x, y, w, h) => x - w >= left && x + w <= right && y - h >= top && y + h <= bottom &&
+      slotFits(slots, x-w, y-h, x+w, y+h)
+    if (tzSpec.style.idl && tzSpec.lines?.idl?.length) {
+      const t = frameCfg.lang === 'en' ? 'International Date Line' : '国际日期变更线'
+      const fs = 10, hh = tzWidth(t, fs, false) / 2 + 3, hw = fs * .65
+      // 经线在曲线投影下未必垂直，沿当地切线排字，避开折点。
+      for (const lat of [29, -57]) {
+        const x = PX(180, lat) + 9, y = PY(lat, 180)
+        const tilt = Math.atan2(PY(lat+1,180)-y, PX(180,lat+1)-x+9)
+        const w = hw + Math.abs(Math.cos(tilt))*hh
+        if (hh > 16*kk || !fits(x,y,w,hh)) continue
+        slotAdd(slots, x-w,y-hh,x+w,y+hh)
+        drawText(t, 0, 0, fs, ink.idl, { sx:x, sy:y, rot:tilt*180/Math.PI, zone:true, ...outline })
+        break
       }
     }
-    if (!tzSpec.style.labels || !tzSpec.labels || !tzSpec.labels.length) return
-    const placed = new Map()   // 连通区号 → 已标的屏幕位置
-    const g2 = TZ_SAME_GAP * TZ_SAME_GAP
+    if (!tzSpec.style.labels) return
+    const named = new Set(), placed = new Map(), g2 = TZ_SAME_GAP ** 2
     for (const l of tzSpec.labels) {
       if (l.sea && strip) continue
-      const f1 = l.sea ? TZ_F2 + 2 : TZ_F1
-      const w = Math.max(textW(l.t1, f1), l.t2 ? textW(l.t2, TZ_F2) : 0) / 2 + LB_PADX
-      const h = (l.t2 ? (f1 + TZ_F2) * 0.55 : f1 * LB_HK) + LB_PADY
-      // 字基本落在这块区里：锚点是区内最大内切圆的圆心（构建期 polylabel），半径在屏上够字框半对角的 0.7 才标
-      if (l.r * kk < Math.hypot(w, h) * 0.7) continue
-      let x = PX(l.lon, l.lat), y = PY(l.lat, l.lon)
-      if (!Number.isFinite(x) || !Number.isFinite(y) || x < -80 || x > cw + 80 || y < -40 || y > ch + 40) continue
-      if (SB && (y - h < SB.top || y + h > SB.bot)) {
-        // 压到了时区条：挪到条外，挪后的字框上下沿都还在本区沿这条经线的纬度段里才算数
-        const ny = y - h < SB.top ? SB.top + h + 2 : SB.bot - h - 2
-        if (y + h <= SB.top - 4 || y - h >= SB.bot + 4 || !l.span || SB.bot - SB.top < 2 * h + 4) continue
-        const nl = PJ.identity ? 90 - (ny - ty) / kk : tzLatAtY(ny, l.lon)
-        const dl = h / Math.max(1e-6, PJ.identity ? kk : Math.abs(PY(nl - 1, l.lon) - PY(nl, l.lon)))
-        if (nl - dl < l.span[0] || nl + dl > l.span[1]) continue
-        y = ny; x = PX(l.lon, nl)
+      const ax = PX(l.lon, l.lat), ay = PY(l.lat, l.lon), radius = l.r * kk
+      if (!(ax >= left && ax <= right && ay >= top - 24 && ay <= bottom + 24)) continue
+      const near = placed.get(l.cid)
+      if (near?.some(([x,y]) => (x-ax)**2 + (y-ay)**2 < g2)) continue
+      const f1 = (l.sea ? 12 : 13) + Number(l.hi), heavy = l.hi || (bold && !l.sea)
+      const w1 = tzWidth(l.t1, f1, heavy) / 2 + 2
+      // 已选先占位。面积不足时去掉时刻，最后仅为可辨认的小区伸出短引线。
+      for (const layout of [2, 1, -1, -2]) {
+        const two = layout === 2, leader = layout < 0
+        if (two && !l.t2) continue
+        if (leader && (!l.hi || l.sea || radius < 4 || near || named.has(l.off))) continue
+        const w = two ? Math.max(w1, tzWidth(l.t2,TZ_F2,false)/2+2) : w1
+        const h = (two ? (f1+TZ_F2)*.54 : f1*.54) + 1
+        if (!leader && radius < Math.hypot(w,h) * (two ? .74 : .62)) continue
+        let x = ax, y = Math.max(top+h, Math.min(bottom-h, ay))
+        if (y !== ay) {
+          const nl = PJ.identity ? 90 - (y-ty)/kk : tzLatAtY(y,l.lon)
+          const dl = h / Math.max(1e-6, PJ.identity ? kk : Math.abs(PY(nl-1,l.lon)-PY(nl,l.lon)))
+          if (!l.span || nl-dl < l.span[0] || nl+dl > l.span[1]) continue
+          x = PX(l.lon, nl)
+        }
+        if (leader) x += (layout === -1 ? 1 : -1) * (w + 12)
+        if (!fits(x,y,w,h)) continue
+        if (leader) {
+          ctx.save(); ctx.strokeStyle = ink.hi; ctx.lineWidth = .8
+          ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(x + (x > ax ? -w : w),y); ctx.stroke(); ctx.restore()
+        }
+        slotAdd(slots,x-w,y-h,x+w,y+h)
+        if (near) near.push([x,y]); else placed.set(l.cid,[[x,y]])
+        named.add(l.off)
+        const style = { ...outline, zone:true, sx:x, sy:y }
+        drawText(l.t1,0,0,f1,l.sea ? ink.sub : ink.text,{ ...style, bold:heavy, dy:two ? -TZ_F2*.55 : 0 })
+        if (two) drawText(l.t2,0,0,TZ_F2,ink.sub,{ ...style, dy:f1*.55 })
+        break
       }
-      const key = l.cid
-      const near = placed.get(key)
-      if (near && near.some((q) => (q[0] - x) * (q[0] - x) + (q[1] - y) * (q[1] - y) < g2)) continue
-      if (!slotFits(slots, x - w, y - h, x + w, y + h)) continue
-      slotAdd(slots, x - w, y - h, x + w, y + h)
-      if (near) near.push([x, y]); else placed.set(key, [[x, y]])
-      const o = { bold: bold || l.hi, halo, sx: x, sy: y }
-      const c1 = l.sea ? ink.sub : ink.text
-      if (l.t2) {
-        drawText(l.t1, 0, 0, f1, c1, { ...o, dy: -TZ_F2 * 0.55 })
-        drawText(l.t2, 0, 0, TZ_F2, ink.sub, { halo, bold: false, sx: x, sy: y, dy: f1 * 0.55 })
-      } else drawText(l.t1, 0, 0, f1, c1, o)
     }
+  }
+  function tzWidth(t, fs, bold) {
+    ctx.font = (bold ? 'bold ' : '') + fs + 'px Arial, sans-serif'
+    return Math.ceil(ctx.measureText(t).width)
   }
   // ---- 时区条（CIA 时区图上下沿那两排的交互版）：上条各航海带的时区号，下条此刻的当地时刻 + 日期行（跨日处分段）。
   // 贴着可见地图区的上下沿、按视口每帧现画；圆锥（Albers）与方位等距没有「上沿一排经线」，不画。
-  function tzStripsOn() { return !!(tzSpec && tzSpec.strips && (PJ.identity || TZ_STRIP_PROJ.has(PJ.kind))) }
+  function tzStripsOn() { return !!(tzSpec && tzSpec.strips && (PJ.identity || supportsTzStrips(PJ.kind))) }
   // 屏幕 y 处的纬度：沿某条经线二分（四档都是纬度单调的）；经线是曲的投影档，带边各算各的
   const tzLatAtY = (y, lon) => {
     let a = -89.9, b = 89.9
@@ -3242,21 +3394,43 @@ export function createFlatCoverage(canvas) {
     for (const c of cells) {
       for (const [x0, x1, e180] of tzBandSpans(c.w0, c.w1, y + h / 2)) {
         const a = Math.min(x0, x1), b = Math.max(x0, x1)
-        if (b < L || a > R) continue
-        spans.push({ a, b, c, e180 })
+        if (b <= L || a >= R) continue
+        spans.push({ a: Math.max(a,L), b: Math.min(b,R), c, e180: e180 && b <= R, selected: tzSpec.hiOffs.includes(c.h*60) })
       }
     }
-    for (const s of spans) { ctx.fillStyle = tzBandColor(s.c.h); ctx.fillRect(s.a, y, s.b - s.a, h) }
-    ctx.lineWidth = 1; ctx.strokeStyle = ink.sea; ctx.globalAlpha = 1
-    ctx.beginPath()
-    for (const s of spans) { const xa = Math.round(s.a) + 0.5; ctx.moveTo(xa, y); ctx.lineTo(xa, y + h) }
-    ctx.stroke()
-    const hiOffs = tzSpec.hiOffs || []
+    spans.sort((a,b) => a.a-b.a)
+    const snap = v => Math.round(v*dpr)/dpr
     for (const s of spans) {
-      const c = s.c
-      if (s.e180) { ctx.strokeStyle = ink.idl; ctx.lineWidth = TZ_W.idl; ctx.beginPath(); ctx.moveTo(s.b, y); ctx.lineTo(s.b, y + h); ctx.stroke() }
-      if (hiOffs.includes(c.h * 60)) { ctx.strokeStyle = ink.hi; ctx.lineWidth = 1.5; ctx.strokeRect(s.a + 1.5, y + 1.5, s.b - s.a - 3, h - 3) }
-      if (s.b - s.a >= textW(c.t, fs) + 4) drawText(c.t, 0, 0, fs, ink.text, { sx: (s.a + s.b) / 2, sy: y + h / 2 + 0.5, bold, strokeMin: 0, haloK: 0 })
+      ctx.fillStyle = tzBandColor(s.c.h)
+      ctx.fillRect(snap(s.a), y, snap(s.b)-snap(s.a), h)
+    }
+    for (let i = 0; i < spans.length; i++) {
+      const s = spans[i], next = spans[i+1]
+      s.change = next && next.c.dk !== s.c.dk
+      if (next) {
+        const idl = s.e180 && tzSpec.style.idl
+        ctx.fillStyle = idl ? ink.idl : s.change ? ink.land : ink.sea
+        const lw = idl ? TZ_W.idl : s.change ? 1 : .6
+        ctx.fillRect(s.b-lw/2, y, lw, h)
+      }
+      if (s.selected && s.b-s.a > 5) {
+        ctx.strokeStyle = ink.hi; ctx.lineWidth = 1
+        ctx.strokeRect(s.a+1.5,y+1.5,s.b-s.a-3,h-3)
+      }
+    }
+    // 使用裁切后的实际格宽，半带独立量。先保选中与换日格，再填偶数格和其余空位。
+    const order = s => s.selected ? 0 : s.change ? 1 : s.c.h % 2 ? 3 : 2
+    const used = []
+    for (const s of [...spans].sort((a,b) => order(a)-order(b))) {
+      const heavy = s.selected || bold, width = s.b-s.a, x = (s.a+s.b)/2
+      const normal = s.c.t, short = bold ? normal : normal.slice(0,2)
+      for (const [t, size] of [[normal,fs],[normal,fs-1],[short,fs],[short,fs-2],[short,8]]) {
+        const w = tzWidth(t,size,heavy)
+        if (w + (s.selected ? 5 : 2) > width || used.some(([u,r]) => Math.abs(u-x) < (r+w)/2+3)) continue
+        drawText(t,0,0,size,ink.text,{ sx:x,sy:y+h/2+.5,bold:heavy,zone:true,strokeMin:0,haloK:0 })
+        used.push([x,w])
+        break
+      }
     }
     return spans
   }
@@ -3283,13 +3457,13 @@ export function createFlatCoverage(canvas) {
       if (last && last.dk === s.c.dk && Math.abs(s.a - last.b) < 2) last.b = s.b
       else runs.push({ a: s.a, b: s.b, dk: s.c.dk, t: s.c.day + ' ' + s.c.md })
     }
-    ctx.fillStyle = 'rgba(250,247,241,0.96)'; ctx.fillRect(L, yD, R - L, TZ_DAY_H)
+    ctx.fillStyle = '#fafaf6'; ctx.fillRect(L, yD, R - L, TZ_DAY_H)
     for (let i = 0; i < runs.length; i++) {
       const r = runs[i]
       if (i > 0) { ctx.strokeStyle = ink.land; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(Math.round(r.a) + 0.5, yD); ctx.lineTo(Math.round(r.a) + 0.5, yD + TZ_DAY_H); ctx.stroke() }
       const a = Math.max(r.a, L), b = Math.min(r.b, R)
-      const t = textW(r.t, TZ_DF) + 8 <= b - a ? r.t : r.t.split(' ')[0]
-      if (textW(t, TZ_DF) + 6 <= b - a) drawText(t, 0, 0, TZ_DF, ink.sub, { sx: (a + b) / 2, sy: yD + TZ_DAY_H / 2 + 0.5, bold: true, strokeMin: 0, haloK: 0 })
+      const t = [r.t, r.t.split(' ')[1], r.t.slice(-2)].find(v => tzWidth(v, TZ_DF, true)+4 <= b-a)
+      if (t) drawText(t, 0, 0, TZ_DF, ink.sub, { sx: (a + b) / 2, sy: yD + TZ_DAY_H / 2 + 0.5, bold: true, strokeMin: 0, haloK: 0 })
     }
     // 外沿：上条下沿、下条上沿各一道
     ctx.strokeStyle = ink.land; ctx.lineWidth = 1
@@ -3299,15 +3473,17 @@ export function createFlatCoverage(canvas) {
     ctx.stroke()
     ctx.restore()
   }
-  // 悬停外轮廓：与光标处同偏移的全部区域（宿主 setTzHover 推几何）；白衬底 + 深线，任何底色上都看得清。实时层，不进快照与导出
+  // 仅实时层，导出不回放。
   function drawTzHover() {
-    if (!tzHover || !tzSpec || !tzHover.lines || !tzHover.lines.length) return
-    const key = tzHover.geomVer + '|' + tzHover.off + '|' + planeKey()
-    if (!tzHovCache || tzHovKey !== key) { tzHovCache = tzBakeList(tzHover.lines); tzHovKey = key }
-    const kk = k(), wl = -tx / kk, wr = (cw - tx) / kk
-    tzStrokeList(tzHovCache, { color: 'rgba(255,255,255,0.92)', width: TZ_W.hover + 2.4, dash: null, alpha: 1 }, kk, wl, wr)
-    tzStrokeList(tzHovCache, { color: tzInk().hi, width: TZ_W.hover, dash: null, alpha: 1 }, kk, wl, wr)
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.globalAlpha = 1
+    if (!tzHover || !tzSpec) return
+    const key = [tzHover.geomVer, tzHover.off, tzHover.face, planeKey()].join('|')
+    if (!tzHovCache || tzHovKey !== key) {
+      tzHovCache = [tzBakeList(tzHover.lines), tzBakeList(tzHover.near)]
+      tzHovKey = key
+    }
+    const kk = k(), wl = -tx / kk, wr = (cw-tx)/kk
+    tzHovCache.forEach((list,i) => tzStrokeList(list, { color: tzInk().hi, width: i ? TZ_W.hover : .8, dash:null, alpha: i ? .82 : .4 }, kk,wl,wr))
+    ctx.setTransform(dpr,0,0,dpr,0,0); ctx.globalAlpha = 1
   }
   function drawCovGrid() {
     if (!covGridLayers.length) return
@@ -3488,13 +3664,13 @@ export function createFlatCoverage(canvas) {
   // 2026-09-07 拆成两半：drawLinesContent（经纬网 / 行政区界 / 五类线 / 岛链，烘进 aboveCanvas，可增量条带重建）
   // 与 drawTextContent（标记 / 地名 / 航迹 / 卫星层，烘进 textCanvas，随时间走的东西只重画它）。
   // drawAboveContent 仍是两半连着画（导出用）。
-  function drawAboveContent(rx, ry, rw, rh) { drawLinesContent(rx, ry, rw, rh); drawTextContent(rx, ry, rw, rh) }
-  function drawLinesContent(rx, ry, rw, rh) {
+  function drawAboveContent(rx, ry, rw, rh, step) { drawLinesContent(rx, ry, rw, rh, step); drawTextContent(rx, ry, rw, rh) }
+  function drawLinesContent(rx, ry, rw, rh, step) {
     ctx.save()
     ctx.beginPath(); ctx.rect(rx, ry, rw, rh); ctx.clip()
     // 经纬网 + 行政区界 + 五类边界线画在覆盖填充之上：地理骨架贯穿覆盖区内外，覆盖与底图融为一体（平级），
     // 不再像贴纸浮在上面。次序从下往上：经纬网 → 二级行政区 → 一级行政区 → 海岸 → 主张 → 停火 → 未定 → 国界。
-    drawGrid()
+    drawGrid(step)
     drawSphereOutline()
     // 缩放分级：全球视角下二级行政区完全淡出、一级降到 0.3（政治五类不参与——国界在任何尺度都在）
     const admF = admFade(borderStyle.fade ? fadeFactor(1 / k()) : 1)
@@ -4188,11 +4364,22 @@ export function createFlatCoverage(canvas) {
   // 边界压在线上仍清晰可见。各线的圆点/标签仍留在 above 层或顶层（属标注，不遮边界线）。
   // ★航迹不在此层（已提到地名之上，见 drawTrajLayer）。
   function drawDataLines() {
-    // GPU 路：内容变了（setGeom / setSatLayer / setSelGeom / 改样式 / 换平面）才重打包上传，平移缩放与时间轴每拍只改 uniform。
-    // 投影档「拖着转」期间（rotLive）平面逐帧在变，预投的折线对不上 → 那几帧走 Canvas2D 现投；等距圆柱不受影响（LON0 在 uniform 里）。
+    // 静态数据线与逐拍聚焦线分别上传，仍按原顺序合并同透明度的绘制。
     if (lnOk() && (PJ.identity || !rotLive)) {
-      if (dlDirty) { const g = glLines(); dlMeta = g ? g.upload(DL_KEY, packDataLines()) : null; dlDirty = !dlMeta }
-      if (dlMeta && (!dlMeta.n || drawGlLineSets([{ id: DL_KEY, meta: dlMeta }], 1))) return
+      const changed = dlDirty || focusDirty
+      const now = performance.now()
+      const stable = now - dataChangedAt > 250
+      if (changed) { lineRaster = null; dataChangedAt = now }
+      const g = glLines()
+      if (dlDirty) { dlMeta = g ? g.upload(DL_KEY, packDataLines(false)) : null; dlDirty = !dlMeta }
+      if (focusDirty) { focusMeta = g ? g.upload(FOCUS_KEY, packDataLines(true)) : null; focusDirty = !focusMeta }
+      if (dlMeta && focusMeta) {
+        const sets = []
+        if (dlMeta.n) sets.push({ id: DL_KEY, meta: dlMeta })
+        if (focusMeta.n) sets.push({ id: FOCUS_KEY, meta: focusMeta })
+        // 连续播放时避免每拍新分配位图。停稳后首帧就能捕获尚未平移的完整世界。
+        if (!sets.length || drawGlLineSets(sets, 1, stable || !!lineRaster)) return
+      }
     }
     if (geom) for (const ln of (geom.lines || [])) if (ln.p && ln.p.length > 1) drawPolyline(ln.p, hex(ln.color), Math.max(0.1, ln.width || 1.6))
     if (satLayer) for (const ln of (satLayer.lines || [])) if (!ln.under && ln.p && ln.p.length > 1) drawPolyline(ln.p, hex(ln.color != null ? ln.color : 0x66ddff), Math.max(0.1, ln.width || 1.4))   // 下限 0.1：跟随全库统一的线粗最细档
@@ -4687,7 +4874,7 @@ export function createFlatCoverage(canvas) {
     if (w > 0 && h > 0) ctx.drawImage(cv, sx, sy, w, h, dx, dy, w, h)
   }
   function draw() {
-    if (cw < 2 || ch < 2 || !belowCanvas) return
+    if (dead || !screenVisible || cw < 2 || ch < 2 || !belowCanvas) return
     const _tIn = performance.now()
     if (probeLeft > 0) probeTick(_tIn)
     // 快照怎么用（§4.1 的判定表）：
@@ -4766,8 +4953,9 @@ export function createFlatCoverage(canvas) {
     // ★ 实时影像：海色 + 影像每帧画在所有快照之下（快照里世界是透明的）；缩放 / 拖动期间它永远是
     //   当前视角的真投影，不跟位图一起缩、一起糊
     if (live) {
-      const _ta = performance.now(); paintOceanBase(); const _tb = performance.now(); drawImageryLive()
-      globalThis.__staticStat.oceanMs = +(_tb - _ta).toFixed(1); globalThis.__staticStat.imgMs = +(performance.now() - _tb).toFixed(1)
+      const _ta = performance.now()
+      paintLiveBase()
+      globalThis.__staticStat.imgMs = +(performance.now() - _ta).toFixed(1)
     }
     else if (reason === 'ocean') paintOceanBase()   // 一张都盖不住：露出来的那一圈填海色而不是深色背景
     if (fb) blitSnap(fb.f.below, fb.pl)        // 回退快照垫底（below 不裁：当前快照盖在它上面）
@@ -5216,11 +5404,13 @@ export function createFlatCoverage(canvas) {
   canvas.style.cursor = CUR_IDLE
 
   // 画布位图尺寸 = CSS 尺寸 × effDpr()。窗口尺寸变化与 DPR 变化都从这里进。
-  function resizeNow() {
+  function resizeNow(defer = false) {
     _cvRect = null
     const w = canvas.clientWidth || canvas.parentElement?.clientWidth || 0, h = canvas.clientHeight || canvas.parentElement?.clientHeight || 0
     if (!w || !h) return
-    const firstFit = cw < 2 || ch < 2; cw = w; ch = h; dpr = effDpr()
+    const nextDpr = effDpr()
+    if (belowCanvas && cw === w && ch === h && dpr === nextDpr && canvas.width === Math.round(w * dpr) && canvas.height === Math.round(h * dpr)) return
+    const firstFit = cw < 2 || ch < 2; cw = w; ch = h; dpr = nextDpr
     const bw = Math.round(cw * dpr), bh = Math.round(ch * dpr)   // 仅在尺寸真正变化时重设位图，避免无谓清空
     if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh }
     // 离屏静态快照缓冲随主画布尺寸（设备像素）创建/重建
@@ -5230,6 +5420,7 @@ export function createFlatCoverage(canvas) {
     if (glf) glf.resize(canvas.width, canvas.height)   // GPU 填充画布与主画布同为设备像素尺寸
     invalidateStatic()
     if (firstFit) fit()
+    if (defer) { requestDraw(); return }   // 切入时先量尺寸，待宿主的图层一起绘制
     draw()   // 同步立即重绘：canvas.width 重设会清空画布，若只 requestDraw 会隔一帧露出深色底 → 黑一下
   }
   // DPR 监听：窗口拖到另一块缩放不同的显示器、或系统改了显示缩放时，devicePixelRatio 变而 CSS 尺寸不变
@@ -5344,7 +5535,7 @@ export function createFlatCoverage(canvas) {
       requestDraw()
     },
     // 开发 / 验证台：关掉线的 GPU 路（整条 Canvas2D 老路），用来 A/B 对拍与计时。运行时不用。
-    setGlLines(v) { glLinesOn = v !== false; dlDirty = true; syncFieldLines(); requestDraw() },
+    setGlLines(v) { glLinesOn = v !== false; dlDirty = focusDirty = true; syncFieldLines(); requestDraw() },
     glLinesActive: () => lnOk(),
     // 开发 / 验证台：关掉底图线的 GPU 路（线回到静态快照里的 Canvas2D 描边），用来 A/B 对拍与计时。运行时不用。
     setGlBaseLines(v) { glBaseOn = v !== false; baseFail = false; baseCacheKey = ''; requestDraw() },
@@ -5385,7 +5576,7 @@ export function createFlatCoverage(canvas) {
       const fa = (s) => (s && s.style ? s.style.fillAlpha || 0 : 0)
       if (!tzSpec || !prev || prev.geomVer !== tzSpec.geomVer) { tzFillCache = null; tzLineCache = null; invalidateStatic() }
       // 只换了不透明度（滑杆）：色块在快照里、墨色档也可能跟着换 → 重画快照，烘好的 Path2D 照用（drawTzFill 现取透明度）
-      else if (fa(prev) !== fa(tzSpec)) invalidateStatic()
+      else if (prev.lineVer !== tzSpec.lineVer || fa(prev) !== fa(tzSpec)) invalidateStatic()
       // 时区号没变（不带当地时刻时宿主沿用原数组）：只有时区条变了，它每帧现画，不必重排整张文字层
       else if (prev.labels !== tzSpec.labels || prev.style !== tzSpec.style) invalidateText()
       requestDraw()
@@ -5468,10 +5659,17 @@ export function createFlatCoverage(canvas) {
     // on=开关、bright=亮度乘子、maxZ=瓦片档最深级（离线包只切到 L6 时传 6，免得一路请求必然 404 的 L7）。
     setImagery(o) {
       if (!o) return
+      // 亮度只影响实时影像，不作废地名、国界和覆盖场快照。
+      if (o.bright != null && o.set === undefined && o.img === undefined && o.on == null && o.maxZ == null && imgLiveNow()) {
+        imgBright = Math.max(0.05, Math.min(2, Number(o.bright) || 1))
+        requestDraw()
+        return
+      }
       const prevSet = imgSet
       if (o.set !== undefined) imgSet = o.set || null
       if (o.img !== undefined) imgEl = o.img || null
       if (o.on != null) imgOn = !!o.on
+      if (!imgOn || imgSet !== prevSet) releaseLiveImage()
       if (o.maxZ != null && Number.isFinite(o.maxZ)) imgMaxZ = Math.max(0, Math.min(11, o.maxZ | 0))   // 上限 11：GIBS 的 31.25m 矩阵集到 L11（30.6 m/px），是其真彩天花板
       if (o.bright != null) imgBright = Math.max(0.05, Math.min(2, Number(o.bright) || 1))
       if (imgSet !== prevSet) {
@@ -5570,10 +5768,12 @@ export function createFlatCoverage(canvas) {
     setRenderScale(n) { renderScale = Number.isFinite(n) ? n : null; this.resize() },
     // 底图精细化（与 3D 同步）：'10m'/'50m'/'110m' + thin 抽稀阈值。换源重建陆地面与五类边界线。50m/110m 懒加载。
     async setMapDetail(detail, thin) {
+      const rev = ++detailRev
       const t = (thin != null) ? thin : mapThin
       if (detail === mapDetail0 && t === mapThin) return
       try { await ensureDetail(detail) }
       catch (e) { console.warn(detail + ' 底图加载失败，保持当前精度', e); return }
+      if (dead || rev !== detailRev) return
       mapDetail0 = detail; mapThin = t
       borderPaths = null; geoCache.clear()
       buildBaseGeo(resolvedFeatures(detail), t)
@@ -5747,7 +5947,7 @@ export function createFlatCoverage(canvas) {
       const add = (anchor, text, hpx, bold, preview) => {
         const px = Math.round(hpx * 750 * k() / 13.1)
         if (!px) return
-        const fam = (textFontLatin && !CJK_RE.test(text)) ? textFontLatin : textFont
+        const fam = o.zone && !compat ? 'Arial, sans-serif' : (textFontLatin && !CJK_RE.test(text)) ? textFontLatin : textFont
         ctx.font = `${bold ? 'bold ' : ''}${px}px ${fam}`
         targets.push({ anchor, project, preview, width: ctx.measureText(text).width * sx, height: px * sy })
       }
@@ -5777,28 +5977,29 @@ export function createFlatCoverage(canvas) {
     },
     setFocusSat(p) { focusSats = (Array.isArray(p) ? p : (p ? [p] : [])).filter((q) => q && Number.isFinite(q.lat) && Number.isFinite(q.lon)); requestDraw() },
     // g：单个 {footprint,track} 或数组（多选=每颗都画），随时间实时，不入快照
-    setSelGeom(g) { selGeomList = Array.isArray(g) ? g.filter(Boolean) : (g ? [g] : []); dlDirty = true; requestDraw() },
+    setSelGeom(g) { selGeomList = Array.isArray(g) ? g.filter(Boolean) : (g ? [g] : []); focusDirty = true; requestDraw() },
     // 聚焦卫星显示样式（轨道线只在 3D 有，这里收轨迹/覆盖圈/星下点图标三项）
     // 卫星层里图标让给聚焦图标层的名字（gapFocus）按聚焦图标的大小让位、且在文字快照里：大小 / 开关一变就得重排
     setFocusStyle(s) {
       const px0 = focusCfg.subPx, on0 = focusCfg.subOn
-      Object.assign(focusCfg, s || {}); dlDirty = true
+      Object.assign(focusCfg, s || {}); focusDirty = true
       if ((focusCfg.subPx !== px0 || focusCfg.subOn !== on0) && satLayer && (satLayer.sats || []).some((q) => q && q.gapFocus)) invalidateText()
       requestDraw()
     },
     setSatLayer(spec) { satLayer = spec; dlDirty = true; invalidateText(); requestDraw() },
-    resize() { resizeNow() },
+    setScreenVisible,
+    resize({ defer = false } = {}) { resizeNow(defer) },
     reset() { fit(); invalidateStatic(); requestDraw() },
     // 当前屏幕视图的逻辑尺寸（CSS px）：供「所见即所得」导出按当前画面比例/范围出图
     viewportSize: () => ({ w: cw, h: ch }),
     // 视频导出的经纬图框：此刻的投影与屏上变换（世界平面 → 画布 CSS px = p·k + t）。值是快照，平移缩放后重取
-    geoView: () => ({ pj: PJ, k: k(), tx, ty }),
-    // 平面图自己的经纬图框（地图设置 → 2D 投影）：{ on, step, fmt, theme, lines, lang }。
+    geoView: () => ({ pj: PJ, k: k(), tx, ty, gridStep: gridStep() }),
+    // 平面图的经纬图框（视图菜单）：{ on, fmt, theme, lang }。
     // 视图正停在 fit 那一档时跟着按新留白重 fit（整幅世界收进图框）；用户缩放平移过就不动视角，留白只是盖住四边
     setMapFrame(cfg) {
       const c = cfg || {}
       const was = atFit()
-      frameCfg = { on: !!c.on, step: Number(c.step) > 0 ? Number(c.step) : 0, fmt: c.fmt === 'hemi' ? 'hemi' : 'num', theme: c.theme === 'dark' ? 'dark' : 'light', lines: c.lines !== false, lang: c.lang === 'en' ? 'en' : 'zh' }
+      frameCfg = { on: !!c.on, fmt: c.fmt === 'hemi' ? 'hemi' : 'num', theme: c.theme === 'dark' ? 'dark' : 'light', lang: c.lang === 'en' ? 'en' : 'zh' }
       if (was && !atFit()) { fit(); invalidateStatic(); if (onZoom) onZoom(scaleToT()) }
       requestDraw()
     },
@@ -5887,6 +6088,8 @@ export function createFlatCoverage(canvas) {
       // view=true：所见即所得，保留当前 base/scale/tx/ty 与屏幕 cw/ch，仅按 pixelScale 放大输出；
       // 否则：整幅世界图，重置 cw/ch=W/H 后 fit() 一次。
       const viewMode = o.view === true
+      // 取景缩放只影响画面尺寸，自动间隔沿用屏幕预览的档位。
+      const viewStep = viewMode ? gridStep() : undefined
       const W = o.width || 1600, H = o.height || (W / 2), ps = o.pixelScale || 1
       const SV = { ctx, dpr, cw, ch, base, scale, tx, ty, font: textFont, fontLatin: textFontLatin }
       ctx = targetCtx; dpr = ps; compat = true; rasterOut = o.raster === true
@@ -5901,7 +6104,7 @@ export function createFlatCoverage(canvas) {
       drawBelowContent(rx, ry, rw, rh)
       // 层序必须与 draw() 逐字一致（所见即所得）：晨昏线夜区打头，与屏幕上同为最底层
       ctx.save(); ctx.beginPath(); ctx.rect(rx, ry, rw, rh); ctx.clip(); drawNightShade(); drawTerminator(); drawEnvRaster(); drawEnvContours(); drawSatFills(); drawFocusFills(); drawFocusSwaths(); drawCovGrid(); drawField(); drawSatPolyLines(); drawDataLines(); ctx.restore()
-      drawAboveContent(rx, ry, rw, rh)
+      drawAboveContent(rx, ry, rw, rh, viewStep)
       ctx.save(); ctx.beginPath(); ctx.rect(rx, ry, rw, rh); ctx.clip()
       drawFieldOverlays()
       drawLinks()
@@ -5910,7 +6113,7 @@ export function createFlatCoverage(canvas) {
       drawBoreRings()
       drawTzStrips()
       ctx.restore()
-      if (frameOn() && !o.viewport) drawMapFrame()   // 经纬图框所见即所得（视频取景带 viewport：视频自己那一档按成片画，这里不画）
+      if (frameOn() && !o.viewport) drawMapFrame()   // 经纬图框所见即所得（视频取景带 viewport：同一套设置按成片画，这里不画）
       ctx = SV.ctx; dpr = SV.dpr; cw = SV.cw; ch = SV.ch; base = SV.base; scale = SV.scale; tx = SV.tx; ty = SV.ty; textFont = SV.font; textFontLatin = SV.fontLatin; compat = false; rasterOut = false; vecImg = null
       staticValid = false; requestDraw()
     },
@@ -5918,7 +6121,8 @@ export function createFlatCoverage(canvas) {
     // ★ 这里原本有【两个 destroy 键落在同一个对象字面量里】，后一个把前一个整个盖掉 —— offPov()
     //   从来没被调用过，卸载后的实例仍挂在主权解算层的广播上。已并成这一个。
     destroy() {
-      dead = true
+      dead = true; lineRaster = null
+      releaseLiveImage()
       if (rafId) { cancelAnimationFrame(rafId); rafId = 0 }
       if (fxRaf) { cancelAnimationFrame(fxRaf); fxRaf = 0 }
       if (fxCanvas && fxCanvas.parentNode) fxCanvas.parentNode.removeChild(fxCanvas)   // 链路流动虚线的叠加画布

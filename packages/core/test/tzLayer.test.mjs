@@ -430,10 +430,10 @@ for (const d of DETAILS) {
 // ==================== ⑨ 源码级不变量 ====================
 {
   const page = SRC('src/pages/ConstellationMap3D.vue')
-  const geoAt = page.indexOf("v-show=\"shellUi.side === 'geo'\"")
-  const s0 = page.indexOf('data-sec="geo-tz"'), s1 = page.indexOf('data-sec="geo-crs"', s0)
+  const app = SRC('src/App.vue')
+  const s0 = page.indexOf('data-sec="view-tz"'), s1 = page.indexOf('class="sview"', s0)
   const sec = s0 >= 0 && s1 > s0 ? page.slice(s0, s1) : ''
-  ok('⑨ 时区分区在「地图综合设置」视图里（岛链之后、坐标系之前），环境场视图里不再有', geoAt >= 0 && s0 > geoAt && s0 > page.indexOf('data-sec="geo-chain"') && !/data-sec="env-tz"/.test(page))
+  ok('⑨ 视图菜单及工具栏时区紧随卫星图，地图设置无重复入口', !page.includes('geo-tz') && /label: '卫星图'.*\n.*label: '时区'/.test(app) && /tip: '卫星图'.*\n.*tip: '时区'/.test(app))
   ok('⑨ 分区头带 layersw 拨杆与「恢复本节默认」', /class="layersw sect-layersw"/.test(sec) && /resetSec\('tz'\)/.test(sec))
   ok('⑨ 分区内没有 .tip / .note / .hint / .lead 说明元素', sec && !/class="[^"]*\b(tip|note|hint|lead)\b/.test(sec))
   ok('⑨ 口径是必选其一的分段（现行 / 标准时）', /aria-label="时区口径"/.test(sec) && /class="seg nseg"/.test(sec))

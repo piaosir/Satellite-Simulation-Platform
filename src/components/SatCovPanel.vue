@@ -62,7 +62,7 @@ function startRenameAnt(sat, a) { editAnt.value = grd.keyOf(sat.folder, a.name);
 function commitRenameAnt(sat, a) {
   if (editAnt.value === '') return    // 已提交（blur 与 ✓/回车可能重复触发）→ 跳过
   if (grd.renameAntenna(sat.folder, a.name, editVal.value) === false) {
-    appAlert('天线名为空或与同星其他天线重名')   // 校验失败 → 保持编辑态，可继续修改
+    appAlert('天线名称为空或与该卫星的其他天线重名')   // 校验失败 → 保持编辑态，可继续修改
     return
   }
   editAnt.value = ''
@@ -139,10 +139,10 @@ function shellWhy(sh) {
 <template>
   <CoverageSidebar class="satcov-side" tree-id="satcov-tree" :grd="grd" :lines="sc.angleLines" :satellite="satelliteEditor" @close-satellite="emit('close-satellite')" :shells="sc.shells.value" :selected-count="sc.selected.value.length">
     <template #satellite><slot name="satellite" /></template>
-    <template #heading><div data-sec="satcov-tree"><span>卫星 / 天线</span></div></template>
+    <template #heading><div data-sec="satcov-tree"><span>卫星与天线</span></div></template>
     <template #actions>
-        <button type="button" class="lnk" title="添加自定义卫星，或从星座点选/搜索关联卫星" @click.stop="emit('add-sat')"><Icon name="plus" :size="12" /> 卫星</button>
-        <button type="button" class="lnk" title="添加独立仰角线" @click.stop="addStandaloneElevation"><Icon name="plus" :size="12" /> 独立仰角线</button>
+        <button type="button" class="lnk" title="添加自定义卫星，或从星座中选择卫星并关联" @click.stop="emit('add-sat')"><Icon name="plus" :size="12" /> 卫星</button>
+        <button type="button" class="lnk" title="添加独立等仰角线" @click.stop="addStandaloneElevation"><Icon name="plus" :size="12" /> 独立等仰角线</button>
     </template>
     <template #tree>
         <div class="gtree">
@@ -153,12 +153,12 @@ function shellWhy(sh) {
             <div class="gsat" :class="{ cur: selFolders.has(sat.folder), 'sat-editing': satelliteEditor?.folder === sat.folder }" :data-folder="sat.folder" @contextmenu.prevent.stop="emit('tree-menu', $event, sat)">
               <button type="button" class="tri" :class="{ open: grd.isExpanded(sat.folder) }" :title="grd.isExpanded(sat.folder) ? '收起' : '展开'" :aria-label="grd.isExpanded(sat.folder) ? '收起' : '展开'" :aria-expanded="grd.isExpanded(sat.folder) ? 'true' : 'false'" @click="grd.toggleExpand(sat.folder)"><Icon name="chevron-right" :size="12" /></button>
               <input type="checkbox" class="gck" :checked="sc.satState(sat) === 'all'" :indeterminate.prop="sc.satState(sat) === 'some'"
-                     :disabled="!sat.antennas.length" :title="sat.antennas.length ? '全选 / 全不选该星天线' : '该星暂无天线'" @change="sc.toggleSatAll(sat)" />
+                     :disabled="!sat.antennas.length" :title="sat.antennas.length ? '全选或取消选择该卫星的所有天线' : '该卫星暂无天线'" @change="sc.toggleSatAll(sat)" />
               <button type="button" class="ibtn sat-toggle" :aria-pressed="satVis(sat)"
-                      title="显示 / 隐藏该卫星（图标 + 名称）；点亮时，已画波束的星连同其对星跟踪的目标卫星一并显示轨道圈 / 星下点轨迹 / 覆盖足迹" @click.stop="emit('toggle-eye', sat)">
+                      title="显示或隐藏卫星图标和名称。绘制波束时，同时显示源卫星和跟踪目标的轨道、星下点轨迹及覆盖区" @click.stop="emit('toggle-eye', sat)">
                 <CoverageTreeIcon kind="satellite" :visible="satVis(sat)" />
               </button>
-              <button type="button" class="gsname" @click="emit('edit-sat', sat)" @dblclick.stop="emit('focus-sat', sat, true)" :title="sat.satName">{{ sat.satName }}<em v-if="sat.antennas.length">{{ sat.antennas.length }}</em><i v-if="sat.elements" class="simtag" title="轨道根数模拟星：星下点随时间移动">轨</i></button>
+              <button type="button" class="gsname" @click="emit('edit-sat', sat)" @dblclick.stop="emit('focus-sat', sat, true)" :title="sat.satName">{{ sat.satName }}<em v-if="sat.antennas.length">{{ sat.antennas.length }}</em><i v-if="sat.elements" class="simtag" title="使用轨道根数计算卫星位置">轨</i></button>
               <span v-if="linkMiss.has(sat.folder)" class="lmiss" :title="`关联卫星 NORAD ${sat.noradId} 不在当前星历中`"><Icon name="alert-triangle" :size="12" /></span>
               <!-- 聚焦 / 跟随该星：与对地树同款两钮。
                    小眼睛：与对地视图同一个开关（图标 + 卫星名）；本视图另附「聚焦特效」——
@@ -169,7 +169,7 @@ function shellWhy(sh) {
 
               </span>
               <span class="sacts">
-                <button type="button" class="ibtn sm tree-add" aria-haspopup="menu" title="添加天线或仰角线" @click.stop="emit('tree-menu', $event, sat)"><Icon name="plus" :size="14" /></button>
+                <button type="button" class="ibtn sm tree-add" aria-haspopup="menu" title="添加天线或等仰角线" @click.stop="emit('tree-menu', $event, sat)"><Icon name="plus" :size="14" /></button>
                 <button type="button" class="ibtn sm" title="编辑卫星" @click.stop="emit('edit-sat', sat)"><Icon name="pencil" :size="12" /></button>
                 <button type="button" class="del ibtn sm danger" :class="{ arm: delArm === 'sat:' + sat.folder }" :title="delArm === 'sat:' + sat.folder ? '再点一次删除（GRD 原件移入回收站）' : '删除卫星（含其天线）'" @click.stop="emit('remove-sat', sat)"><Icon v-if="delArm !== 'sat:' + sat.folder" name="x" :size="12" /><template v-else>确认删除</template></button>
               </span>
@@ -180,9 +180,9 @@ function shellWhy(sh) {
               <div v-if="!sat.antennas.length && !sc.angleLines.list(sat.folder, 'elevation').length" class="gant noant">暂无天线。</div>
               <template v-for="a in sat.antennas" :key="a.name">
                 <div class="gant" :class="{ on: sc.isSelected(grd.keyOf(sat.folder, a.name)), foc: !satelliteEditor && !sc.angleLines.editing.value && sc.isActive(grd.keyOf(sat.folder, a.name)) }" @contextmenu.prevent.stop="emit('tree-menu', $event, sat, a)"
-                     title="点击编辑该天线参数（不影响是否显示）" @click="onAntClick(sat, a)">
-                  <input type="checkbox" class="gck" title="勾选＝把该天线的波束画到轨道壳层上" :checked="sc.isSelected(grd.keyOf(sat.folder, a.name))" @click.stop @change="sc.toggleAnt(sat, a)" />
-                  <button type="button" :aria-pressed="(sc.isSelected(grd.keyOf(sat.folder, a.name))) ? 'true' : 'false'" class="ant-btn" title="显示 / 隐藏该天线覆盖范围" @click.stop="sc.toggleAnt(sat, a)">
+                     title="编辑天线参数，保持当前显示状态" @click="onAntClick(sat, a)">
+                  <input type="checkbox" class="gck" title="在轨道壳层上显示该天线的覆盖范围" :checked="sc.isSelected(grd.keyOf(sat.folder, a.name))" @click.stop @change="sc.toggleAnt(sat, a)" />
+                  <button type="button" :aria-pressed="(sc.isSelected(grd.keyOf(sat.folder, a.name))) ? 'true' : 'false'" class="ant-btn" title="显示或隐藏该天线的覆盖范围" @click.stop="sc.toggleAnt(sat, a)">
                     <CoverageTreeIcon kind="antenna" :visible="sc.isSelected(grd.keyOf(sat.folder, a.name))" />
                   </button>
                   <template v-if="editAnt === grd.keyOf(sat.folder, a.name)">
@@ -190,10 +190,10 @@ function shellWhy(sh) {
                     <button type="button" class="ok ibtn sm" title="确认重命名" @mousedown.prevent @click.stop="commitRenameAnt(sat, a)"><Icon name="check" :size="12" /></button>
                   </template>
                   <template v-else>
-                    <span class="aname" title="双击定位到卫星 · ✎ 重命名" @dblclick.stop="emit('focus-sat', sat, true)" data-i18n-skip>{{ a.name }}</span>
+                    <span class="aname" title="双击定位到卫星，点击铅笔图标重命名" @dblclick.stop="emit('focus-sat', sat, true)" data-i18n-skip>{{ a.name }}</span>
                     <span v-if="!satelliteEditor && !sc.angleLines.editing.value && sc.isActive(grd.keyOf(sat.folder, a.name))" class="afoc">编辑中</span>
                     <span class="sacts">
-                      <button type="button" class="ibtn sm tree-add" aria-haspopup="menu" title="添加波束角或性能指标表" @click.stop="emit('tree-menu', $event, sat, a)"><Icon name="plus" :size="14" /></button>
+                      <button type="button" class="ibtn sm tree-add" aria-haspopup="menu" title="添加波束锥边界或性能指标表" @click.stop="emit('tree-menu', $event, sat, a)"><Icon name="plus" :size="14" /></button>
                       <button type="button" class="ibtn sm" title="重命名天线" @click.stop="startRenameAnt(sat, a)"><Icon name="pencil" :size="12" /></button>
                       <button type="button" class="del ibtn sm danger" :class="{ arm: delArm === 'ant:' + grd.keyOf(sat.folder, a.name) }" :title="delArm === 'ant:' + grd.keyOf(sat.folder, a.name) ? '再点一次删除（GRD 原件移入回收站）' : '删除天线'" @click.stop="emit('remove-ant', sat, a)"><Icon v-if="delArm !== 'ant:' + grd.keyOf(sat.folder, a.name)" name="x" :size="12" /><template v-else>确认删除</template></button>
                     </span>
@@ -218,16 +218,16 @@ function shellWhy(sh) {
       <div class="sect shell-tools" data-sec="satcov-shell">
         <span>轨道壳层</span>
         <span class="shell-count"><Icon name="layers" :size="13" />{{ sc.shells.value.length }} 层</span>
-        <button type="button" class="shell-tool" title="从全量在轨目录中选择壳层（可查看每层包含的星座与卫星）" @click="emit('pick-shells')">从星座取…</button>
+        <button type="button" class="shell-tool" title="按卫星的平均轨道高度划分壳层，可查看每层的星座和卫星" @click="emit('pick-shells')">从星座选择…</button>
         <button type="button" class="shell-tool add-shell" popovertarget="coverage-add-shell"><Icon name="plus" :size="13" />添加壳层</button>
         <div id="coverage-add-shell" ref="addMenu" class="shell-menu add-menu" popover="auto" @toggle="placeShellMenu">
           <form @submit.prevent="addShellFromInput">
-            <label for="coverage-new-height">高度 (km)</label>
+            <label for="coverage-new-height">壳层高度 (km)</label>
             <input id="coverage-new-height" class="ci" v-model.number="newAlt" type="number" min="1" max="400000" step="any" required />
             <button type="submit" class="btn">添加</button>
           </form>
-          <select class="ci" aria-label="预置" @change="addPreset">
-            <option value="">预置…</option>
+          <select class="ci" aria-label="预设轨道壳层" @change="addPreset">
+            <option value="">预设轨道壳层…</option>
             <option v-for="(p, i) in sc.presetShells()" :key="p.name" :value="i" data-i18n-skip>{{ p.name }}</option>
           </select>
         </div>
@@ -238,23 +238,23 @@ function shellWhy(sh) {
         <div v-if="sc.shells.value.length" class="shlist">
           <div class="shgrid shhead">
             <span></span><span>名称</span>
-            <button class="sort-height" type="button" title="按高度排序" @click="sortHeight"><span>高度 (km)</span><Icon :name="heightOrder < 0 ? 'arrow-down' : 'arrow-up'" :class="{ idle: !heightOrder }" :size="10" /></button>
-            <span class="branch-title">分支</span><span></span>
+            <button class="sort-height" type="button" title="按壳层高度排序" @click="sortHeight"><span>高度 (km)</span><Icon :name="heightOrder < 0 ? 'arrow-down' : 'arrow-up'" :class="{ idle: !heightOrder }" :size="10" /></button>
+            <span class="branch-title">交点</span><span></span>
           </div>
           <div v-for="sh in shellRows" :key="sh.id" class="shell-entry" :class="{ muted: !sh.show }">
             <div class="shgrid shrow">
-              <input type="checkbox" :checked="sh.show" title="显示 / 隐藏该层壳的覆盖" @change="sc.updateShell(sh.id, { show: !sh.show })" />
+              <input type="checkbox" :checked="sh.show" title="显示或隐藏该壳层上的波束覆盖范围" @change="sc.updateShell(sh.id, { show: !sh.show })" />
               <div class="shell-name">
-                <input class="lvclr" type="color" title="壳层参照网颜色" :value="sh.color" @change="sc.updateShell(sh.id, { color: $event.target.value })" />
+                <input class="lvclr" type="color" title="壳层经纬网颜色" :value="sh.color" @change="sc.updateShell(sh.id, { color: $event.target.value })" />
                 <span class="shnm" :title="sh.name || '自定义'">{{ sh.name || '自定义' }}</span>
               </div>
-              <input class="shalt" type="number" step="10" :value="altText(sh)" title="轨道高度（不是地心半径）：壳层地心半径 = 6378.137 + 该值。与卫星列表中的「高度」同一口径"
+              <input class="shalt" type="number" step="10" :value="altText(sh)" title="壳层半径等于地球赤道半径 6378.137 km 加上壳层高度"
                      @input="altInput(sh, $event)" @change="altCommit(sh)" @blur="altCommit(sh)"
                      @keydown.enter="$event.target.blur()" @keydown.esc="altCancel($event)" @wheel="altWheel" />
-              <select v-if="!singleBranch(sh)" class="shbr" title="分支" :value="sh.branch" @change="sc.updateShell(sh.id, { branch: $event.target.value })">
-                <option value="both">近+远</option><option value="near">近侧</option><option value="far">远侧</option>
+              <select v-if="!singleBranch(sh)" class="shbr" title="沿源卫星指向壳层的射线，按距离区分近侧与远侧交点" :value="sh.branch" @change="sc.updateShell(sh.id, { branch: $event.target.value })">
+                <option value="both">两侧</option><option value="near">近侧</option><option value="far">远侧</option>
               </select>
-              <span v-else class="shbr one" title="壳层高于源星：一条射线仅有一个交点">单支</span>
+              <span v-else class="shbr one" title="源卫星位于壳层内或壳层上，射线至多有一个前向交点">单交点</span>
               <button type="button" class="ibtn sm shell-more" title="壳层操作" :popovertarget="'shell-menu-' + sh.id"><Icon name="ellipsis" :size="14" /></button>
               <div :id="'shell-menu-' + sh.id" class="shell-menu" popover="auto" @toggle="placeShellMenu">
                 <button type="button" class="menu-item" @click="sc.removeShell(sh.id)">删除壳层</button>
@@ -263,30 +263,30 @@ function shellWhy(sh) {
             <div v-if="sh.show && shellWhy(sh)" class="shwhy">{{ shellWhy(sh) }}</div>
           </div>
         </div>
-        <div v-else class="empty">暂无壳层。</div>
-        <div class="srow shell-alt-limit"><label>掠地高度</label><input class="ci" type="number" step="10" min="0" v-model.number="sc.s.hEx"
-             title="视线掠过地球表面的最低高度：低于此高度的路径按被地球挡住处理（把地球膨胀这么多再判遮挡）。0 = 纯几何遮挡" /><span class="u">km</span></div>
+        <div v-else class="empty">暂无轨道壳层。</div>
+        <div class="srow shell-alt-limit"><label>最低掠地高度</label><input class="ci" type="number" step="10" min="0" v-model.number="sc.s.hEx"
+             title="将地球参考椭球向外扩展此高度后判断星间视线遮挡。设为 0 时仅考虑地球本身" /><span class="u">km</span></div>
         <div class="guide-tools">
-          <label class="chk2"><input type="checkbox" v-model="sc.s.guides" /><span>显示壳层参照网</span></label>
+          <label class="chk2"><input type="checkbox" v-model="sc.s.guides" /><span>显示壳层经纬网</span></label>
           <div data-sec="satcov-guides"><button type="button" class="shell-tool guide-toggle" :disabled="!sc.s.guides"
                   :aria-expanded="isSecOpen('satcov-guides', false)" @click="toggleSec('satcov-guides', false)">
-            <Icon name="sliders-horizontal" :size="12" /><span>参照网样式</span>
+            <Icon name="sliders-horizontal" :size="12" /><span>经纬网样式</span>
           </button></div>
         <template v-if="sc.s.guides && isSecOpen('satcov-guides', false)">
           <div class="srow sub"><label>网格间隔</label>
-            <select v-model.number="sc.s.guideStep" title="经线与纬线的角度间隔">
+            <select v-model.number="sc.s.guideStep" title="相邻经线或纬线之间的角度间隔">
               <option :value="10">10°</option><option :value="15">15°</option><option :value="30">30°</option><option :value="45">45°</option>
             </select></div>
           <div class="srow sub"><label>纬线范围</label>
-            <select v-model.number="sc.s.guideLat" title="纬线仅绘制到该纬度以内；经线始终画全程。取间隔的整倍数">
+            <select v-model.number="sc.s.guideLat" title="在所选南北纬范围内按网格间隔绘制纬线，经线保持完整">
               <option :value="30">±30°</option><option :value="60">±60°</option><option :value="80">±80°</option>
             </select></div>
           <div class="srow sub"><label>线宽</label>
-            <input class="rng" type="range" min="0.1" max="4" step="0.01" v-model.number="sc.s.guideWidth" title="像素线宽，与屏幕缩放/分辨率无关" /><span class="u">{{ sc.s.guideWidth.toFixed(2) }}</span></div>
+            <input class="rng" type="range" min="0.1" max="4" step="0.01" v-model.number="sc.s.guideWidth" title="经纬网线宽，单位为像素" /><span class="u">{{ sc.s.guideWidth.toFixed(2) }}</span></div>
           <div class="srow sub"><label>不透明度</label>
             <input class="rng" type="range" min="0.02" max="1" step="0.01" v-model.number="sc.s.guideAlpha" /><span class="u">{{ sc.s.guideAlpha.toFixed(2) }}</span></div>
           <div class="srow sub"><label>线型</label>
-            <select v-model="sc.s.guideDash" title="虚线：与壳层上的等值线区分开">
+            <select v-model="sc.s.guideDash" title="壳层经纬网的线型">
               <option :value="false">实线</option><option :value="true">虚线</option>
             </select></div>
         </template>
@@ -298,8 +298,8 @@ function shellWhy(sh) {
     </div>
 
     <template #footer><div class="csfoot">
-      <span class="cst" :title="sc.stats.value.fullMs ? '几何 ' + sc.stats.value.ms + ' ms + GPU 重建，整轮 ' + sc.stats.value.fullMs + ' ms。播放时一拍就要这么久，时钟据此拉开两拍的间隔' : ''">{{ sc.stats.value.layers }} 层 · {{ sc.stats.value.tris }} 面片 · {{ sc.stats.value.fullMs || sc.stats.value.ms }} ms · {{ satCount }} 星在场</span>
-      <button type="button" class="cclr btn" title="清空壳层上的填充/等值线，保留各天线设置与壳层库" @click="sc.clearDrawing()">清除绘图</button>
+      <span class="cst" :title="sc.stats.value.fullMs ? '几何计算 ' + sc.stats.value.ms + ' ms · 含 GPU 重建共 ' + sc.stats.value.fullMs + ' ms' : ''">{{ sc.stats.value.layers }} 个图层 · {{ sc.stats.value.tris }} 个面片 · {{ sc.stats.value.fullMs || sc.stats.value.ms }} ms · {{ satCount }} 颗卫星</span>
+      <button type="button" class="cclr btn" title="清除壳层覆盖填色和等值线，保留天线和壳层设置" @click="sc.clearDrawing()">清除绘图</button>
     </div></template>
   </CoverageSidebar>
 </template>
@@ -399,6 +399,7 @@ function shellWhy(sh) {
 .shell-tool:hover, .sort-height:hover { background: var(--wash-hover); color: var(--text); }
 .add-shell { color: var(--text); border-color: var(--field-border); }
 .shlist { --cols: 15px minmax(0,1fr) minmax(6.1em,24%) minmax(4.5em,18%) 18px; border-block: 1px solid var(--border); }
+.shlist:lang(en) { --cols: 15px minmax(0,1fr) 7em 7.6em 18px; }
 .shgrid { display: grid; grid-template-columns: var(--cols); align-items: center; gap: 5px; padding: 3px 2px; }
 .shhead { position: sticky; top: 0; z-index: 1; background: var(--surface-2); color: var(--text-muted); }
 .shhead, .shrow { font-size: var(--fs-2); }

@@ -37,7 +37,7 @@ const fmtLL = (lon, lat) => `${Math.abs(lon).toFixed(2)}°${lon < 0 ? 'W' : 'E'}
 const tzMode = computed(() => (st.tzMode == null ? 'local' : st.tzMode))
 const tText = (ms) => fmtTzTime(ms, tzMode.value)
 // 只敲时分（12:00）落在时间轴当前那一天，不落在系统今天：日期基准＝宿主推来的 nowMs（有的话）> 主窗口时钟镜像（sceneClock）
-const sceneBaseMs = () => { const t = Number(st.nowMs); return Number.isFinite(t) && t > 0 ? t : sceneNowMs() }
+const sceneBaseMs = () => { const t = Number(st.nowMs); return Number.isFinite(t) && st.nowMs != null ? t : sceneNowMs() }
 const siteSig = (list) => JSON.stringify((list || []).map((s) => [s.id, s.name, s.tMs, s.lon, s.lat, s.src]))
 useMirror(st, 'sites', {
   sigOf: siteSig,

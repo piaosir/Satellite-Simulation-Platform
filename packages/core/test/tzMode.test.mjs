@@ -98,13 +98,28 @@ const LOCAL_OFF = -new Date().getTimezoneOffset()
   ok('⑤ 档位判别', isFixedTz(480) && !isFixedTz('utc') && !isFixedTz('local'))
 
   const opts = tzOptions(Date.UTC(2026, 7, 31, 12, 0, 0))
-  ok('⑤ 菜单 = 本机 + UTC + 整点偏移（去掉 0，不与 UTC 撞）', opts.length === 2 + (TZ_HOUR_MAX - TZ_HOUR_MIN), String(opts.length))
+  const values = opts.map(o => o.value)
+  ok('⑤ 整点、实际分数偏移和 UTC 去重', !values.includes(0) && [330,345,525,765,825,-150,...Array.from({ length: 27 }, (_,i) => (i-12)*60 || 'utc')].every(v => values.includes(v)), String(opts.length))
   ok('⑤ 菜单次序：本机 → UTC → −12 … +14',
     opts[0].value === 'local' && opts[1].value === 'utc' && opts[2].value === TZ_HOUR_MIN * 60 && opts[opts.length - 1].value === TZ_HOUR_MAX * 60)
   ok('⑤ 菜单标签互不重复', new Set(opts.map((o) => o.label)).size === opts.length)
   ok('⑤ 本机档在菜单里带当刻偏移角标', opts[0].tag === tzOffLabel(LOCAL_OFF), opts[0].tag)
   ok('⑤ 每个菜单档位都能真的拿去格式化', opts.every((o) => /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(fmt(Date.now(), o.value))))
 }
+
+const { parseTzText, fmtTzTimeOff } = await import('../../../src/shared/tzText.js')
+const ms = Date.UTC(2026, 6, 1, 12, 30)
+for (const tail of ['Z','.000Z','.123Z','.123 UTC','.123+00:00']) {
+  const got = parseTzText('2026-07-01T12:30:00' + tail, 480)
+  ok('显式绝对时间 ' + tail, got === ms + (tail.includes('123') ? 123 : 0), new Date(got).toISOString())
+}
+ok('带偏移导出毫秒回读', parseTzText(fmtTzTimeOff(ms + 123, 330), -300) === ms + 123)
+const ny = 'America/New_York'
+ok('纽约地区冬夏', normTzMode(ny) === ny && tzOffMin(ny, ms) === -240 && tzOffMin(ny, Date.UTC(2026,0,1)) === -300)
+ok('固定档下限', normTzMode(-721, null) === null)
+process.env.TZ = ny
+ok('本机跳时拒绝', Number.isNaN(tzToMs('local',2026,3,8,2,30)))
+ok('本机回拨未选拒绝', Number.isNaN(tzToMs('local',2026,11,1,1,30)))
 
 console.log(`\n${pass} passed, ${fail} failed`)
 if (fail) process.exit(1)

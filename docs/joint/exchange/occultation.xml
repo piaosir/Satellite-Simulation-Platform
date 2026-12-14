@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<commsPlanningInfo xmlns="urn:ccsds:schema:cssm:1.0.0">
+  <commsPlanningInfoHeader originatingOrganization="TEST" generationTime="2026-230T23:59:57.000Z" version="1" commsPlanningInfoStatus="TEST">
+    <planningInfoTypeList><planningInfoType>COMMS</planningInfoType></planningInfoTypeList>
+  </commsPlanningInfoHeader>
+  <commsPlanningInfoData>
+    <occultationStartEvent identifier="occ1" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-230T13:13:03.177Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationStartEvent>
+    <occultationEndEvent identifier="occ2" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-230T13:55:11.413Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationEndEvent>
+    <occultationStartEvent identifier="occ3" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-230T14:49:33.519Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationStartEvent>
+    <occultationEndEvent identifier="occ4" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-230T15:31:29.839Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationEndEvent>
+    <occultationStartEvent identifier="occ5" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-230T16:28:33.487Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationStartEvent>
+    <occultationEndEvent identifier="occ6" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-230T17:10:27.985Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationEndEvent>
+    <occultationStartEvent identifier="occ7" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-230T18:10:31.469Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationStartEvent>
+    <occultationEndEvent identifier="occ8" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-230T18:52:30.562Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationEndEvent>
+    <occultationStartEvent identifier="occ9" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-230T19:50:46.127Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationStartEvent>
+    <occultationEndEvent identifier="occ10" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-230T20:32:41.373Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationEndEvent>
+    <occultationStartEvent identifier="occ11" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-230T21:27:44.206Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationStartEvent>
+    <occultationEndEvent identifier="occ12" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-230T22:09:51.326Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationEndEvent>
+    <occultationStartEvent identifier="occ13" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-230T23:03:18.438Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationStartEvent>
+    <occultationEndEvent identifier="occ14" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-230T23:45:33.357Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationEndEvent>
+    <occultationStartEvent identifier="occ15" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-231T00:38:42.599Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationStartEvent>
+    <occultationEndEvent identifier="occ16" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-231T01:20:54.131Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationEndEvent>
+    <occultationStartEvent identifier="occ17" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-231T02:14:54.069Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationStartEvent>
+    <occultationEndEvent identifier="occ18" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-231T02:56:52.529Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationEndEvent>
+    <occultationStartEvent identifier="occ19" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-231T03:53:11.510Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationStartEvent>
+    <occultationEndEvent identifier="occ20" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-231T04:35:00.592Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationEndEvent>
+    <occultationStartEvent identifier="occ21" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-231T05:34:37.286Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationStartEvent>
+    <occultationEndEvent identifier="occ22" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-231T06:16:30.459Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationEndEvent>
+    <occultationStartEvent identifier="occ23" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-231T07:15:33.447Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationStartEvent>
+    <occultationEndEvent identifier="occ24" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-231T07:57:20.948Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationEndEvent>
+    <occultationStartEvent identifier="occ25" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-231T08:53:04.430Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationStartEvent>
+    <occultationEndEvent identifier="occ26" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-231T09:35:03.441Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationEndEvent>
+    <occultationStartEvent identifier="occ27" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-231T10:28:48.764Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationStartEvent>
+    <occultationEndEvent identifier="occ28" user="ISS" type="COMMS" celestialBody="Earth" occType="CELESTIALBODY">
+      <srvMgtEventTime epochTimeSystem="UTC" absoluteTime="2026-231T11:10:59.213Z"/>
+      <apertureReference siteRef="GEO-A" apertureRef="AP-1"/>
+    </occultationEndEvent>
+  </commsPlanningInfoData>
+</commsPlanningInfo>

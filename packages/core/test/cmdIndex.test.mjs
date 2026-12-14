@@ -34,8 +34,9 @@ ok('聚焦卫星 · 覆盖锥 → 母线线粗', has('foc-cone', '母线线粗')
 ok('宇宙空间 → 夜区颜色 / 星空亮度 / 晨昏线（复选项带 title 说明）', has('geo-space', '夜区颜色') && has('geo-space', '星空亮度') && by('geo-space')[0].items.some((i) => i.label === '晨昏线' && i.hint))
 ok('复选项也入索引（显示波束名）', has('gxt-disp', '显示波束名'))
 ok('行级 title 作说明', by('mk-points')[0].items.some((i) => i.label === '描边' && i.hint))
+ok('时区设置归独立视图，包含高亮与时区条', by('view-tz')[0]?.view === 'tz' && has('view-tz', '高亮偏移') && has('view-tz', '时区条') && !by('geo-tz').length)
 ok('宇宙空间归地图设置视图（原晨昏线分区 geo-term 已并入）', by('geo-space')[0] && by('geo-space')[0].view === 'geo' && !by('geo-term').length)
-ok('轨道壳层（SatCovPanel）归对星覆盖分析', by('satcov-shell')[0] && by('satcov-shell')[0].view === 'satcov' && has('satcov-shell', '掠地高度') && has('satcov-guides', '线宽'))
+ok('轨道壳层（SatCovPanel）归对星覆盖分析', by('satcov-shell')[0] && by('satcov-shell')[0].view === 'satcov' && has('satcov-shell', '最低掠地高度') && has('satcov-shell', '显示壳层经纬网') && has('satcov-guides', '线宽'))
 ok('设置窗按 settings 归档', by('set-quality')[0] && by('set-quality')[0].view === 'settings' && has('set-quality', '渲染分辨率'))
 ok('视图顶部（分区前）的行挂到 <view>-top', has('constellation-top', '轨道类型'))
 ok('波束地图视图首块有节头（2026-10-16 改为 BeamMapPanel.vue）：批次行归 gxt-sats', has('gxt-sats', '线宽') && has('gxt-sats', '填充不透明度') && by('gxt-sats')[0].view === 'gxt')
@@ -58,8 +59,24 @@ for (const f of ['src/pages/ConstellationMap3D.vue', 'src/components/SatCovPanel
   const labels = m ? [...m[1].matchAll(/\['[a-z]+', '([^']+)'/g)].map((x) => x[1]) : []
   const pr = /const PAGE_ROWS = new Set\(\[([^\]]*)\]/.exec(app)
   const rows = pr ? [...pr[1].matchAll(/'([^']+)'/g)].map((x) => x[1]) : []
+  ok('卫星图只在视图菜单和工具栏提供，地图设置不再重复登记', !by('geo-imagery').length &&
+    app.includes('it.imagerySettings') && page.includes('imagerySettings: true') &&
+    /label: '卫星图'.*check: view.imagery.*run: toggleImagery/.test(app) &&
+    /tip: '卫星图'.*on: view.imagery.*run: toggleImagery/.test(app) && !page.includes('space.img'))
+  const menu = page.slice(page.indexOf('function mapViewItems()'), page.indexOf('function resetNameAll()'))
+  ok('视图菜单与侧栏共用边界线预设及选中状态', menu.includes('options: BORDER_PRESETS') &&
+    menu.includes('selected: borderPresetOn.value') && menu.includes('select: applyBorderPreset') &&
+    page.includes('v-for="pr in BORDER_PRESETS"') && app.includes('@click="it.select(opt.k)"'))
+  ok('视图菜单提供经纬网、2D 图框及统一设置', app.includes('view.mapItems?.()') &&
+    ['经纬网', '2D 经纬图框', '经纬网与图框设置…'].every(label => menu.includes("label: '" + label + "'")))
+  ok('边界线和投影不再收录网格及图框参数', !has('geo-border', '间隔') &&
+    ['间隔', '标注', '底色'].every(label => !has('geo-proj', label)))
+  const videoPanel = fs.readFileSync(path.join(ROOT, 'src/components/VideoExportPanel.vue'), 'utf8')
+  const videoExport = fs.readFileSync(path.join(ROOT, 'src/viz/video/useVideoExport.js'), 'utf8')
+  ok('视频和图片取景沿用视图的经纬图框', page.includes('geoFrame: mapFrameCfg') &&
+    videoExport.includes('host.geoFrame') && !videoPanel.includes('S.geo.') && !videoExport.includes('S.geo.'))
   const miss = labels.filter((l) => !rows.includes(l))
-  ok('宇宙空间子项：页面登记的每一项 PAGE_ROWS 都排除了（不出两条同名结果）', labels.length >= 8 && !miss.length, miss.length ? '漏 ' + miss.join(',') : labels.length + ' 项')
+  ok('宇宙空间子项：页面登记的每一项 PAGE_ROWS 都排除了（不出两条同名结果）', labels.length === 7 && !labels.includes('地球影像') && !miss.length, miss.length ? '漏 ' + miss.join(',') : labels.length + ' 项')
   ok('宇宙空间子项：PAGE_ROWS 里没有页面不登记的多余项', rows.every((l) => labels.includes(l)), rows.filter((l) => !labels.includes(l)).join(','))
 }
 

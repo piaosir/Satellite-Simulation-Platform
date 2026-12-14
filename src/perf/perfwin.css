@@ -159,7 +159,8 @@
 .sgt-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); cursor: pointer; }
 .sgt-n:hover { color: var(--accent); }
 .sgt-bar { position: relative; height: 9px; background: color-mix(in srgb, var(--border) 45%, transparent); border-radius: var(--r-ctl); cursor: col-resize; touch-action: none; }
-.sgt-bar i { position: absolute; top: 1px; bottom: 1px; min-width: 1.2px; background: var(--accent); border-radius: 1px; }
+.sgt-bar i { position: absolute; top: 1px; bottom: 1px; min-width: 1px; background: var(--accent); }
+.sgt-bar u { position: absolute; bottom: -1px; height: 2px; min-width: 1px; background: var(--warn); }
 .sgt-cur { position: absolute; top: -3px; bottom: -3px; width: 1px; margin-left: -0.5px; background: var(--text); pointer-events: none; }
 .sgt-c { font-family: var(--font-mono); font-size: var(--fs-1); color: var(--text-faint); text-align: right; }
 .swc { display: flex; align-items: center; gap: 6px; padding-top: 5px; --h-ctl: 22px; }

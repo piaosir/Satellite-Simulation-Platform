@@ -37,11 +37,11 @@ function confirm() {
 </script>
 
 <template>
-  <PwDialog :title="title || (polygons ? byLang('从 Polygon 导入', 'Import from Polygon') : '导入标记')" :width="460" @close="emit('close')">
+  <PwDialog :title="title || (polygons ? byLang('导入多边形顶点', 'Import from Polygon') : '导入标记')" :width="460" @close="emit('close')">
     <input class="ci bq search-field" v-model="q" placeholder="搜索：序号、名称或坐标" />
     <section v-if="!polygons" class="po-card">
       <div class="po-ct">点标记</div>
-      <div ref="ptEl" class="bplist mkl" :class="{ painting: P.painting.value }" tabindex="0" title="点一行翻勾选 · 按住拖＝刷选一片 · Shift 点＝连选一段 · Ctrl+A 全选" @keydown="P.onKey">
+      <div ref="ptEl" class="bplist mkl" :class="{ painting: P.painting.value }" tabindex="0" title="单击切换选择，拖动批量选择，Shift 连选，Ctrl+A 全选" @keydown="P.onKey">
         <div class="brow ball" @mousedown="P.onHeadDown">
           <input type="checkbox" :checked="P.allOn()" :indeterminate.prop="P.anyOn() && !P.allOn()" />
           <span class="balln">{{ q.trim() ? '(全选搜索结果)' : '(全选)' }}</span>
@@ -58,7 +58,7 @@ function confirm() {
     </section>
     <section v-if="!polygons" class="po-card">
       <div class="po-ct">地球站</div>
-      <div ref="stEl" class="bplist mkl" :class="{ painting: S.painting.value }" tabindex="0" title="点一行翻勾选 · 按住拖＝刷选一片 · Shift 点＝连选一段 · Ctrl+A 全选" @keydown="S.onKey">
+      <div ref="stEl" class="bplist mkl" :class="{ painting: S.painting.value }" tabindex="0" title="单击切换选择，拖动批量选择，Shift 连选，Ctrl+A 全选" @keydown="S.onKey">
         <div class="brow ball" @mousedown="S.onHeadDown">
           <input type="checkbox" :checked="S.allOn()" :indeterminate.prop="S.anyOn() && !S.allOn()" />
           <span class="balln">{{ q.trim() ? '(全选搜索结果)' : '(全选)' }}</span>
@@ -75,8 +75,8 @@ function confirm() {
       </div>
     </section>
     <section class="po-card">
-      <div class="po-ct" :title="trajNote">{{ polygons ? 'Polygon' : '航迹' }}</div>
-      <div ref="trEl" class="bplist mkl" :class="{ painting: T.painting.value }" tabindex="0" :title="polygons ? byLang('每个顶点一行', 'One row per vertex') : '整条勾选，导入时每个航点一行 · 按住拖＝刷选一片 · Shift 点＝连选一段 · Ctrl+A 全选'" @keydown="T.onKey">
+      <div class="po-ct" :title="trajNote">{{ polygons ? '多边形区域（Polygon）' : '航迹' }}</div>
+      <div ref="trEl" class="bplist mkl" :class="{ painting: T.painting.value }" tabindex="0" :title="polygons ? byLang('每个顶点一行', 'One row per vertex') : '按航迹选择，每个航点导入为一行。拖动批量选择，Shift 连选，Ctrl+A 全选'" @keydown="T.onKey">
         <div class="brow ball" @mousedown="T.onHeadDown">
           <input type="checkbox" :checked="T.allOn()" :indeterminate.prop="T.anyOn() && !T.allOn()" />
           <span class="balln">{{ q.trim() ? '(全选搜索结果)' : '(全选)' }}</span>
@@ -90,7 +90,7 @@ function confirm() {
           <span class="pbnm" :title="r.name" data-i18n-skip>{{ r.name }}</span>
           <span class="bll" data-i18n-skip>{{ polygons ? byLang(r.n + ' 个顶点', r.n + ' vertices') : kindOf(r) + ' · ' + r.n }}</span>
         </div>
-        <div v-if="!trRows.length" class="empty">{{ polygons ? (paths.length ? byLang('无匹配 Polygon。', 'No matching polygons.') : byLang('暂无 Polygon。', 'No polygons.')) : (trajs.length ? '无匹配航迹' : '暂无航迹。') }}</div>
+        <div v-if="!trRows.length" class="empty">{{ polygons ? (paths.length ? byLang('无匹配的多边形。', 'No matching polygons.') : byLang('暂无多边形。', 'No polygons.')) : (trajs.length ? '无匹配航迹' : '暂无航迹。') }}</div>
       </div>
     </section>
     <template #foot>

@@ -1,7 +1,6 @@
 // 影像瓦片离线包：把 NASA BMNG 500m 原生 8 分幅切成 resources/imagery/bmng 下的 EPSG:4326 金字塔。
 //
-// 用法（需在装了 electron 的仓库里跑，走的是 Electron 的 nativeImage —— 本机没有 sharp/ImageMagick/PIL，
-// 也刻意不为此引入构建期依赖）：
+// L0–L6 用 Electron nativeImage。L7 用 sharp 跨分幅取样，需约 10 GB 临时空间。
 //     npm run imagery:tiles              # 缺源图时自动下载（400 MB）再切
 //     npm run imagery:tiles -- --max 6   # 只切到 L6（88 MB，海岸线已可辨，装机包小得多）
 //
@@ -19,13 +18,14 @@
 //   上取不到邻片像素，退化为边缘复制 —— 那 4 条线上的效果等同于「没有 gutter」，不会更差。
 import { app, nativeImage } from 'electron'
 import fs from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SRCDIR = path.join(ROOT, '.imagery-src')          // 中间产物：切完可删，已进 .gitignore
 const OUT = path.join(ROOT, 'resources', 'imagery', 'bmng')
-const BASE_URL = 'https://eoimages.gsfc.nasa.gov/images/imagerecords/73000/73751/world.topo.bathy.200407.3x21600x21600.'
+const BASE_URL = 'https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/bmng-topography-bathymetry/july/world.topo.bathy.200407.3x21600x21600.'
 const QUADS = [['A1', -180, 90], ['A2', -180, 0], ['B1', -90, 90], ['B2', -90, 0],
                ['C1', 0, 90], ['C2', 0, 0], ['D1', 90, 90], ['D2', 90, 0]]
 
@@ -33,7 +33,8 @@ const TS = 512, G = 1, IMG = TS + 2 * G       // 512 内容 + 两边各 1 px gut
 const res = (z) => 0.5625 / 2 ** z
 const span = (z) => TS * res(z)
 const argOf = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ? Number(process.argv[i + 1]) : d }
-const MAXZ = Math.max(0, Math.min(7, argOf('max', 7)))
+const maxRequested = Math.max(0, Math.min(7, argOf('max', 7)))
+const MAXZ = Math.min(6, maxRequested)
 const Q = Math.max(40, Math.min(100, argOf('q', 85)))
 
 async function fetchSources() {
@@ -94,7 +95,7 @@ app.whenReady().then(async () => {
     const WW = Math.round(360 / res(4)), WH = Math.round(180 / res(4))
     const world = Buffer.alloc(WW * WH * 4)
 
-    console.log('\n逐分幅切 L5–L7（片跨度整除 90°，不跨分幅）：')
+    console.log('\n逐分幅切 L5–L6（片跨度整除 90°，不跨分幅）：')
     for (const [name, lon0, lat1] of QUADS) {
       const img = nativeImage.createFromPath(path.join(SRCDIR, name + '.jpg'))
       const { width: sw, height: sh } = img.getSize()
@@ -147,6 +148,13 @@ app.whenReady().then(async () => {
       credit: 'NASA Earth Observatory · Blue Marble Next Generation (topo+bathy, 2004-07)',
       source: 'world.topo.bathy.200407.3x21600x21600', grid: 'EPSG:4326 / GIBS', tiles: cn
     }, null, 2))
+    if (maxRequested === 7) {
+      const result = spawnSync(process.env.npm_node_execpath || 'node', [path.join(ROOT, 'scripts/extend-bmng.mjs')], {
+        stdio: 'inherit', windowsHide: true
+      })
+      if (result.error) throw result.error
+      if (result.status !== 0) throw Error('L7 生成失败')
+    }
     console.log(`\n源图留在 ${SRCDIR}（切完可删，已进 .gitignore）`)
   } catch (e) {
     console.error('\n失败：', e.message)

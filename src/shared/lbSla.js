@@ -148,6 +148,9 @@ export function num(v) {
 }
 
 // 固定小数位（不做单位换档）。null → 空串。
+const availText = value => fixed(value, value > 99.999 && value < 100 ? 5 : 3)
+const outageText = value => fixed(value, value > 0 && value < 1 ? 6 : 0)
+
 export function fixed(v, dec) {
   const n = num(v)
   return n === null ? '' : n.toFixed(dec === undefined || dec === null ? 2 : dec)
@@ -235,14 +238,17 @@ export function slaSamplesFor(o) {
   const up = num(o.up), dn = num(o.dn)
   const single = o.single === 'up' || o.single === 'dn' ? o.single : ''
   const out = []
-  for (const S of AVAIL_TIERS) {
-    if (single === 'up') { out.push({ tag: String(S), tier: S, up: S, dn }) ; continue }
-    if (single === 'dn') { out.push({ tag: String(S), tier: S, up, dn: S }); continue }
+  const visibility = num(o.visibility) ?? 1
+  for (const tier of AVAIL_TIERS) {
+    if (!(visibility > 0) || tier >= 100 * visibility - 1e-10) continue
+    const S = tier / visibility
+    if (single === 'up') { out.push({ tag: String(tier), tier, up: S, dn }) ; continue }
+    if (single === 'dn') { out.push({ tag: String(tier), tier, up, dn: S }); continue }
     // 同站回环：A = min(上行, 下行)，要恰为该档就是两侧同取 S（与建议值同一模型；乘积模型解出的
     // up = dn = √S 在 min 口径下是更高一档，档位表与着色参照就都对不上建议值）
-    if (o.sameSite) { out.push({ tag: String(S), tier: S, up: S, dn: S }); continue }
+    if (o.sameSite) { out.push({ tag: String(tier), tier, up: S, dn: S }); continue }
     const k = splitUnavailability(up, dn, S)
-    if (k) out.push({ tag: String(S), tier: S, up: k.up, dn: k.dn })
+    if (k) out.push({ tag: String(tier), tier, up: k.up, dn: k.dn })
   }
   if (!out.length) return out
   // 晴空样本：两侧 100%（引擎 p = 0 即晴天）。ACM 峰值档要的正是这一份的 Es/N₀。
@@ -263,7 +269,7 @@ export function slaChainSamplesFor(avails, fixedFactor = 1) {
   const allClear = a.length > 0 && a.every((v) => v >= 100)
   for (const S of AVAIL_TIERS) {
     const rainTarget = S / fixedFactor
-    if (rainTarget > 100 + 1e-10) continue
+    if (rainTarget >= 100 - 1e-10) continue
     if (allClear) { out.push({ tag: String(S), tier: S, avail: 100 * Math.pow(Math.min(100, rainTarget) / 100, 1 / a.length) }); continue }
     const k = solveChainK(avails, Math.min(100, rainTarget))
     if (k !== null) out.push({ tag: String(S), tier: S, k })
@@ -630,19 +636,32 @@ export function sameSite(data, params) {
  */
 export function slaLoopback(slaParams, data, params) {
   const sp = slaParams || {}
-  return !!num(sp.loopback) && sameSite(data, params)
+  return data?.sameSitePropagation === true || (!!num(sp.loopback) && sameSite(data, params))
 }
 
 /**
  * 着色参照：扫描给的「最高可行档」是【传播域 · 年口径】的，采用值是综合域（且可能是月口径），
  * 两者得换到同一个域才可比。
  */
-function refTier(tier, toWm, factor, fixedFactor = 1) {
-  const t = num(tier)
-  if (t === null) return null
-  const rain = fixedFactor > 0 ? worstMonthAvail(Math.min(100, t / fixedFactor)) : 0
-  const v = toWm ? rain === null ? null : rain * fixedFactor : t
-  return v === null ? null : v * (factor === null || factor === undefined ? 1 : factor)
+// P.841 的输入是每一条传播路径的年超越率。几何和设备因子不参与换算。
+function combinePaths(paths, fixed, same) {
+  if (!paths.length || paths.some(a => a == null)) return null
+  return fixed * (same ? Math.min(...paths) : paths.reduce((v, a) => v * (a / 100), 100))
+}
+
+export function scanAvailability(row, monthly) {
+  const tier = num(row?.tier)
+  if (tier === null || !monthly) return tier
+  const paths = row.rainAvails ?? [num(row.up), num(row.dn)].filter(a => a !== null)
+  const fixed = num(row.fixedFactor) ?? 1
+  const same = row.sameSitePropagation || (paths.length === 2 && paths.every(a => Math.abs(a * fixed - tier) < 1e-9))
+  return combinePaths(paths.map(worstMonthAvail), fixed, same)
+}
+
+function refTier(out, toWm) {
+  const row = out.scanRows.find(r => r && num(r.tier) === out.feasibleTier)
+  const v = scanAvailability(row, toWm)
+  return v === null ? null : v * out.eqFactor
 }
 
 /** 算式自检：写出来的式子代入自己给的数，结果得等于建议值。差得过大就不摆这个式子。 */
@@ -789,7 +808,12 @@ export function deriveSla(ctx) {
     const avHead = isVis ? AV_LABEL.vis : AV_LABEL.prop
     // ★ 最坏月折算只对【传播】那一份做：P.841 是降雨时间百分比的经验式，星间互视是几何量、
     //   设备可用度本就是长期平均，两者都不折算。
-    const toWm = monthly && !isVis
+    const fixedFactor = e2e ? chainSpaceFactor(data) : (num(data.exact?.visibilityFactor ?? data.visibilityFactor) ?? 1)
+    const same = !e2e && slaLoopback(sp, data, params)
+    const up = availOf(data, params, 'uplinkAvailability', 'uplinkAvailabilityResult')
+    const dn = availOf(data, params, 'rxDownlinkAvailability', 'downlinkAvailabilityResult')
+    const paths = e2e ? chainHopAvails(data) : rm === 'uplink' ? [up] : rm === 'downlink' ? [dn] : [up, dn]
+    const toWm = monthly && !isVis && paths.length > 0
     let sys = num(data.systemAvailabilityResult)
     if (sys !== null) {
       // 传播可用度（引擎那一份）的依据：上下行两侧怎么乘出来的
@@ -797,40 +821,39 @@ export function deriveSla(ctx) {
       if (e2e) {
         const av = chainAvails(data)
         if (av.length > 1) {
-          av.forEach((v, i) => { if (i) propBasis.push(P('×')); propBasis.push(P(v.toFixed(3) + ' %')) })
-          propBasis.push(P('='), P(sys.toFixed(3) + ' %'))
-        } else propBasis.push(P(sys.toFixed(3) + ' %'))
+          av.forEach((v, i) => { if (i) propBasis.push(P('×')); propBasis.push(P(availText(v) + ' %')) })
+          propBasis.push(P('='), P(availText(sys) + ' %'))
+        } else propBasis.push(P(availText(sys) + ' %'))
       } else if (rm === 'uplink' || rm === 'downlink' || isVis) {
-        propBasis.push(P(sys.toFixed(3) + ' %'))
+        propBasis.push(P(availText(sys) + ' %'))
       } else {
-        const up = availOf(data, params, 'uplinkAvailability', 'uplinkAvailabilityResult')
-        const dn = availOf(data, params, 'rxDownlinkAvailability', 'downlinkAvailabilityResult')
         if (up !== null && dn !== null) {
           // 同站回环（场景参数勾了「同站回环」且发收站同一坐标）：两侧的雨衰是【同一场雨】，不是两件独立的事，
           // 相乘会把可用度压低一倍不可用度。此时 A = min(上行, 下行)；档位扫描的样本同一模型（两侧同取该档）。
-          if (slaLoopback(sp, data, params)) {
-            sys = Math.min(up, dn)
-            propBasis.push(PG('min('), AV_LABEL.up, P(up.toFixed(3) + ' %,'), AV_LABEL.dn, P(dn.toFixed(3) + ' %)'),
-              P('='), P(sys.toFixed(3) + ' %'))
+          if (same) {
+            sys = Math.min(up, dn) * fixedFactor
+            propBasis.push(PG('min('), AV_LABEL.up, P(availText(up) + ' %,'), AV_LABEL.dn, P(availText(dn) + ' %)'),
+              P('='), P(availText(sys) + ' %'))
           } else {
-            propBasis.push(AV_LABEL.up, P(up.toFixed(3) + ' %'), P('×'), AV_LABEL.dn, P(dn.toFixed(3) + ' %'),
-              P('='), P(sys.toFixed(3) + ' %'))
+            propBasis.push(AV_LABEL.up, P(availText(up) + ' %'), P('×'), AV_LABEL.dn, P(availText(dn) + ' %'),
+              P('='), P(availText(sys) + ' %'))
           }
-        } else propBasis.push(P(sys.toFixed(3) + ' %'))
+        } else propBasis.push(P(availText(sys) + ' %'))
       }
-      // 最坏月：把上面算出的年口径整体折一次（端到端也是先把各星地跳乘完再折——P.841 是对
-      // 单站降雨统计的经验式，逐跳折算再相乘会把保守叠两次；这一步是近似）。
-      if (toWm) {
-        const fixed = e2e ? chainSpaceFactor(data) : 1
-        const wmRain = fixed > 0 ? worstMonthAvail(Math.min(100, sys / fixed)) : null
-        const wm = fixed === 0 ? 0 : wmRain === null ? null : wmRain * fixed
-        if (wm !== null) {
-          // 依据列换成折算那一步：年口径那个数就摆在式子里（档位表的「档位」列仍是它）
+      if (toWm || (!e2e && !isVis && fixedFactor !== 1)) {
+        const values = toWm ? paths.map(worstMonthAvail) : paths
+        const combined = combinePaths(values, fixedFactor, same)
+        if (combined !== null) {
+          sys = combined
           propBasis.length = 0
-          propBasis.push(P('100 − Q(p) × ' + probability.exceedance(fixed > 0 ? sys / fixed : 100).toPrecision(6)))
-          if (fixed !== 1) propBasis.push(P('×'), P((fixed * 100).toFixed(3) + ' %'))
-          propBasis.push(P('='), P(wm.toFixed(3) + ' %'))
-          sys = wm
+          if (same && paths.length > 1) propBasis.push(PG('min('))
+          paths.forEach((a, i) => {
+            if (i) propBasis.push(P(same ? ',' : '×'))
+            propBasis.push(P(toWm ? '(100 − Q(p) × ' + probability.exceedance(a).toPrecision(6) + ') %' : availText(a) + ' %'))
+          })
+          if (same && paths.length > 1) propBasis.push(P(')'))
+          if (fixedFactor !== 1) propBasis.push(P('×'), P((fixedFactor * 100).toFixed(5) + ' %'))
+          propBasis.push(P('='), P(availText(sys) + ' %'))
         }
       }
       // 传播之外的因子（设备 / 空间段 / 地面段）。一项都没有时不出「传播可用度」那一行 ——
@@ -843,19 +866,19 @@ export function deriveSla(ctx) {
       // 取标准档这一步也写进依据：算出来 99.770 %、建议值却给 99.700 %，不写「→」两个数对不上账。
       // ★ 够不着最低标准档时不留空：向下取到 0.1 % —— 空一格的条款表交不出去。
       const tier = availTierOf(comp)
-      const snapStep = (v) => (tier !== null && tier.toFixed(3) !== v.toFixed(3) ? [P('→'), P(tier.toFixed(3) + ' %')] : [])
+      const snapStep = (v) => (tier !== null && availText(tier) !== availText(v) ? [P('→'), P(availText(tier) + ' %')] : [])
       if (out.eqParts.length) {
         put(avKey, { basis: propBasis.concat(failParts), suggest: sys })
-        const cb = [avHead, P(sys.toFixed(3) + ' %')]
+        const cb = [avHead, P(availText(sys) + ' %')]
         for (const f of out.eqParts) {
           cb.push(P('×'))
           if (AV_LABEL[f.key]) cb.push(AV_LABEL[f.key])
-          cb.push(P(f.pct.toFixed(3) + ' %'))
+          cb.push(P(availText(f.pct) + ' %'))
         }
-        cb.push(P('='), P(comp.toFixed(3) + ' %'))
-        put('sysAvail', { basis: cb.concat(snapStep(comp), failParts), suggest: tier, ref: refTier(out.feasibleTier, toWm, out.eqFactor, e2e ? chainSpaceFactor(data) : 1) })
+        cb.push(P('='), P(availText(comp) + ' %'))
+        put('sysAvail', { basis: cb.concat(snapStep(comp), failParts), suggest: tier, ref: refTier(out, toWm) })
       } else {
-        put('sysAvail', { basis: propBasis.concat(snapStep(comp), failParts), suggest: tier, ref: refTier(out.feasibleTier, toWm, 1, e2e ? chainSpaceFactor(data) : 1) })
+        put('sysAvail', { basis: propBasis.concat(snapStep(comp), failParts), suggest: tier, ref: refTier(out, toWm) })
       }
       // 依据列在 slaRows 里按【采用可用度】现拼：这一行的值就是从那个数算出来的，
       // 依据写着算出来的系统可用度、值却按取档后的那一档给，两个数对不上账
@@ -1234,6 +1257,8 @@ export function slaRows(derived, rowSla, params, fmt, en) {
     if (v === null || v === undefined || v === '') return ''
     if (it.kind === 'text') return String(v)
     if (it.qty) return fmtScaled(v * (factor || 1))
+    if (it.group === 'avail' && it.unit === '%') return availText(v)
+    if (it.derived === 'outage') return outageText(v)
     return fixed(v, it.dec)
   }
   // 考核周期：年 / 最坏月。条款名与中断上限的分母都跟着它走。
@@ -1274,8 +1299,8 @@ export function slaRows(derived, rowSla, params, fmt, en) {
       const { unit, factor } = partsOf(Object.assign({}, it, { suggest }))
       let basis = it.basis || []
       if (it.derived === 'outage' && availEff !== null && !it.bad) {
-        basis = [P('(100 − ' + availEff.toFixed(3) + ') / 100 × ' + Math.round(periodMin)),
-          P('='), P(fixed(suggest, 0) + ' min')]
+        basis = [P('(100 − ' + availText(availEff) + ') / 100 × ' + Math.round(periodMin)),
+          P('='), P(outageText(suggest) + ' min')]
       }
       if (!basis.length) basis = [P('—')]
       rows.push({
@@ -1309,8 +1334,7 @@ export function slaScanReportRows(derived) {
   const f = (typeof d.eqFactor === 'number' && isFinite(d.eqFactor) && d.eqFactor > 0) ? d.eqFactor : 1
   const per = d.monthly ? MIN_PER_MONTH : MIN_PER_YEAR
   const rows = ((d.scanRows || []).filter((r) => r && r.tag !== 'clear')).map((r) => {
-    const t = num(r.tier)
-    const base = t === null ? null : (d.monthly ? worstMonthAvail(t) : t)
+    const base = scanAvailability(r, d.monthly)
     const comp = base === null ? null : base * f
     return Object.assign({}, r, { comp, outage: comp === null ? null : (100 - comp) / 100 * per })
   })

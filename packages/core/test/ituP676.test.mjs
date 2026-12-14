@@ -212,7 +212,7 @@ for (const [group, m] of errors) ok(group, m.bad === 0, JSON.stringify(m))
     // Below 5° the published standard profile is independent of the requested CCDF.
     for (const p of [0, 5]) {
       const a = at(p, 4.999), b = at(p, 5)
-      const reference = p676.slantPathLayered(site.f, 4.999, site.hsKm, 100)
+      const reference = p676.slantPathLayered(site.f, require('../utils/itu/p618scint.js').gasElevation(4.999,site.hsKm), site.hsKm, 100)
       ok(`P.676 分层 / 统计法适用边界 p=${p}`, a.A === reference.A && b.method === 'annex2-stat')
     }
     // 广州 Ka 20 GHz 晴空：旧口径（ρ90 干端）只有 ~0.41 dB @ 62.7°；新口径用 V(50%) 中值

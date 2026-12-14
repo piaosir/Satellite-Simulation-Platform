@@ -66,34 +66,34 @@ function add() {
 </script>
 
 <template>
-  <AppDialog title="从星座取壳层" :width="880" flush @close="emit('close')">
+  <AppDialog title="从星座选择轨道壳层" :width="880" flush @close="emit('close')">
     <div class="sp-dlg">
 
       <div class="sp-bar">
         <select class="ci src" :value="source" @change="emit('set-source', $event.target.value)">
-          <option value="all">全量在轨目录</option>
-          <option value="live">当前在场卫星</option>
+          <option value="all">在轨卫星目录</option>
+          <option value="live">当前场景卫星</option>
         </select>
-        <input class="ci q search-field" v-model="q" placeholder="筛选：星座 / 卫星名 / NORAD" />
-        <label class="tolb">归并容差<input class="ci n" type="number" step="10" min="1" v-model.number="tol" /><i>km</i></label>
+        <input class="ci q search-field" v-model="q" placeholder="搜索：星座 / 卫星名 / NORAD" />
+        <label class="tolb" title="按平均轨道高度分组时，相邻分组中心之间允许的最小高度差">最小分层间距<input class="ci n" type="number" step="10" min="1" v-model.number="tol" /><i>km</i></label>
         <span role="radiogroup" class="seg sm">
           <button type="button" role="radio" :aria-checked="!!(sortBy === 'alt')" class="sg" :class="{ on: sortBy === 'alt' }" @click="sortBy = 'alt'">按高度</button>
-          <button type="button" role="radio" :aria-checked="!!(sortBy === 'n')" class="sg" :class="{ on: sortBy === 'n' }" @click="sortBy = 'n'">按星数</button>
+          <button type="button" role="radio" :aria-checked="!!(sortBy === 'n')" class="sg" :class="{ on: sortBy === 'n' }" @click="sortBy = 'n'">按卫星数</button>
         </span>
-        <span class="cnt">{{ pool.length }} 星 · {{ rows.length }} 层</span>
+        <span class="cnt">{{ pool.length }} 颗卫星 · {{ rows.length }} 层</span>
       </div>
 
       <div class="sp-head">
-        <span class="c-ck"></span><span class="c-alt">高度 (km)</span><span class="c-n">星数</span>
-        <span class="c-inc">倾角</span><span class="c-grp">星座</span>
+        <span class="c-ck"></span><span class="c-alt" title="壳层高度取组内平均轨道高度的中位数，± 后为最高与最低轨道高度之差的一半">壳层高度 (km)</span><span class="c-n">卫星数</span>
+        <span class="c-inc">轨道倾角</span><span class="c-grp">星座</span>
       </div>
       <div class="sp-body">
         <div v-if="loading" class="sp-empty">加载中…</div>
-        <div v-else-if="!rows.length" class="sp-empty">没有可归并的卫星。</div>
+        <div v-else-if="!rows.length" class="sp-empty">暂无匹配的卫星。</div>
         <template v-for="r in rows" :key="r.altKm">
           <div class="sp-row" :class="{ on: sel.has(r.altKm) }" @click="toggle(r)">
             <span class="c-ck"><input type="checkbox" :checked="sel.has(r.altKm)" @click.stop @change="toggle(r)" /></span>
-            <i class="tri" :class="{ open: exp.has(r.altKm) }" :title="`列出该层的 ${r.n} 颗星`" @click.stop="toggleExp(r)"><Icon name="chevron-right" :size="12" /></i>
+            <i class="tri" :class="{ open: exp.has(r.altKm) }" :title="`查看该壳层的 ${r.n} 颗卫星`" @click.stop="toggleExp(r)"><Icon name="chevron-right" :size="12" /></i>
             <span class="c-alt">{{ r.altKm.toFixed(1) }}<em v-if="r.hiKm - r.loKm >= 1">±{{ ((r.hiKm - r.loKm) / 2).toFixed(0) }}</em></span>
             <span class="c-n">{{ r.n }}</span>
             <span class="c-inc">{{ incText(r) }}</span>
@@ -101,8 +101,8 @@ function add() {
               <span v-for="g in r.groups.slice(0, 3)" :key="g.name" class="gchip">{{ g.name }}<i>{{ g.n }}</i></span>
               <span v-if="r.groups.length > 3" class="gmore">+{{ r.groups.length - 3 }}</span>
             </span>
-            <span v-if="r.eccMax >= 0.05" class="ecc" :title="`层内最大偏心率 ${r.eccMax}`">e {{ r.eccMax.toFixed(2) }}</span>
-            <span v-if="inLib(r.altKm)" class="lib">已在库</span>
+            <span v-if="r.eccMax >= 0.05" class="ecc" :title="`壳层内最大轨道偏心率 ${r.eccMax}`">e {{ r.eccMax.toFixed(2) }}</span>
+            <span v-if="inLib(r.altKm)" class="lib">已添加</span>
           </div>
           <div v-if="exp.has(r.altKm)" class="sp-sats">
             <div v-for="s in r.sats.slice(0, SAT_CAP)" :key="s.noradId || s.name" class="sp-sat">
@@ -112,16 +112,16 @@ function add() {
               <span class="s-alt">{{ s.altKm.toFixed(1) }}</span>
               <span class="s-inc">{{ Number.isFinite(s.incDeg) ? s.incDeg.toFixed(1) + '°' : '' }}</span>
             </div>
-            <div v-if="r.sats.length > SAT_CAP" class="sp-more">共 {{ r.n }} 颗 · 列出前 {{ SAT_CAP }}</div>
+            <div v-if="r.sats.length > SAT_CAP" class="sp-more">共 {{ r.n }} 颗卫星 · 显示前 {{ SAT_CAP }} 颗</div>
           </div>
         </template>
       </div>
 
     </div>
     <template #footer>
-      <span class="adlg-ft-l"><button type="button" class="btn ghost" @click="selAll">全选</button><button type="button" class="btn ghost" @click="selNone">全不选</button><span class="cnt sel">已选 {{ sel.size }} 层</span></span>
+      <span class="adlg-ft-l"><button type="button" class="btn ghost" @click="selAll">全选</button><button type="button" class="btn ghost" @click="selNone">取消全选</button><span class="cnt sel">已选 {{ sel.size }} 层</span></span>
       <button type="button" class="btn" @click="emit('close')">取消</button>
-      <button type="button" class="btn primary" :disabled="!sel.size" @click="add">加入壳层</button>
+      <button type="button" class="btn primary" :disabled="!sel.size" @click="add">添加壳层</button>
     </template>
   </AppDialog>
 </template>

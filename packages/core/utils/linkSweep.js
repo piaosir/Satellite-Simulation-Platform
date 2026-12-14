@@ -84,7 +84,7 @@ function _autoGeo(enabled, axes) {
       const height = rx ? 'rxAltitude' : 'altitude';
       // 显式扫描的雨强、海拔是自变量，即使为 0 也不得被另一轴的地理联动覆盖。
       if (!swept.has(rate)) link[rate] = String(rainRateAt(null, lat, lon));
-      if (!swept.has(height)) link[height] = String(altitudeAt(null, lat, lon));
+      if (!swept.has(height)) link[height] = String(altitudeAt(null, lat, lon, link.altitudeUnit));
     }
   };
 }
@@ -505,7 +505,7 @@ function sweepLink2D(spec, hooks) {
           }
           if (series.siteAltitude) {
             const v = _num(rxSide ? link.rxAltitude : link.altitude);
-            series.siteAltitude[idx] = (v === null) ? NaN : v;
+            series.siteAltitude[idx] = v === null ? NaN : (link.altitudeUnit === 'km' ? v : v / 1000);
           }
         }
         // 不在覆盖内：整格留白，连引擎都不跑。放在站址地理量写入之后——降雨率/海拔是纯地理场，
@@ -623,6 +623,9 @@ function scanSlaTiers(spec) {
         try { r = chainMod.computeLinkChain(c); } catch (e) { r = { success: false, message: e && e.message }; }
         push({
           tag: s.tag, tier: _num(s.tier), up: null, dn: null,
+          rainAvails: (r?.data?.hops || []).filter(h => ['up','down'].includes(h.type)).map(h => _num(h.availabilityResult)),
+          fixedFactor: (r?.data?.hops || []).filter(h => ['isl','laser'].includes(h.type))
+            .reduce((a,h) => a * (_num(h.availabilityResult) ?? 100) / 100, 1),
           ok: !!(r && r.success && r.data), message: (r && r.success) ? '' : ((r && r.message) || '计算失败'),
           data: (r && r.success && r.data) ? pick(r.data) : null
         });
@@ -659,6 +662,8 @@ function scanSlaTiers(spec) {
       push({
         tag: s.tag, tier: _num(s.tier),
         up: writeUp ? up : null, dn: writeDn ? dn : null,
+        sameSitePropagation: r?.data?.sameSitePropagation,
+        fixedFactor: r?.data?.exact?.visibilityFactor ?? r?.data?.visibilityFactor ?? 1,
         ok: !!(r && r.success && r.data), message: (r && r.success) ? '' : ((r && r.message) || '计算失败'),
         data: (r && r.success && r.data) ? pick(r.data) : null
       });

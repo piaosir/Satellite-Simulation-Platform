@@ -76,10 +76,10 @@ export function overlayAt(x, t) {
   for (const tab of ov) if (evalTable(tab, ms)) return tab
   return null
 }
-function ovPv(o, ms) {
+function ovPv(o, ms, edgeTolMs) {
   const ov = overlaysOf(o)
   if (!ov) return null
-  for (const tab of ov) { const r = evalTable(tab, ms); if (r) return wrap(r) }
+  for (const tab of ov) { const r = evalTable(tab, ms, edgeTolMs); if (r) return wrap(r) }
   return null
 }
 
@@ -95,14 +95,14 @@ function fixPv(f, g) {
 }
 
 // 通用取位。t 可以是 Date 或 UTC 毫秒。任何情况下都不抛。
-export function posAt(x, t) {
+export function posAt(x, t, edgeTolMs) {
   const o = propOf(x)
   if (!o) return null
   if (o.__fix) return fixPv(o.__fix, sat.gstime(t instanceof Date ? t : new Date(Number(t))))
   const ms = t instanceof Date ? t.getTime() : Number(t)
-  const ov = ovPv(o, ms)
+  const ov = ovPv(o, ms, edgeTolMs)
   if (ov) return ov
-  if (o.__ephem) return wrap(evalTable(o, ms))
+  if (o.__ephem) return wrap(evalTable(o, ms, edgeTolMs))
   const d = t instanceof Date ? t : new Date(ms)
   let pv
   try { pv = sat.propagate(o, d) } catch { return null }

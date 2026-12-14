@@ -6,22 +6,22 @@
 //     同偏移全球同色（中国、蒙古东部、西澳、菲律宾都是 +8 的绿）；
 //   · 半点 / 45 分区（印度、伊朗、尼泊尔、查塔姆…）用上下两个整点色的 45° 斜纹；
 //   · 时区界是暖褐细线，航海带分界更细更浅，国际日期变更线是深色粗线。
-// 色值取自 CIA 2021 矢量原图（逐区采样）；青灰略调冷，与沙黄、绿在屏幕上拉开。
+// 沿用原有四色顺序，压低海带对比度，青灰与沙黄、绿在屏幕上拉开。
 
 import { relLum } from '../labelHalo.js'
 
 export const TZ_HUE4 = [
-  { land: '#C8D088', sea: '#DCE2C4' },   // ≡0 鼠尾草绿（UTC、±4、±8、±12）
-  { land: '#E4C88C', sea: '#F2E6C8' },   // ≡1 沙黄
-  { land: '#E0A480', sea: '#F2D4BE' },   // ≡2 赤陶
-  { land: '#9FB8BE', sea: '#CEDBDD' }    // ≡3 青灰
+  { land: '#C0CD91', sea: '#E6ECDB' },   // ≡0 鼠尾草绿（UTC、±4、±8、±12）
+  { land: '#E8C98F', sea: '#F6EEDA' },   // ≡1 沙黄
+  { land: '#DFA47F', sea: '#F5E4D8' },   // ≡2 赤陶
+  { land: '#A1BDC3', sea: '#E1EBED' }    // ≡3 青灰
 ]
 
 // 线与字的两档墨色：
 //   paper —— 时区色块铺着（浅色纸图）时：暖褐线、深褐字、白套边（CIA 图的体例）；
 //   dark  —— 色块关着、底下是影像或深色陆地时：浅色线与字、深套边（halo null = 用渲染器自己的深底套边）。
 export const TZ_INK = {
-  paper: { land: '#7A5A46', sea: '#B09A84', idl: '#2B2320', text: '#3A2C22', sub: '#5E4A3C', halo: 'rgba(255,255,255,0.88)', hi: '#1F1915' },
+  paper: { land: '#865E48', sea: '#BBAC99', idl: '#2B2320', text: '#282824', sub: '#453C33', halo: 'rgba(255,254,248,0.56)', hi: '#44362B' },
   dark: { land: '#F2C49B', sea: '#C9B49E', idl: '#FFE2C2', text: '#FFE2C2', sub: '#F2D3B3', halo: null, hi: '#FFFFFF' }
 }
 export const TZ_DARK_LUM = 0.2   // 陆地底色相对亮度低于它算深底（与地图注记墨色分档同一判据量级）
@@ -29,7 +29,7 @@ export const TZ_DARK_LUM = 0.2   // 陆地底色相对亮度低于它算深底�
 export const tzInkFor = (imagery, landHex, fillAlpha) =>
   (fillAlpha >= 0.5 ? TZ_INK.paper : imagery || relLum(landHex) < TZ_DARK_LUM ? TZ_INK.dark : TZ_INK.paper)
 
-export const TZ_W = { land: 1.0, sea: 0.6, idl: 2.0, hi: 1.5, hover: 2.0 }   // 线宽（CSS px）
+export const TZ_W = { land: 0.87, sea: 0.48, idl: 1.9, hi: 1.32, hover: 1.08 }   // 线宽（CSS px）
 export const TZ_STRIP_H = 18                                                // 2D 时区条高（CSS px）
 
 const hexRgb = (h) => { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255] }
@@ -49,3 +49,12 @@ export function tzFillColor(off, k) {
 }
 // 时区条格子的底色：该航海带的浅调
 export const tzBandColor = (h) => hueAt(h).sea
+
+// 两色向中间色收拢，保留相邻整点色的方向和均值。
+export const TZ_PERIOD = 7
+export function tzPaint(off, k) {
+  const c = tzFillColor(off, k)
+  if (!c.hatch) return c
+  return { color: mixHex(c.color, c.flat, .39), hatch: mixHex(c.hatch, c.flat, .39), flat: c.flat }
+}
+export const supportsTzStrips = kind => ['equirect', 'mercator', 'equalEarth', 'robinson'].includes(kind)

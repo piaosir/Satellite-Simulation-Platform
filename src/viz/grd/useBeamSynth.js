@@ -986,7 +986,7 @@ export function useBeamSynth({ grd, getPolys, livePos, appAlert, refresh }) {
   function clearBeams() { if (!beams.value.length) return; pushUndo(); beams.value = []; refresh() }
   function hexFill() {
     const pg = polysOf().find((x) => x.id === p.polyId && x.pts && x.pts.length >= 3)
-    if (!pg) { appAlert('未选择 Polygon。'); return }
+    if (!pg) { appAlert('未选择多边形。'); return }
     const node = satNode()
     if (!node) { appAlert('未选择卫星。'); return }
     const pos = livePos(node)
@@ -999,7 +999,7 @@ export function useBeamSynth({ grd, getPolys, livePos, appAlert, refresh }) {
     if (!(sp > 0)) { appAlert('间距无效：须为大于 0 的角度值（Auto = 波束宽度）'); return }
     // 高斯组：间距按真实离轴角铺（Auto = θ3 才真是相邻 −3 dB 交叠）；多馈源 / 相控阵照旧 az/el 平面
     const centers = hexFillCenters({ satLon: pos.lon, satLat: pos.lat || 0, altKm: pos.altKm, polyPts: pg.pts, spacing: sp, metric: trueMetric() ? 'true' : 'azel' })
-    if (!centers.length) { appAlert('该 Polygon 内没有布下任何波束中心：间距可能大于区域尺寸'); return }
+    if (!centers.length) { appAlert('所选多边形内没有波束中心。'); return }
     const aw = activeWidth()
     pushUndo()
     for (const c of centers) beams.value.push({ id: newId('bs'), lon: c.lon, lat: c.lat, thX: aw.thX, thY: aw.thY, rot: aw.rot, settingId: aw.id })
@@ -1218,7 +1218,7 @@ export function useBeamSynth({ grd, getPolys, livePos, appAlert, refresh }) {
       }
     } else if (g.mode === 'shaped') {
       const pgs = polysForP(g.p)
-      if (!pgs.length) { appAlert(`赋形组「${name}」未选择 Polygon。`); return null }
+      if (!pgs.length) { appAlert(`赋形组「${name}」未选择多边形。`); return null }
       const sf = g.p.simSame !== false ? Number(g.p.fGHz) : Number(g.p.fSim)
       const t3 = shapedTh3Of(g.p, sf)
       if (!(t3 > 0)) { appAlert('成分波束宽度无效。'); return null }
@@ -1247,7 +1247,7 @@ export function useBeamSynth({ grd, getPolys, livePos, appAlert, refresh }) {
       key = await grd.importSynthGrd(node.folder, name, r.text, { ctype: 'abs', levels: [+r.value.toFixed(1)] })
       if (key) {
         g._genName = name
-        const head = pgs.length > 1 ? `${pgs.length} 个 Polygon 并集` : (pgs[0].name || 'Polygon')
+        const head = pgs.length > 1 ? `${pgs.length} 个多边形的并集` : (pgs[0].name || 'Polygon')
         // 峰值实际落点（argmax）→ 地面经纬：如实报告（物理合成决定）
         let pkNote = ''
         if (Array.isArray(r.peakAt)) {
@@ -1268,7 +1268,7 @@ export function useBeamSynth({ grd, getPolys, livePos, appAlert, refresh }) {
         // 相控阵赋形（SATSOFT §6.5 Butler beamlet + §8/§9/§10 minimax）：Polygon 覆盖区（无覆盖值，增益物理算出）
         // → Butler beamlet 合成赋形等值线；塑形＝站点栅（与反射面赋形同款）；产测控上注 BFN 的星上激励指令。
         const pgs = polysForP(gp)
-        if (!pgs.length) { appAlert(`相控阵赋形「${name}」未选择 Polygon。`); return null }
+        if (!pgs.length) { appAlert(`相控阵赋形「${name}」未选择多边形。`); return null }
         const expDeg = Number(gp.expandDeg) > 0 ? Number(gp.expandDeg) : 0
         const r = buildPamShapedGrd({
           satName: node.satName, satLon: pos.lon, satLat: pos.lat || 0, altKm: pos.altKm,
@@ -1281,7 +1281,7 @@ export function useBeamSynth({ grd, getPolys, livePos, appAlert, refresh }) {
         if (key) {
           g._genName = name
           pamExcit.value = { groupId: g.id, name, satName: node.satName, Nx: pamCfg.Nx, Ny: pamCfg.Ny, peakDbi: r.peakDbi, physPeakDbi: r.physPeakDbi, paDb: r.paDb, scanDeg: r.scanDeg, value: r.value, mode: 'physical', hotReport: [], rows: r.excit }
-          const head = pgs.length > 1 ? `${pgs.length} 个 Polygon 并集` : (pgs[0].name || 'Polygon')
+          const head = pgs.length > 1 ? `${pgs.length} 个多边形的并集` : (pgs[0].name || 'Polygon')
           const expNote = expDeg > 0 ? ` · 指向误差外扩 ${expDeg}°` : ''
           const stNote = r.stStats ? ` · 站点 ${r.stStats.c0 + r.stStats.c1}（区内 ${r.stStats.c0}·边界 ${r.stStats.c1}${r.stStats.c2 ? '·抑制 ' + r.stStats.c2 : ''}${r.stStats.ovApplied ? '·修正 ' + r.stStats.ovApplied : ''}${r.stStats.added ? '·手工 ' + r.stStats.added : ''}）` : ''
           const mmNote = r.mm ? ` · 最低 ${r.covMin.toFixed(1)} dBi · 活跃站 ${r.mm.active}/${r.mm.nStations} · 迭代 ${r.mm.iters}` : ''

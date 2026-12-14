@@ -50,10 +50,14 @@ function interpolateP838(freq) {
 }
 
 // τ 相对于站址当地水平面。卫星坐标系的线极化需由调用者先转换到当地参考系。
+function isCircular(pol) {
+  const label = String(pol).trim().toUpperCase();
+  return ['C', 'L', 'R', 'LHCP', 'RHCP', 'LCP', 'RCP', '圆极化', '左旋圆极化', '右旋圆极化'].includes(label);
+}
 function polarizationTilt(pol, tauDeg) {
   if (typeof pol === 'number') return pol;
   const label = String(pol).trim().toUpperCase();
-  if (['C', 'L', 'R', 'LHCP', 'RHCP', 'LCP', 'RCP', '圆极化', '左旋圆极化', '右旋圆极化'].includes(label)) return 45;
+  if (isCircular(label)) return 45;
   if (Number.isFinite(tauDeg)) return tauDeg;
   if (label === 'V' || label === '垂直线极化') return 90;
   if (label === 'H' || label === '水平线极化') return 0;
@@ -80,4 +84,4 @@ function findClosestFrequency(freq) {
   return Math.min(55, Math.max(1, Math.ceil(freq - 0.5)));
 }
 
-module.exports = { P838_TABLE, findClosestFrequency, interpolateP838, getCoefficients, polarizationTilt };
+module.exports = { isCircular, P838_TABLE, findClosestFrequency, interpolateP838, getCoefficients, polarizationTilt };

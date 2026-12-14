@@ -75,7 +75,7 @@ function detectFormat(text) {
   if (/^\s*stk\.v\.|BEGIN\s+Ephemeris/i.test(head)) return 'stk-e'
   if (/CCSDS_OEM_VERS/i.test(head)) return /^\s*</.test(s.trimStart()) || /<\s*(?:[A-Za-z_][\w.-]*:)?oem\b/i.test(head) ? 'ccsds-oem-xml' : 'ccsds-oem-kvn'
   if (/<\s*(?:[A-Za-z_][\w.-]*:)?oem\b/i.test(head)) return 'ccsds-oem-xml'
-  if (/^#[cd]/.test(s)) return 'sp3'
+  if (/^#(?:[cd]|[a-z][PV]\d{4})/.test(s)) return 'sp3'
   if (CS.detectCsEph(s)) return 'cs-eph'
   return ''
 }
@@ -120,6 +120,10 @@ function parseStkE(text, name) {
   const src = stripBom(text)
   const lines = src.split(/\r?\n/)
   let epochMs = NaN, frameRaw = 'Fixed', unit = 'meters', timeFormat = 'EpSec'
+  let sourceTimeDigits = 0
+  const version = /^stk\.v\.([0-9]+)\.(\d+)\s*$/i.exec(lines[0].trim())
+  if (!version || Number(version[1]) < 4 || Number(version[1]) > 13) errors.push('STK 第 1 行版本缺失或不受支持 ' + lines[0].slice(0, 40))
+  if (!/^\s*BEGIN\s+Ephemeris\b/im.test(src) || !/^\s*END\s+Ephemeris\b/im.test(src)) errors.push('STK 缺少 BEGIN/END Ephemeris')
   let method = 'lagrange', samplesM1 = 5, declared = null, centralBody = 'earth', frameEpochRaw = ''
   const rows = []       // { ms, x,y,z, vx,vy,vz }
   let block = null, blockKind = null, skipping = false
@@ -181,10 +185,13 @@ function parseStkE(text, name) {
     if (!Number.isFinite(read)) { warnings.push('第 ' + (li + 1) + ' 行时间无法解析，已跳过'); continue }
     const nums = tok.slice(tcount, tcount + block.cols).map(Number)
     if (nums.some((x) => !Number.isFinite(x))) { warnings.push('第 ' + (li + 1) + ' 行数值无效，已跳过'); continue }
+    sourceTimeDigits = Math.max(sourceTimeDigits, fractionDigits(timeTok))
     sampled.push({ ms: read, kind: block.kind, vel: block.vel, nums })
   }
 
-  if (!Number.isFinite(epochMs)) epochMs = 0
+  if (!/^(EpSec|UTCG|ISO-?YMD|JDate|JD|YYDDD)$/i.test(timeFormat)) errors.push('STK TimeFormat 不受支持 ' + timeFormat)
+  if (/^EpSec$/i.test(timeFormat) && !Number.isFinite(epochMs)) errors.push('STK EpSec 缺少有效的 ScenarioEpoch')
+  if (!Number.isFinite(epochMs)) epochMs = null
   if (centralBody && centralBody !== 'earth') errors.push('中心天体 ' + centralBody + ' 不受支持（只收 Earth）')
   const fk = String(frameRaw).toLowerCase().replace(/[^a-z0-9]/g, '')
   let frame = E_FRAME[fk] || ''
@@ -244,7 +251,9 @@ function parseStkE(text, name) {
       name: name || 'Ephemeris', objectId: '', frame, timeSystem: 'UTC',
       interp: { method, samples: samplesM1 + 1 },
       t: nz.t, p: nz.p, v: nz.v, spans: nz.spans,
-      meta: { scenarioEpochMs: epochMs, distanceUnit: unit, timeFormat, boundaries: nz.report.boundaries, jumps: nz.report.jumps, gaps: nz.report.gaps }
+      meta: { scenarioEpochMs: epochMs, distanceUnit: unit, timeFormat, boundaries: nz.report.boundaries, jumps: nz.report.jumps, gaps: nz.report.gaps,
+        version: version[1] + '.' + version[2], unitPos: unit, unitVel: hasVel ? unit + '/s' : '', sourceTimeDigits,
+        sourceTimeUnit: /^(JDate|JD|YYDDD)$/i.test(timeFormat) ? 'day' : 's' }
     }],
     errors, warnings
   }
@@ -267,13 +276,15 @@ function oemFrame(raw) {
   return ''
 }
 const OEM_TIME = new Set(['UTC', 'TAI', 'TT', 'GPS', 'TDB'])
+const fractionDigits = s => String(s).match(/\.(\d+)/)?.[1].length || 0
+const oemVersion = version => /^[123]\.0$/.test(version)
 
 // 一段 meta + 数据 -> 段对象
 function oemSegment(meta, dataRows, errors, warnings) {
   let frame = oemFrame(meta.REF_FRAME)
   const ofeBase = frame ? '' : FR.ofEpochBase(meta.REF_FRAME)
   if (!frame && !ofeBase) { errors.push('参考系 ' + (meta.REF_FRAME || '(缺)') + ' 不受支持'); return null }
-  const tsys = String(meta.TIME_SYSTEM || 'UTC').toUpperCase()
+  const tsys = String(meta.TIME_SYSTEM || '(缺 TIME_SYSTEM)').toUpperCase()
   if (!OEM_TIME.has(tsys)) { errors.push('时间系统 ' + tsys + ' 不受支持'); return null }
   // 「某历元」帧：帧历元 REF_FRAME_EPOCH（按本段 TIME_SYSTEM）给了才收，采样随后整体换到 J2000
   let ofeMs = NaN
@@ -289,12 +300,16 @@ function oemSegment(meta, dataRows, errors, warnings) {
   const deg = Math.round(Number(meta.INTERPOLATION_DEGREE))
   const samples = Number.isFinite(deg) && deg >= 1 ? deg + 1 : 6
   const rows = []
+  let sourceTimeDigits = 0
   for (let i = 0; i < dataRows.length; i++) {
     const r = dataRows[i]
     const read = T.parseEpochLoose(r[0])
-    if (!Number.isFinite(read)) { warnings.push('历元无法解析：' + r[0]); continue }
+    if (!Number.isFinite(read)) { errors.push('OEM 第 ' + (r.line || i + 1) + ' 行历元无法解析 ' + r[0]); continue }
+    sourceTimeDigits = Math.max(sourceTimeDigits, fractionDigits(r[0]))
     const nums = r.slice(1).map(Number)
-    if (nums.length < 3 || nums.slice(0, 3).some((x) => !Number.isFinite(x))) { warnings.push('状态矢量无效：' + r[0]); continue }
+    if (![3, 6, 9].includes(nums.length) || nums.some(x => !Number.isFinite(x))) {
+      errors.push('OEM 第 ' + (r.line || i + 1) + ' 行状态矢量无效 ' + r[0]); continue
+    }
     rows.push({ ms: T.utcMsFrom({ system: tsys, ms: read }), nums })
   }
   if (!rows.length) return null
@@ -311,7 +326,7 @@ function oemSegment(meta, dataRows, errors, warnings) {
   }
   return {
     objectName: meta.OBJECT_NAME || '', objectId: meta.OBJECT_ID || '',
-    frame, tsys, method, samples, rows, hasV
+    frame, tsys, method, samples, rows, hasV, sourceTimeDigits, units: meta.units, version: meta.version
   }
 }
 
@@ -347,7 +362,9 @@ function oemSatsFromSegments(segs, errors, warnings) {
     sats.push({
       name: list[0].objectName || list[0].objectId || 'OEM', objectId: realObjectId(list[0].objectId),
       frame, timeSystem: list[0].tsys, interp: { method: list[0].method, samples: list[0].samples },
-      t: nz.t, p: nz.p, v: nz.v, spans: nz.spans, meta: { segments: list.length, jumps: nz.report.jumps, gaps: nz.report.gaps }
+      t: nz.t, p: nz.p, v: nz.v, spans: nz.spans, meta: { segments: list.length, jumps: nz.report.jumps, gaps: nz.report.gaps,
+        sourceTimeDigits: list.reduce((d, s) => Math.max(d, s.sourceTimeDigits), 0),
+        version: list[0].version, unitPos: list[0].units?.X || 'km', unitVel: hasV ? list[0].units?.X_DOT || 'km/s' : '' }
     })
   }
   return sats
@@ -358,6 +375,7 @@ function parseOemKvn(text) {
   const lines = stripBom(text).split(/\r?\n/)
   const segs = []
   let meta = null, data = null, inCov = false
+  let version = ''
   // 段在【下一个 META_START】或文件结束时收束 —— 不能靠「下一行是不是 META_START」判断，
   // 段与段之间通常隔着空行，那样会把整段丢掉。
   const flush = () => {
@@ -372,7 +390,12 @@ function parseOemKvn(text) {
     if (/^COVARIANCE_START\b/i.test(line)) { inCov = true; continue }
     if (/^COVARIANCE_STOP\b/i.test(line)) { inCov = false; continue }
     if (inCov) continue
-    if (/^META_START\b/i.test(line)) { flush(); meta = {}; data = null; continue }
+    if (/^CCSDS_OEM_VERS\s*=/i.test(line)) {
+      version = line.split('=')[1].trim()
+      if (!oemVersion(version)) errors.push('OEM 第 ' + (li + 1) + ' 行版本不受支持 ' + version)
+      continue
+    }
+    if (/^META_START\b/i.test(line)) { flush(); meta = { version }; data = null; continue }
     if (/^META_STOP\b/i.test(line)) { data = []; continue }
     if (data === null) {
       const eq = line.indexOf('=')
@@ -381,64 +404,63 @@ function parseOemKvn(text) {
     }
     if (/^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(line)) continue   // 段后杂项（如 USER_DEFINED）
     const tok = line.split(/\s+/)
-    if (tok.length >= 4) data.push(tok)
+    tok.line = li + 1
+    data.push(tok)
   }
   flush()
+  if (!version) errors.push('OEM 缺少 CCSDS_OEM_VERS')
   if (!segs.length && !errors.length) errors.push('OEM 里没有可用的状态矢量段')
-  return { sats: oemSatsFromSegments(segs, errors, warnings), errors, warnings }
+  return { sats: errors.length ? [] : oemSatsFromSegments(segs, errors, warnings), errors, warnings }
 }
 
-/* —— 最小 XML 读取（与 ommFormats.js 同思路，另写 oem 版） —— */
-const XML_NS = '(?:[A-Za-z_][\\w.-]*:)?'
-const XML_ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
-const xmlDecode = (s) => String(s).replace(/&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g,
-  (m, e) => (e[0] === '#' ? String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)) : XML_ENT[e]))
 const xmlEsc = (s) => String(s == null ? '' : s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))
-function xmlBlocks(text, tag) {
-  const out = []
-  const re = new RegExp('<' + XML_NS + tag + '(\\s[^>]*)?>([\\s\\S]*?)</' + XML_NS + tag + '>', 'g')
-  let m
-  while ((m = re.exec(text))) out.push({ attrs: m[1] || '', inner: m[2] })
-  return out
-}
-function xmlLeaves(inner) {
-  const out = []
-  const re = new RegExp('<' + XML_NS + '([A-Za-z][A-Za-z0-9_]*)((?:\\s[^>]*)?)\\s*(/)?>(?:([\\s\\S]*?)</' + XML_NS + '\\1>)?', 'g')
-  let m
-  while ((m = re.exec(inner))) out.push({ key: m[1].toUpperCase(), text: m[3] ? '' : xmlDecode(m[4] == null ? '' : m[4]).trim() })
-  return out
-}
 
 function parseOemXml(text) {
-  const errors = [], warnings = []
-  const src = stripBom(text)
-  const oems = xmlBlocks(src, 'oem')
-  const roots = oems.length ? oems : [{ attrs: '', inner: src }]
-  const segs = []
-  for (const root of roots) {
-    const segBlocks = xmlBlocks(root.inner, 'segment')
-    for (const sb of segBlocks) {
-      const metaBlock = xmlBlocks(sb.inner, 'metadata')[0]
-      const dataBlock = xmlBlocks(sb.inner, 'data')[0]
-      if (!metaBlock || !dataBlock) continue
-      const meta = {}
-      for (const leaf of xmlLeaves(metaBlock.inner)) { if (leaf.key !== 'COMMENT') meta[leaf.key] = leaf.text }
-      const rows = []
-      for (const sv of xmlBlocks(dataBlock.inner, 'stateVector')) {
-        const f = {}
-        for (const leaf of xmlLeaves(sv.inner)) f[leaf.key] = leaf.text
-        if (!f.EPOCH) continue
-        const row = [f.EPOCH, f.X, f.Y, f.Z]
-        if (f.X_DOT != null && f.X_DOT !== '') row.push(f.X_DOT, f.Y_DOT, f.Z_DOT)
-        rows.push(row)
+  const errors = [], warnings = [], segs = []
+  let version, meta, rows, vector
+  try {
+    require('./orbitXml.js').readOrbitXml(text, ({ key, attrs, line }) => {
+      if (key === 'oem') {
+        version = attrs.version
+        if (!oemVersion(version)) throw Error('OEM 第 ' + line + ' 行版本缺失或不受支持 ' + (version || ''))
       }
-      if (!rows.length) continue
-      const s = oemSegment(meta, rows, errors, warnings)
-      if (s) segs.push(s)
-    }
-  }
+      if (key === 'segment' && version) { meta = { version, units: {} }; rows = [] }
+      if (meta && key === 'stateVector') vector = {}
+    }, ({ key, text, attrs, line }, parent) => {
+      if (key === 'oem') version = ''
+      if (!meta) return
+      if (parent === 'metadata' && key !== 'COMMENT') meta[key.toUpperCase()] = text
+      if (parent === 'stateVector' && vector) {
+        if (key === 'EPOCH') vector.EPOCH = text
+        else if (/^[XYZ](_DOT)?$/.test(key)) {
+          const velocity = key.endsWith('_DOT')
+          const km = velocity ? 'km/s' : 'km', m = velocity ? 'm/s' : 'm'
+          const unit = attrs.units ?? km
+          if (![km, m].includes(unit)) throw Error('OEM 第 ' + line + ' 行 ' + key + ' 单位不受支持 ' + unit)
+          if (!text || !Number.isFinite(Number(text))) throw Error('OEM 第 ' + line + ' 行 ' + key + ' 数值无效')
+          vector[key] = Number(text) / (unit === m ? 1000 : 1)
+          meta.units[key] = unit
+        }
+      }
+      if (key === 'stateVector' && vector) {
+        const v = vector
+        if (!v.EPOCH) throw Error('OEM 第 ' + line + ' 行缺少 EPOCH')
+        const r = [v.EPOCH, v.X, v.Y, v.Z]
+        if (v.X_DOT != null || v.Y_DOT != null || v.Z_DOT != null) r.push(v.X_DOT, v.Y_DOT, v.Z_DOT)
+        r.line = line
+        rows.push(r)
+        vector = null
+      }
+      if (key === 'segment') {
+        if (!rows.length) throw Error('OEM 第 ' + line + ' 行缺少 stateVector')
+        const s = oemSegment(meta, rows, errors, warnings)
+        if (s) segs.push(s)
+        meta = rows = null
+      }
+    })
+  } catch (err) { errors.push(err.message) }
   if (!segs.length && !errors.length) errors.push('OEM/XML 里没有可用的 stateVector')
-  return { sats: oemSatsFromSegments(segs, errors, warnings), errors, warnings }
+  return { sats: errors.length ? [] : oemSatsFromSegments(segs, errors, warnings), errors, warnings }
 }
 
 /* ===================== 统一入口 ===================== */
@@ -454,6 +476,13 @@ function parseEphemeris(text, fmt, opts) {
     case 'sp3': r = parseSp3(src); break
     case 'cs-eph': r = CS.parseCsEph(src, { name }); break
     default: return { format: '', sats: [], errors: ['无法识别的星历格式（支持 STK .e / CCSDS OEM 的 KVN 与 XML / SP3 / 中国卫通 .eph）'], warnings: [] }
+  }
+  for (const sat of r.sats || []) {
+    const m = sat.meta
+    m.precision = {
+      sourceTimeDigits: m.sourceTimeDigits, sourceTimeUnit: m.sourceTimeUnit || 's',
+      convertedTimeUnit: 'UTC ms', storage: f === 'cs-eph' ? 'integer ms' : 'Float64 ms'
+    }
   }
   return { format: f, sats: r.sats || [], errors: r.errors || [], warnings: r.warnings || [] }
 }

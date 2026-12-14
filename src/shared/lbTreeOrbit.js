@@ -72,3 +72,9 @@ export function scenarioEpochPatch(spec, customSats) {
   const el = rec.elements
   return { ...spec, epoch: rec.epoch, raan, altKm: Number(el.altKm) || 0, ecc: Number(el.ecc) || 0, incl: Number(el.incl) || 0 }
 }
+
+// RR 21.16.6C 使用远地点，椭圆轨道不能用最差链路时刻的瞬时高度替代。
+export function applyPfdOrbit(sat, link, elements) {
+  if (Number.isFinite(elements?.apogeeAltKm)) link.art21ApogeeKm = elements.apogeeAltKm
+  if (Number.isFinite(elements?.iDeg)) sat.orbitInclination = elements.iDeg
+}

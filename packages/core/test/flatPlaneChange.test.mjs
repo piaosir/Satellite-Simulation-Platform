@@ -196,5 +196,29 @@ ok('原有双击恢复全图：恢复缩放并回填缩放条', dblMap.getZoom()
 dblMap.setZoom(0.8); dblMap.setToolLock(true); doubleClick()
 ok('绘制等工具态保留原双击语义，不恢复全图', Math.abs(dblMap.getZoom() - 0.8) < 1e-9)
 
+// 隐藏时既不执行已排队的重绘，也不因逐拍更新或尺寸变化出帧。恢复后只排一次。
+{
+  const queue = new Map()
+  let id = 0
+  globalThis.requestAnimationFrame = fn => { queue.set(++id, fn); return id }
+  globalThis.cancelAnimationFrame = k => queue.delete(k)
+  const canvas = mkCanvas(), map = createFlatCoverage(canvas, { pixelRatio: 2 })
+  const before = globalThis.__staticStat.drawSeq
+  map.resize({ defer: true })
+  map.setFocusSat([]); map.setSelGeom([])
+  ok('初次布局只排一帧，使用给定画质', canvas.width === 1600 && queue.size === 1 && globalThis.__staticStat.drawSeq === before)
+  map.setScreenVisible(false)
+  canvas.clientWidth = 720
+  map.resize(); map.setSelGeom([]); map.setFocusSat([]); map.setBoreRings([])
+  ok('隐藏期间不出帧，保留最新尺寸', !queue.size && globalThis.__staticStat.drawSeq === before && canvas.width === 1440)
+  map.setScreenVisible(true)
+  map.setFocusSat([])
+  ok('恢复时合并更新', queue.size === 1)
+  const [key, fn] = queue.entries().next().value
+  queue.delete(key); fn(100)
+  ok('恢复后的首帧包含重建', globalThis.__staticStat.rebuildSeq === 1)
+  map.destroy()
+}
+
 console.log('\nflatPlaneChange: ' + pass + ' passed, ' + fail + ' failed')
 process.exit(fail ? 1 : 0)   // 平面渲染器起了几个空闲定时器（量刷新周期 / 预热 110m），不等它们

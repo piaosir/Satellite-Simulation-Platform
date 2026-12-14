@@ -1116,7 +1116,7 @@ function buildStations(geo, metas, maxTarget, th, spacing, omegaDeg2, hots, stGr
 function _shapedPrep({ satLon, satLat = 0, altKm, polysPts, polyTargets = null, hotspots = null, expandDeg = 0 }) {
   // 投影 Polygon 到 az/el；每 Polygon 带目标标签（Use Polygon Labels）与面积。
   const projected = (polysPts || []).map((p, i) => ({ V: projPolyAzEl(satLon, satLat, altKm, p), t: polyTargets && Number.isFinite(Number(polyTargets[i])) ? Number(polyTargets[i]) : NaN })).filter((o) => o.V)
-  if (!projected.length) throw new Error('Polygon 无效：每个至少需要 3 个顶点')
+  if (!projected.length) throw new Error('多边形至少需要 3 个顶点。')
   // 分类：底覆盖 base = 最大面积多边形的标签；value≥base = 覆盖/热点(contour)，value<base = 隔离区(iso，抑制)。
   const areaOf = (V) => { let a = 0; for (let i = 0; i < V.length; i++) { const p = V[i], q = V[(i + 1) % V.length]; a += p[0] * q[1] - q[0] * p[1] } return Math.abs(a) / 2 }
   const metas = projected.map((o) => ({ V: o.V, value: o.t, area: areaOf(o.V), iso: false }))

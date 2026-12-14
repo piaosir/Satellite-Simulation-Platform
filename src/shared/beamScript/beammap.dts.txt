@@ -97,7 +97,7 @@ interface Marker {
   lon: number
   /** ⟪纬度（°）|Latitude (°)⟫ */
   lat: number
-  /** ⟪海拔高度（m，地球站）|Altitude (m, earth stations)⟫ */
+  /** ⟪海拔高度（km，地球站）|Altitude (km, earth stations)⟫ */
   alt?: number
   /** ⟪单独设置的颜色|Per-marker color⟫ */
   color?: string
@@ -106,7 +106,7 @@ interface Marker {
 interface TrajectoryPoint {
   lon: number
   lat: number
-  /** ⟪高度（m）|Altitude (m)⟫ */
+  /** ⟪高度（km）|Altitude (km)⟫ */
   alt?: number
   /** ⟪时刻（ISO 8601，UTC）|Time (ISO 8601, UTC)⟫ */
   time?: string

@@ -128,12 +128,12 @@ html[data-theme='dark'] {
 /* 按当前字号给标签与数值留出空间；窄栏退为单列，宽栏才并排。面板原有 max-width 不再限制库编辑器。 */
 .lb-shell .lb-libpane :is(.bb, .sp, .rsp) { max-width: none; min-width: 0; }
 .lb-shell .lb-libpane .es-common-note { grid-column: 1 / -1; font-size: var(--fs-2); line-height: 1.45; padding: 3px 0 0; }
-/* 公共参数条的「主参数」（天线口径）：一份配置 = 一面天线，口径是认站型的第一眼信息（列表摘要也按它报），
+/* 公共参数条的主参数（天线口径、GSO 轨位等）
    故在密排读数表里破一次例——横排单列、大号读数、边框常显（其余参数仍是无框读数行，见下方 .es-i 规则）。 */
 .lb-shell .lb-libpane .es-common { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 4px 14px; }
 .lb-shell .lb-libpane .es-f-big { flex: 0 0 auto; min-height: 0; padding: 1px 0 0; border-bottom: none; gap: 3px; }
 .lb-shell .lb-libpane .es-f-big .es-l { font-size: var(--fs-3); font-weight: 600; color: var(--text); }
-/* 高度不在此覆写：由 EarthStationPanel 的 .es-f-big .es-i 统一给 --h-ctl-lg（理由见那边）。
+/* 高度不在此覆写：由 LbPrimaryFields 的 .es-f-big .es-i 统一给 --h-ctl-lg（理由见那边）。
    纵向内距也不给 —— controls.css 已用 !important 清零，写了也是死值 */
 .lb-shell .lb-libpane .es-f-big .es-i { width: 100px; font-size: var(--fs-6); padding: 0 8px; background-color: var(--bg); border-color: var(--border); }
 .lb-shell .lb-libpane .es-f-big .es-i:focus { border-color: var(--accent-ui); }
@@ -191,6 +191,7 @@ html[data-theme='dark'] {
 .lb-shell .lbx-flow :is(.sp-fields, .rsp-fields) { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 2px 20px; }
 .lb-shell :is(.lbx-flow, .lb-libpane) :is(.es-grid, .bb-grid, .bb-modcod, .bb-rt) { gap: 2px 20px; }
 .lb-shell .lb-libpane :is(.sp-fields, .rsp-fields) { gap: 2px 20px; }
+.lb-shell .lb-libpane .lb-sat-name { grid-column: 1 / -1; }
 /* 资源库每列共用名称/输入起点。标签不再撑满整行，输入内容靠左，短名称也不会与数值隔开大片空白。
    标签最多 10 个字宽，窄列分配 55%；输入占余宽，长名称在自己的轨道内自然换行。 */
 .lb-shell .lb-libpane :is(.es-f, .bb-f, .sp-f, .rsp-f) {

@@ -146,7 +146,7 @@ function pickTgtSat(e) {
 
 <template>
   <div v-if="body" class="gaf">
-    <div class="srow"><label title="卫星本体的姿态律：本星全部天线、3D 模型与模型工作台「卫星」页共用同一份">姿态律</label>
+    <div class="srow"><label title="此姿态律适用于卫星的全部天线和三维模型">姿态律</label>
       <select :value="law" @change="put(AE.withLaw(att, $event.target.value, seed()))">
         <option v-for="l in LAWS" :key="l" :value="l">{{ LAW_NAMES[l] }}</option>
       </select>
@@ -206,7 +206,7 @@ function pickTgtSat(e) {
         <div role="radiogroup" class="seg">
           <button type="button" role="radio" :aria-checked="!!(kindShown === 'station')" class="sg" :class="{ on: kindShown === 'station' }" title="WGS-84 大地坐标" @click="setTgtKind('station')">地球站</button>
           <button type="button" role="radio" :aria-checked="!!(kindShown === 'sat')" class="sg" :class="{ on: kindShown === 'sat' }" @click="setTgtKind('sat')">卫星</button>
-          <button type="button" role="radio" :aria-checked="!!(kindShown === 'ecef')" class="sg" :class="{ on: kindShown === 'ecef' }" title="地心经纬度 + 高度（与手动「空间点」指向同一口径）" @click="setTgtKind('ecef')">空间点</button>
+          <button type="button" role="radio" :aria-checked="!!(kindShown === 'ecef')" class="sg" :class="{ on: kindShown === 'ecef' }" title="使用地心经纬度和高度，与手动指向空间点一致" @click="setTgtKind('ecef')">空间点</button>
         </div>
       </div>
       <template v-if="kindShown === 'station'">
@@ -216,7 +216,7 @@ function pickTgtSat(e) {
         </div>
         <div class="srow"><label>纬度</label><NumBox class="ci" :model-value="tv.kind === 'station' ? r6(tv.lat) : null" :min="-90" :max="90" :step="0.1" @commit="(v) => setStation({ lat: v })" /><span class="u">°N</span></div>
         <div class="srow"><label>经度</label><NumBox class="ci" :model-value="tv.kind === 'station' ? r6(tv.lon) : null" :min="-180" :max="180" :step="0.1" @commit="(v) => setStation({ lon: v })" /><span class="u">°E</span></div>
-        <div class="srow"><label>高度</label><NumBox class="ci" :model-value="tv.kind === 'station' ? r6(tv.altM) : null" :min="-12000" :max="100000000" :step="10" @commit="(v) => setStation({ altM: v })" /><span class="u">m</span></div>
+        <div class="srow"><label>高度</label><NumBox class="ci" :model-value="tv.kind === 'station' ? r6(tv.altM / 1000) : null" :min="-12" :max="100000" :step="0.01" @commit="(v) => setStation({ altM: v * 1000 })" /><span class="u">km</span></div>
       </template>
       <template v-else-if="kindShown === 'sat'">
         <div class="srow"><label>目标卫星</label>
@@ -254,13 +254,13 @@ function pickTgtSat(e) {
       </div>
       <div class="srow"><label title="主轴对准后，绕主轴的剩余转角由次约束确定：次约束轴位于「主方向–次方向」平面内并朝向次方向一侧">次约束</label>
         <select :value="secSel" @change="put(AE.withParam(att, 'secondary', $event.target.value || null))">
-          <option value="">缺省（{{ secDefName }}）</option>
+          <option value="">默认（{{ secDefName }}）</option>
           <option v-for="k in SECONDARIES" :key="k" :value="k" :disabled="law === 'sun' && k === 'sun'">{{ SECONDARY_NAMES[k] }}</option>
         </select>
       </div>
       <div class="srow"><label title="朝向次约束方向的本体轴">次约束轴</label>
         <select :value="sAxSel" @change="put(AE.withAxis(att, 'secondaryAxis', $event.target.value))">
-          <option value="">缺省（{{ sAxDef }}）</option>
+          <option value="">默认（{{ sAxDef }}）</option>
           <option v-for="k in AXES" :key="k" :value="k" :disabled="parallelToPrim(k)">{{ axisLabel(k) }}</option>
           <option v-if="sAxSel === '__custom'" value="__custom" disabled>自定义方向</option>
         </select>

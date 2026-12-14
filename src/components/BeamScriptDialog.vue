@@ -566,7 +566,7 @@ onBeforeUnmount(() => {
       <div class="adlg-ft-l bsd-ft">
         <button type="button" class="btn sm" :class="{ on: ui.live }" :aria-pressed="ui.live" title="编辑停止 0.5 s 后自动运行" @click="ui.live = !ui.live">实时预览</button>
         <span class="bsd-stat">
-          <b>{{ stats.beams }}</b><span>个波束</span><i>·</i><b>{{ stats.contours }}</b><span>条等值线</span><i>·</i><b>{{ stats.polygons }}</b><span>个 Polygon</span><i>·</i><b>{{ stats.markers }}</b><span>个标记</span>
+          <b>{{ stats.beams }}</b><span>个波束</span><i>·</i><b>{{ stats.contours }}</b><span>条等值线</span><i>·</i><b>{{ stats.polygons }}</b><span>个多边形</span><i>·</i><b>{{ stats.markers }}</b><span>个标记</span>
         </span>
         <span v-if="msg.text" class="bsd-msg" :class="'lv-' + msg.level">
           <span>{{ msg.text }}</span>

@@ -58,8 +58,7 @@ export function orbitToForm(form, orbit) {
 </script>
 
 <script setup>
-import { computed, ref, toRaw, watch } from 'vue'
-import { BAND_FREQ, BAND_LABEL } from '../ngso/satPresets.js'
+import { computed, ref } from 'vue'
 import { ensureSearchPool } from '../ngso/satSearchPool.js'
 import { classifyOrbit, orbitRegimeLabel } from '../shared/orbitClass.js'
 import { fmtGeoSlot, geoSlotOfOmm } from '../shared/geoSlot.js'
@@ -67,9 +66,9 @@ import { fmtGeoSlot, geoSlotOfOmm } from '../shared/geoSlot.js'
 // 再生式「卫星群」单份配置的参数面板 —— 和 NGSO 一样支持「卫星/天线树选择 / 从星历搜索」定轨道。
 // 两种取星都只定【轨道】：卫星 EIRP / G·T 与星间 EIRP / G·T 一律在各表逐行手填
 // （v1.4.5 起删除方向图匹配，原因见 ngso/satTree.js 头注）。
-// 每份卫星配置各自持有 form（频段/极化/轨道）与 ngsoSat（轨道来源，tree 模式记 folder），本组件按引用就地改写。
+// 每份卫星配置各自持有 form（频率/极化/轨道）与 ngsoSat（轨道来源，tree 模式记 folder），本组件按引用就地改写。
 const props = defineProps({
-  form: { type: Object, required: true },              // 卫星参数（satelliteName / 频段 / 上行频率极化 / 轨道高度倾角）
+  form: { type: Object, required: true },              // 卫星参数（satelliteName / 上行频率极化 / 轨道高度倾角）
   fields: { type: Array, required: true },             // SAT_FIELDS
   ngsoSat: { type: Object, required: true },           // { mode:'manual'|'tree'|'search', orbit, name, noradId, folder }
   satTree: { type: Array, default: () => [] }          // 卫星树（星座3D 页导入的卫星，作轨道来源）
@@ -184,16 +183,6 @@ const fmtKm = (v) => (v == null ? '—' : Math.round(v).toLocaleString('en-US'))
 // 卫星树下拉的轨位标注：°E/°W 折算（西经不再写成负°E）；lon 缺失/为 0（Number(null)=0 陷阱）不标
 const treeSlot = (s) => { const v = Number(s && s.lon); return Number.isFinite(v) && v !== 0 ? fmtGeoSlot(v) : '' }
 
-// 选完工作频段，上/下行频率跟随预设变（与 GSO/NGSO 一致；仍可手改）。
-// ★ 只认「同一份表单里改了频段」：换了一份表单（资源库换条目、库从盘上重载成新对象）不是改频段——照套预设
-//    就把新条目手填的频率冲掉并落盘。父组件已按条目 id 重建本组件（:key），这里按表单身份再兜一道。
-watch([() => toRaw(props.form), () => props.form.frequencyBand], ([form, band], [prevForm]) => {
-  if (form !== prevForm) return
-  const f = BAND_FREQ[band]; if (!f) return
-  props.form.centerFrequency = String(f.up)
-  props.form.rxCenterFrequency = String(f.dn)
-})
-const bandLabel = (o) => BAND_LABEL[o] || o
 const isAutoField = (key) => satSelected.value && (key === 'orbitAltitude' || key === 'orbitInclination')
 
 // 字段按行分组：相邻同 pair 的两字段并到一行
@@ -275,10 +264,10 @@ const rows = computed(() => {
     <div class="rsp-fields">
       <template v-for="f in fields" :key="f.key">
         <span v-if="f.br" class="rsp-break" aria-hidden="true"></span>
-        <label class="rsp-f" :title="f.tip || f.label">
+        <label class="rsp-f" :class="{ 'lb-sat-name': f.key === 'satelliteName' }" :title="f.tip || f.label">
           <span class="rsp-l">{{ f.label }}<i v-if="f.unit || isAutoField(f.key)"> ({{ isAutoField(f.key) ? '自动' : f.unit }})</i></span>
           <select v-if="f.type === 'select'" v-model="form[f.key]" class="rsp-i">
-            <option v-for="o in f.options" :key="o" :value="o">{{ f.key === 'frequencyBand' ? bandLabel(o) : o }}</option>
+            <option v-for="o in f.options" :key="o" :value="o">{{ o }}</option>
           </select>
           <input v-else v-model="form[f.key]" class="rsp-i mono" :class="{ auto: isAutoField(f.key) }" :readonly="isAutoField(f.key)" :placeholder="f.ph || ''" />
         </label>

@@ -25,10 +25,10 @@ export function findIndex(tab, ms) {
 }
 
 // 表 + UTC 毫秒 -> TEME {x,y,z,vx,vy,vz}（km / km·s⁻¹）；范围外 null。
-export function evalTable(tab, ms) {
+export function evalTable(tab, ms, edgeTolMs = EDGE_TOL_MS) {
   if (!tab || !(tab.n >= 2)) return null
   const t = tab.t, p = tab.p, v = tab.v, n = tab.n
-  if (!(ms >= t[0] - EDGE_TOL_MS) || !(ms <= t[n - 1] + EDGE_TOL_MS)) return null
+  if (!(ms >= t[0] - edgeTolMs) || !(ms <= t[n - 1] + edgeTolMs)) return null
   let q = ms < t[0] ? t[0] : (ms > t[n - 1] ? t[n - 1] : ms)
   let i = findIndex(tab, q)
   // 分段星历：落在段与段之间的缝里 -> null；窗口也不跨段
@@ -38,7 +38,7 @@ export function evalTable(tab, ms) {
     if (i + 1 < n && q >= t[i + 1] && tab.sg[i + 1] !== tab.sg[i]) i++
     const s = tab.sg[i]
     lo = tab.sgA[s]; hi = tab.sgB[s]
-    if (!(ms >= t[lo] - EDGE_TOL_MS) || !(ms <= t[hi] + EDGE_TOL_MS)) return null
+    if (!(ms >= t[lo] - edgeTolMs) || !(ms <= t[hi] + edgeTolMs)) return null
     if (q < t[lo]) q = t[lo]
     if (q > t[hi]) q = t[hi]
   }

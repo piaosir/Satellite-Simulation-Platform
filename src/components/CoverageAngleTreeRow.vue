@@ -6,8 +6,8 @@ import AngleVisibilityButton from './AngleVisibilityButton.vue'
 const props = defineProps({ line: Object, collection: Object })
 const emit = defineEmits(['menu'])
 const elevation = computed(() => props.line.kind === 'elevation')
-const title = computed(() => elevation.value ? '仰角线' : '波束角线')
-const angleTip = computed(() => elevation.value ? '从观测端当地水平面量起' : '圆锥两侧边缘之间的夹角')
+const title = computed(() => elevation.value ? '等仰角线' : '波束锥边界')
+const angleTip = computed(() => elevation.value ? '观测点的当地水平面与卫星视线之间的夹角' : '以天线视轴为中心的波束锥全角')
 const editing = computed(() => props.collection.editing.value === props.line.id)
 const patterns = [['solid', '实线', ''], ['dash', '虚线', '7 5'], ['dot', '点线', '1 4'], ['dashdot', '点划线', '9 4 2 4']]
 const pattern = computed(() => patterns.find(p => p[0] === props.line.dash)?.[2])

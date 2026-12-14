@@ -578,13 +578,16 @@ app.whenReady().then(async () => {
   if (await updater.applyPendingUpdate()) { app.quit(); return }
 
   // imagery://tiles/<集>/<z>/<行>/<列>.jpg → 影像瓦片离线包
-  // ★ 瓦片走 extraResources 放在 app.asar【外面】：整包近 300 MB，塞进单个 asar 既让归档巨大，
+  // ★ 瓦片走 extraResources 放在 app.asar【外面】：塞进单个 asar 既让归档巨大，
   //   也正是 v1.4.0「装上去打不开」那类目录表错位问题的高风险区。故 build.files 里显式排除、
   //   由 build.extraResources 原样拷到 resources/imagery。
   // ★ 用 fs 读而不是 net.fetch('file://…')：本仓库路径含中文，拼 file:// URL 要自己做百分号编码，
   //   少编一次就是「开发机好好的、换台机器整片黑」。fs 收的是原生路径，没有这一层。
   const fsp = require('fs/promises')
   const IMAGERY_DIR = app.isPackaged ? join(process.resourcesPath, 'imagery') : join(root, 'resources', 'imagery')
+  // 精简包仅替换磁盘编码，保留 imagery:// 的稳定地址和瓦片坐标。
+  const bmngAvif = app.isPackaged && await fsp.readFile(join(IMAGERY_DIR, 'bmng', 'meta.json'), 'utf8')
+    .then(text => JSON.parse(text).format === 'avif').catch(() => false)
   // 路径逐段白名单（集名只放行 [A-Za-z0-9_-]、z/行/列必须纯数字），故 .. 之类穿越在解析阶段就没了。
   protocol.handle('imagery', async (req) => {
     try {
@@ -596,9 +599,10 @@ app.whenReady().then(async () => {
       const col = seg[3].replace(/\.jpg$/i, '')
       if (!/^[A-Za-z0-9_-]+$/.test(set) || ![z, row, col].every((s) => /^\d+$/.test(s))) return new Response('bad seg', { status: 400 })
       // 缺片返回 404 而不是抛错：渲染端按「粗档兜底」处理 —— 没装离线包时只是回退到低分档，不崩、不黑屏。
-      const buf = await fsp.readFile(join(IMAGERY_DIR, set, z, row, col + '.jpg')).catch(() => null)
+      const avif = set === 'bmng' && bmngAvif
+      const buf = await fsp.readFile(join(IMAGERY_DIR, set, z, row, col + (avif ? '.avif' : '.jpg'))).catch(() => null)
       if (!buf) return new Response('no tile', { status: 404 })
-      return new Response(buf, { status: 200, headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=31536000, immutable' } })
+      return new Response(buf, { status: 200, headers: { 'content-type': avif ? 'image/avif' : 'image/jpeg', 'cache-control': 'public, max-age=31536000, immutable' } })
     } catch { return new Response('err', { status: 500 }) }
   })
   // 卫星 3D 模型：清单 / 下载缓存 / 导入 / 绑定表（services/models.js）。内置模型走 extraResources
@@ -637,7 +641,8 @@ app.whenReady().then(async () => {
   // 激活与设备管理：终端心跳上报 + 激活书拉取验签（对端为独立的「卫星仿真平台管理」软件）
   const activation = require(join(root, 'electron/services/activation'))(share, storage)
   const { register } = require(join(root, 'electron/ipc/register'))
-  register({ core, storage, report, coverage, coverageGrd, coverageGxt, share, openLinkBudget: createLinkBudgetWindow, openSunOutage: createSunOutageWindow, confirmCloseSunOutage, grd, confirmCloseLinkBudget, openNgso: createNgsoWindow, confirmCloseNgso, openRegen: createRegenWindow, confirmCloseRegen, openE2e: createE2eWindow, confirmCloseE2e, openRain: createRainWindow, confirmCloseRain, openCi: createCiWindow, openPfd: createPfdWindow, openSsa: createSsaWindow, confirmCloseSsa, freqPlan, openFreqPlan: createFreqPlanWindow, notifyFreqPlan, activation, weather, gfs, updater,
+  // report.js 运行时按路径加载，安装包不含 src。由 Vite 把同一份地区规则编入主进程。
+  register({ core, storage, report, loadTimeZones: () => import('../src/shared/tz.js'), coverage, coverageGrd, coverageGxt, share, openLinkBudget: createLinkBudgetWindow, openSunOutage: createSunOutageWindow, confirmCloseSunOutage, grd, confirmCloseLinkBudget, openNgso: createNgsoWindow, confirmCloseNgso, openRegen: createRegenWindow, confirmCloseRegen, openE2e: createE2eWindow, confirmCloseE2e, openRain: createRainWindow, confirmCloseRain, openCi: createCiWindow, openPfd: createPfdWindow, openSsa: createSsaWindow, confirmCloseSsa, freqPlan, openFreqPlan: createFreqPlanWindow, notifyFreqPlan, activation, weather, gfs, updater,
     perfWin: { open: createPerfWindow, push: perfWinPush, act: perfWinAct, close: perfWinClose, setTitle: perfWinSetTitle, list: perfWinList, self: perfWinSelf },
     models, openModel: createModelWindow, confirmCloseModel,
     quitApp: () => requestQuit(), sceneRelay })

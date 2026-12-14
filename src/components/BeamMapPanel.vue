@@ -15,7 +15,7 @@ const props = defineProps({
   selected: { type: Object, default: null }
 })
 const bm = props.bm
-const LV_DASH = [['', '跟批次'], ['solid', '实线'], ['dash', '虚线'], ['dot', '点线'], ['dashdot', '点划线']]
+const LV_DASH = [['', '沿用批次'], ['solid', '实线'], ['dash', '虚线'], ['dot', '点线'], ['dashdot', '点划线']]
 const SCHEME_LABEL = { jet: 'Jet', turbo: 'Turbo', viridis: 'Viridis', inferno: 'Inferno', gray: 'Gray' }
 
 // 当前展开样式编辑的档：批次 id + 档键
@@ -58,6 +58,7 @@ const byBeam = (it, ba) => bm.isBeamScheme(it, ba)
         <span role="radiogroup" class="seg sm">
           <button type="button" role="radio" :aria-checked="it.type === 'EIRP'" class="sg" :class="{ on: it.type === 'EIRP' }" @click="bm.setType(it, 'EIRP')">EIRP</button>
           <button type="button" role="radio" :aria-checked="it.type === 'GT'" class="sg" :class="{ on: it.type === 'GT' }" @click="bm.setType(it, 'GT')">G/T</button>
+          <button v-if="bm.idxOf(it.folder)?.beams.some(b => b.type === 'dB')" type="button" role="radio" :aria-checked="it.type === 'dB'" class="sg" :class="{ on: it.type === 'dB' }" @click="bm.setType(it, 'dB')">dB</button>
         </span>
         <button type="button" class="ibtn sm" title="定位" @click="bm.focus(it)"><Icon name="crosshair" :size="12" /></button>
         <button type="button" class="ibtn sm danger" title="移除该星" @click="bm.removeSat(it)"><Icon name="x" :size="12" /></button>
@@ -96,24 +97,24 @@ const byBeam = (it, ba) => bm.isBeamScheme(it, ba)
             <div v-if="rows.length" class="glv">
               <div class="glvhd">
                 <input type="checkbox" class="h-on" title="全部显示 / 全部隐藏" :checked="allOn(rows)" :indeterminate="anyOn(rows) && !allOn(rows)" @change="bm.setAllLevels(it, ba, !allOn(rows))" />
-                <span class="h-clr">填充</span><span class="h-clr">线</span><span class="h-val">值</span><span class="h-nm">名称</span><span class="h-del"></span>
+                <span class="h-clr">填充</span><span class="h-clr" title="线色">线</span><span class="h-val">电平</span><span class="h-nm">名称</span><span class="h-del"></span>
               </div>
               <template v-for="L in rows" :key="L.key">
                 <div class="glvrow" :class="{ off: !L.on }">
-                  <input type="checkbox" class="lvon" :checked="L.on" title="显示该档" @change="bm.setLevelOn(ba, L.key, !L.on)" />
+                  <input type="checkbox" class="lvon" :checked="L.on" title="显示此级电平" @change="bm.setLevelOn(ba, L.key, !L.on)" />
                   <input class="lvclr" type="color" title="填充色" :value="L.color" :disabled="byBeam(it, ba)" @input="(e) => bm.setLevelColor(ba, L.key, e.target.value)" />
                   <input class="lvclr" type="color" title="线色" :value="L.lineColor" :disabled="byBeam(it, ba)" @input="(e) => bm.setLevelLine(ba, L.key, e.target.value)" />
                   <span class="lvval" data-i18n-skip>{{ L.text }}</span>
                   <input class="lvabs lvname" :class="{ named: !!L.name }" :value="L.name" :placeholder="L.key === 'none' ? '名称' : L.text"
-                         title="自定义名称（数值标签用此名，清空恢复电平值）" @keydown.enter="(e) => e.target.blur()" @change="(e) => lvName(ba, L, e)" />
-                  <button type="button" :aria-pressed="hasSty(L) ? 'true' : 'false'" class="ibtn sm" :class="{ on: hasSty(L) }" title="该档的线型 / 线宽 / 填充不透明度（留空＝跟批次）" @click="toggleSty(ba, L)"><Icon name="sliders-horizontal" :size="12" /></button>
+                         title="自定义等值线标注，清空后显示电平值" @keydown.enter="(e) => e.target.blur()" @change="(e) => lvName(ba, L, e)" />
+                  <button type="button" :aria-pressed="hasSty(L) ? 'true' : 'false'" class="ibtn sm" :class="{ on: hasSty(L) }" title="单独设置此级线型、线宽和填充不透明度，留空沿用批次设置" @click="toggleSty(ba, L)"><Icon name="sliders-horizontal" :size="12" /></button>
                 </div>
                 <div v-if="styOpen === styKey(ba, L)" class="glvsty">
                   <div class="srow"><label>线型</label>
                     <select :value="L.dash || ''" @change="(e) => bm.setLevel(ba, L.key, { dash: e.target.value || null })"><option v-for="d in LV_DASH" :key="d[0]" :value="d[0]">{{ d[1] }}</option></select>
                   </div>
-                  <div class="srow"><label>线宽</label><input class="ci" type="number" step="0.1" min="0.1" max="8" placeholder="跟批次" :value="L.width == null ? '' : L.width" @change="(e) => lvNum(ba, L, 'width', e.target.value, 0.1, 8)" /></div>
-                  <div class="srow"><label>填充不透明度</label><input class="ci" type="number" step="0.05" min="0" max="1" placeholder="跟批次" :value="L.fillAlpha == null ? '' : L.fillAlpha" @change="(e) => lvNum(ba, L, 'fillAlpha', e.target.value, 0, 1)" /></div>
+                  <div class="srow"><label>线宽</label><input class="ci" type="number" step="0.1" min="0.1" max="8" placeholder="沿用批次" :value="L.width == null ? '' : L.width" @change="(e) => lvNum(ba, L, 'width', e.target.value, 0.1, 8)" /></div>
+                  <div class="srow"><label>填充不透明度</label><input class="ci" type="number" step="0.05" min="0" max="1" placeholder="沿用批次" :value="L.fillAlpha == null ? '' : L.fillAlpha" @change="(e) => lvNum(ba, L, 'fillAlpha', e.target.value, 0, 1)" /></div>
                 </div>
               </template>
             </div>
@@ -126,18 +127,18 @@ const byBeam = (it, ba) => bm.isBeamScheme(it, ba)
               </select>
               <input v-if="ba.scheme === 'solid'" class="lvclr" type="color" title="颜色" :value="ba.solid" @input="(e) => bm.setBatch(ba, { solid: e.target.value })" />
             </div>
-            <div v-if="anyCustom(rows, ba)" class="srow sub"><button type="button" class="lnk" title="清掉逐档 / 逐波束单独设过的颜色，回到配色方案" @click="bm.resetLevelColors(ba)">恢复方案配色</button></div>
+            <div v-if="anyCustom(rows, ba)" class="srow sub"><button type="button" class="lnk" title="清除各级电平和波束的自定义颜色" @click="bm.resetLevelColors(ba)">恢复方案配色</button></div>
           </template>
 
-          <label class="chk2"><input type="checkbox" :checked="!!ba.fill" @change="bm.setBatch(ba, { fill: !ba.fill })" /><span>Fill Contours（分带填充）</span></label>
-          <div v-if="ba.fill" class="srow sub"><label>不透明度</label><input class="rng" type="range" min="0" max="1" step="0.01" :value="nOr(ba.fillAlpha, 0.78)" @input="(e) => bm.setBatch(ba, { fillAlpha: Number(e.target.value) })" /><span class="u">{{ fx(nOr(ba.fillAlpha, 0.78)) }}</span></div>
+          <label class="chk2"><input type="checkbox" :checked="!!ba.fill" @change="bm.setBatch(ba, { fill: !ba.fill })" /><span>按电平分区填色（Fill Contours）</span></label>
+          <div v-if="ba.fill" class="srow sub"><label>填充不透明度</label><input class="rng" type="range" min="0" max="1" step="0.01" :value="nOr(ba.fillAlpha, 0.78)" @input="(e) => bm.setBatch(ba, { fillAlpha: Number(e.target.value) })" /><span class="u">{{ fx(nOr(ba.fillAlpha, 0.78)) }}</span></div>
           <label class="chk2"><input type="checkbox" :checked="ba.line !== false" @change="bm.setBatch(ba, { line: ba.line === false })" /><span>显示等值线</span></label>
           <template v-if="ba.line !== false">
             <div class="srow sub"><label>线宽</label><input class="rng" type="range" min="0.1" max="8" step="0.01" :value="nOr(ba.width, 1.6)" @input="(e) => bm.setBatch(ba, { width: Number(e.target.value) })" /><span class="u">{{ fx(nOr(ba.width, 1.6)) }}</span></div>
             <div class="srow sub"><label>线型</label>
               <select :value="ba.lineStyle || 'solid'" @change="(e) => bm.setBatch(ba, { lineStyle: e.target.value })"><option value="solid">实线</option><option value="dash">虚线</option><option value="dot">点线</option><option value="dashdot">点划线</option></select>
             </div>
-            <div class="srow sub"><label>不透明度</label><input class="rng" type="range" min="0" max="1" step="0.01" :value="nOr(ba.lineAlpha, 1)" @input="(e) => bm.setBatch(ba, { lineAlpha: Number(e.target.value) })" /><span class="u">{{ fx(nOr(ba.lineAlpha, 1)) }}</span></div>
+            <div class="srow sub"><label>线条不透明度</label><input class="rng" type="range" min="0" max="1" step="0.01" :value="nOr(ba.lineAlpha, 1)" @input="(e) => bm.setBatch(ba, { lineAlpha: Number(e.target.value) })" /><span class="u">{{ fx(nOr(ba.lineAlpha, 1)) }}</span></div>
           </template>
         </template>
       </div>
@@ -163,12 +164,12 @@ const byBeam = (it, ba) => bm.isBeamScheme(it, ba)
           <div class="srow sub"><label>线宽</label><input class="rng" type="range" min="0.1" max="6" step="0.01" :value="bm.disp.rayWidth" @input="(e) => bm.setDisp({ rayWidth: Number(e.target.value) })" /><span class="u">{{ fx(bm.disp.rayWidth) }}</span></div>
           <div class="srow sub"><label>不透明度</label><input class="rng" type="range" min="0.05" max="1" step="0.01" :value="bm.disp.rayOpacity" @input="(e) => bm.setDisp({ rayOpacity: Number(e.target.value) })" /><span class="u">{{ fx(bm.disp.rayOpacity) }}</span></div>
         </template>
-        <label class="chk2"><input type="checkbox" :checked="bm.disp.showVal" @change="bm.setDisp({ showVal: !bm.disp.showVal })" /><span>显示数值标签</span><input v-if="bm.disp.showVal" class="clr sw" type="color" :value="bm.disp.valColor" title="数值标签颜色" @input="(e) => bm.setDisp({ valColor: e.target.value })" /></label>
+        <label class="chk2"><input type="checkbox" :checked="bm.disp.showVal" @change="bm.setDisp({ showVal: !bm.disp.showVal })" /><span>显示等值线标注</span><input v-if="bm.disp.showVal" class="clr sw" type="color" :value="bm.disp.valColor" title="等值线标注颜色" @input="(e) => bm.setDisp({ valColor: e.target.value })" /></label>
         <template v-if="bm.disp.showVal">
           <div class="srow sub"><label>字号</label><input class="rng" type="range" min="0.5" max="30" step="0.1" :value="bm.disp.valSize" @input="(e) => bm.setDisp({ valSize: Number(e.target.value) })" /><span class="u">{{ fx(bm.disp.valSize, 1) }}</span></div>
-          <div class="srow sub"><label>标签</label><select :value="bm.disp.labelMode" @change="(e) => bm.setDisp({ labelMode: e.target.value })"><option value="single">单个</option><option value="interval">沿线间隔</option></select></div>
-          <div v-if="bm.disp.labelMode === 'interval'" class="srow sub"><label>间隔</label><input class="ci" type="number" step="1" min="2" max="200" :value="bm.disp.labelGap" title="两个标签之间隔几个标签宽" @change="(e) => bm.setDisp({ labelGap: Math.max(2, Math.min(200, Number(e.target.value) || 35)) })" /></div>
-          <label class="chk2 sub"><input type="checkbox" :checked="bm.disp.labelWithName" @change="bm.setDisp({ labelWithName: !bm.disp.labelWithName })" /><span title="该档起过名时，标签印「值 名称」">值 + 名称</span></label>
+          <div class="srow sub"><label>标注方式</label><select :value="bm.disp.labelMode" @change="(e) => bm.setDisp({ labelMode: e.target.value })"><option value="single">单点标注</option><option value="interval">沿线等距标注</option></select></div>
+          <div v-if="bm.disp.labelMode === 'interval'" class="srow sub"><label>标注间距</label><input class="ci" type="number" step="1" min="2" max="200" :value="bm.disp.labelGap" title="标注间距以标签宽度为单位" @change="(e) => bm.setDisp({ labelGap: Math.max(2, Math.min(200, Number(e.target.value) || 35)) })" /></div>
+          <label class="chk2 sub"><input type="checkbox" :checked="bm.disp.labelWithName" @change="bm.setDisp({ labelWithName: !bm.disp.labelWithName })" /><span title="同时标注电平值和自定义名称">电平值与名称</span></label>
         </template>
       </template>
     </div>

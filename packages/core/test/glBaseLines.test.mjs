@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { createLinePacker, REC_BYTES } from '../../../src/viz/flatmap/glLines.js'
-import { buildChunks, visibleRanges, shiftStrips, CHUNK_REC_F } from '../../../src/viz/flatmap/glBaseLines.js'
+import { buildChunks, visibleRanges, shiftStrips, compactBaseLines, CHUNK_REC_F } from '../../../src/viz/flatmap/glBaseLines.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(HERE, '..', '..', '..')
@@ -24,6 +24,19 @@ let seed = 20261013
 const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff }
 
 const f32 = (p) => new Float32Array(p.buf, 0, p.n * CHUNK_REC_F)
+{
+  const pk = createLinePacker({ period: 360 })
+  pk.style({ color: '#5198ce', width: 1.2, alpha: 1 })
+  pk.polyline([[0, 0], [1, 0.01], [2, 0], [2, 1], [2, 2]], false)
+  pk.polyline([[2, 2], [2, 3], [2, 4]], false)
+  pk.polyline([[179, 5], [-179, 5], [-178, 5]], false)
+  const data = pk.finish()
+  const n = compactBaseLines(data.buf, data.n, 0.06)
+  const points = Array.from({ length: n }, (_, i) => [...f32(data).subarray(10 * i, 10 * i + 4)])
+  assert.deepEqual(points, [[0, 0, 2, 0], [2, 0, 2, 2], [2, 2, 2, 4], [179, 5, 181, 5], [-179, 5, -178, 5]])
+  ok(n < data.n, '交互线只合并同一条链中的近共线段，保留转角、断链与日期线端点')
+  for (let i = 0; i < n; i++) assert.deepEqual([...new Uint8Array(data.buf, i * REC_BYTES + 32, 4)], [81, 152, 206, 255])
+}
 // 着色器的落点：等距圆柱实例 → 世界平面里的 1～2 份线段（主副本 + 必要时的接缝副本）
 function worldSegs(f, i, period, lon0) {
   const o = i * CHUNK_REC_F
@@ -159,8 +172,8 @@ const covered = (ranges) => { const set = new Set(); for (const r of ranges) for
   ok(/const baseOn = \(\) => glBaseOn && !baseFail && \(PJ\.identity \|\| !rotLive\) && lnOk\(\)/.test(FLAT), '闸门：屏上 + WebGL2（lnOk 含 !compat && !exporting）、投影档拖着转退回老路')
   // 导出整条路一行不碰 GPU：exportRender 仍是 drawAboveContent → drawLinesContent 的 Canvas2D 描边
   const exp = seg(FLAT, 'exportRender(targetCtx, opts) {', 'destroy() {')
-  ok(/drawAboveContent\(rx, ry, rw, rh\)/.test(exp) && !/drawBaseLines/.test(exp), '导出：仍走 drawAboveContent（Canvas2D 描边），不经 GPU 底图线')
-  ok(/function drawAboveContent\(rx, ry, rw, rh\) \{ drawLinesContent\(rx, ry, rw, rh\); drawTextContent\(rx, ry, rw, rh\) \}/.test(FLAT), 'drawAboveContent 原样：线 + 文字')
+  ok(/const viewStep = viewMode \? gridStep\(\) : undefined/.test(exp) && /drawAboveContent\(rx, ry, rw, rh, viewStep\)/.test(exp) && !/drawBaseLines/.test(exp), '导出：仍走 drawAboveContent（Canvas2D 描边），不经 GPU 底图线')
+  ok(/function drawAboveContent\(rx, ry, rw, rh, step\) \{ drawLinesContent\(rx, ry, rw, rh, step\); drawTextContent\(rx, ry, rw, rh\) \}/.test(FLAT), 'drawAboveContent 将视图间隔传给底图线，再绘制文字')
   // 快照：三条重建路径（条带 / 带余量 / 全图）里的 drawLinesContent 都挂在 linesIn 上；背板同理
   const rs = seg(FLAT, 'function renderStaticLayers() {', 'function stripPlan(')
   const linesCalls = rs.match(/drawLinesContent\(rx, ry, rw, rh\)/g) || []

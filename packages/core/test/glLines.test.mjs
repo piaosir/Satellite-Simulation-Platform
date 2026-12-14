@@ -101,6 +101,18 @@ const rec = (packed, i) => { const f = new Float32Array(packed.buf, i * REC_BYTE
   pass += 5
 }
 
+// Worker 的点偏移按点计，跨日界线和坏点断链也必须与对象路径逐字节一致。
+{
+  const ll = new Float32Array([0, 1, 3, 179, 5, -179, 6, -179, NaN, 10, 9, 4, 8, 7, 0, 0])
+  const a = createLinePacker({ period: 360 }), b = createLinePacker({ period: 360, direct: true })
+  for (const pk of [a, b]) pk.style({ color: '#ff00ff', width: 1.6, dash: [7, 5], alpha: .75 })
+  a.polyline(Array.from({ length: 6 }, (_, i) => ({ lat: ll[2*i+2], lon: ll[2*i+3] })))
+  b.latLon(ll, 1, 7)
+  const old = a.finish(), direct = b.finish()
+  assert.deepEqual({ ...direct, buf: direct.buf.slice(0, direct.n * REC_BYTES) }, old)
+  pass++
+}
+
 // ---- ⑦ 着色器源码里的几条判据（改了这里就得改测试） ----
 {
   ok(/length\(vec2\(da \+ ext, q\)\) - vHalf/.test(FRAG_SRC), '片元：到胶囊的有符号距离 = 沿线差（越端 + 虚线空档）与横向差合成 → 圆帽 / 圆接头')
@@ -112,7 +124,7 @@ const rec = (packed, i) => { const f = new Float32Array(packed.buf, i * REC_BYTE
   // flatCoverage 的两处分叉都把导出（compat / exporting）挡在 GPU 路之外，且线程序挂在 glField 的同一上下文上
   const FLAT = readFileSync(join(ROOT, 'src', 'viz', 'flatmap', 'flatCoverage.js'), 'utf8')
   ok(/const lnOk = \(\) => !compat && !exporting && !!glLines\(\)/.test(FLAT), 'flatCoverage：线的 GPU 路闸门含 !compat && !exporting')
-  ok(/setSelGeom\(g\) \{[^\n]*dlDirty = true/.test(FLAT) && /setFocusStyle\(s\) \{[\s\S]{0,200}?dlDirty = true/.test(FLAT) && /setGeom\(g\) \{[^\n]*dlDirty = true/.test(FLAT) && /setSatLayer\(spec\) \{[^\n]*dlDirty = true/.test(FLAT), 'flatCoverage：数据线四个入口都置 dlDirty')
+  ok(/setSelGeom\(g\) \{[^\n]*focusDirty = true/.test(FLAT) && /setFocusStyle\(s\) \{[\s\S]{0,200}?focusDirty = true/.test(FLAT) && /setGeom\(g\) \{[^\n]*dlDirty = true/.test(FLAT) && /setSatLayer\(spec\) \{[^\n]*dlDirty = true/.test(FLAT), 'flatCoverage：聚焦线与波束、仰角线分别置脏')
   const GLF = readFileSync(join(ROOT, 'src', 'viz', 'flatmap', 'glField.js'), 'utf8')
   ok(/lines\(\) \{/.test(GLF) && /gll = null/.test(GLF), 'glField：线程序挂在同一上下文上，上下文丢失即作废')
 }

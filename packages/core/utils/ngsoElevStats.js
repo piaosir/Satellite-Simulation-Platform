@@ -75,7 +75,8 @@ function circularElevDistribution(opt) {
   if (!Number.isFinite(inclDeg) || inclDeg < 0 || inclDeg > 180) return { error: true, message: '轨道倾角需在 0~180° 之间' };
   const minElevDeg = Math.max(0, Math.min(89, Number(opt.minElevDeg) || 0));
 
-  const rho = RE_KM / (RE_KM + altKm);
+  const rho = (RE_KM + (opt.stationKm ?? 0)) / (RE_KM + altKm);
+  if (!(rho > 0 && rho < 1) || binDeg < 0.01) return { error:true, message:'轨道或仰角间隔无效' };
   // 站址大地纬度 → 地心纬度（与 ngsoGeometry.geocentricLatDeg 同式）：星下点纬度 ψ 是地心量，
   // 球面三角须同口径（大地/地心差最大 0.19°@45° 纬度，LEO 低仰角端折仰角偏差 ~0.5°）
   const F2 = (6356.7523142 / RE_KM) * (6356.7523142 / RE_KM); // (1−e²) = (b/a)²
@@ -147,7 +148,6 @@ function circularElevDistribution(opt) {
  *   cache       可选：跨调用复用的表缓存（调用方按「几何+气象」键持有的空对象，内容本模块管理）
  * @returns {object} { atten, elevEq, clamped, argminDeg, attenAtMinElev, p } 或 { error, message }
  */
-const TAB_NP = 64;   // 每箱 p 网格点数（log 均匀，覆盖式(8) 全域 0.001%~5%）
 
 function solveP618S8(opt) {
   opt = opt || {};
@@ -163,51 +163,19 @@ function solveP618S8(opt) {
 
   const wSum = bins.reduce((s, b) => s + b.w, 0);
   if (!(wSum > 0)) return { error: true, message: '仰角分布权重为 0' };
-  const W = bins.map((b) => b.w / wSum);           // 可见期口径归一
-  const EL = bins.map((b) => b.elDeg);
-
-  // —— 每箱 ln A–ln p 插值表：tab[i][j] = ln A(EL_i, p_j)，p_j 在 [P_MIN, P_MAX] 上 log 均匀 ——
-  // A(p) 随 p 单调递减 ⇒ 行内严格递减。表只依赖（几何箱 + A0.01 + 站纬），与目标 p 无关，可缓存。
-  const cache = (opt.cache && typeof opt.cache === 'object') ? opt.cache : null;
-  let lnP, tab;
-  if (cache && cache.tab && cache.np === TAB_NP && cache.nBins === EL.length) {
-    lnP = cache.lnP; tab = cache.tab;
-  } else {
-    const lnPmin = Math.log(P_MIN), lnPmax = Math.log(P_MAX);
-    lnP = new Float64Array(TAB_NP);
-    for (let j = 0; j < TAB_NP; j++) lnP[j] = lnPmin + (lnPmax - lnPmin) * j / (TAB_NP - 1);
-    tab = EL.map((e) => {
-      const row = new Float64Array(TAB_NP);
-      for (let j = 0; j < TAB_NP; j++) row[j] = Math.log(Math.max(attenAt(e, Math.exp(lnP[j])), 1e-300));
-      return row;
-    });
-    if (cache) { cache.lnP = lnP; cache.tab = tab; cache.np = TAB_NP; cache.nBins = EL.length; }
+  const { distribution, rainNodes } = require('./itu/elevationDistribution.js');
+  const cache = opt.cache;
+  let curve = cache?.bins === bins && cache?.attenAt === attenAt ? cache.curve : null;
+  if (!curve) {
+    curve = distribution(bins, rainNodes, (b,t) => attenAt(b.elDeg,t));
+    if (cache && typeof cache === 'object') Object.assign(cache,{ bins, attenAt, curve });
   }
-
-  // §8 步骤 d)：给定损伤电平 A（以 lnA 传入），第 i 个仰角增量下该电平被超越的时间百分比 q_i。
-  // 表内二分定位 + ln-ln 线性插值，替代原先每次 60 步的 attenAt 二分（性能瓶颈所在）。
-  const qOf = (i, lnA) => {
-    const row = tab[i];
-    if (lnA >= row[0]) return 0;                   // 比 0.001% 处的值还大 → 有效域内视为不超越
-    if (lnA <= row[TAB_NP - 1]) return P_MAX;      // 比 5% 处的值还小 → 封顶在有效域上界
-    let lo = 0, hi = TAB_NP - 1;                   // 不变量：row[lo] > lnA ≥ row[hi]
-    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (row[m] > lnA) lo = m; else hi = m; }
-    const t = (row[lo] - lnA) / (row[lo] - row[hi]);
-    return Math.exp(lnP[lo] + (lnP[hi] - lnP[lo]) * t);
-  };
-  // §8 步骤 e)+f)：Σ 时间占比 × 超越占比（W 已归一，故不再除 100）
-  const totalExceed = (lnA) => { let s = 0; for (let i = 0; i < W.length; i++) s += W[i] * qOf(i, lnA); return s; };
-
-  // 反解损伤电平 A：使系统总超越时间百分比 = p。totalExceed 关于 A 单调不增。
-  let aLo = 0, aHi = 0;
-  for (let i = 0; i < tab.length; i++) { const v = Math.exp(tab[i][0]); if (v > aHi) aHi = v; }
-  // 各仰角衰减恒为 0（无降雨 / 降雨率小到不产生衰减）：§8 加权没有对象，等效仰角无从定义。
-  // 优雅退化到最低仰角并标记，而不是报错——衰减本来就是 0，其余项按最低仰角取保守值即可。
-  if (!(aHi > 1e-12)) {
-    return { atten: 0, elevEq: minElevDeg, clamped: false, argminDeg: minElevDeg, attenAtMinElev: 0, p, degenerate: 'noatten' };
-  }
-  for (let k = 0; k < 60; k++) { const m = (aLo + aHi) / 2; if (totalExceed(Math.log(Math.max(m, 1e-300))) > p) aLo = m; else aHi = m; }
-  const atten = (aLo + aHi) / 2;
+  const bounds = curve.quantile(p);
+  const atten = bounds.value;
+  if (atten == null) return { atten, elevEq:null, p, bounds, status:bounds.status,
+    attenAtMinElev:attenAt(minElevDeg,p), message:'雨衰分位数超出可确定范围' };
+  if (!atten) return { atten:0, elevEq:minElevDeg, clamped:false, argminDeg:minElevDeg,
+    attenAtMinElev:0, p, degenerate:'noatten' };
 
   // —— 等效仰角 ——
   // ★ A(p, ε) 对 ε **并非全程单调**：气/云/闪烁随仰角单调递减，但雨衰在高仰角回升——式(8) 的
@@ -285,4 +253,27 @@ function orbitalMargin(elDeg, orbitKm, zenithDb, radiusKm = RE_KM) {
   return { slantKm, margin: zenithDb - 20 * Math.log10(slantKm / orbitKm) };
 }
 
-module.exports = { circularElevDistribution, solveP618S8, centralAngleDeg, weightedExceedance, orbitalMargin, P_MIN, P_MAX };
+// Intersection of the two visible longitude arcs at each argument of
+// latitude. The stations share one spacecraft, so visibility is not independent.
+function commonVisibility(a,b, orbit) {
+  const cap = site => {
+    const lat = Math.atan((6356.7523142/RE_KM)**2 * Math.tan(site.lat*D2R));
+    const cr = Math.cos(centralAngleDeg(site.el,(RE_KM+site.hsKm)/(RE_KM+orbit.orbitAltKm))*D2R);
+    return (sp,cp) => {
+      const d = cp*Math.cos(lat), n = cr-sp*Math.sin(lat);
+      return d < 1e-12 ? (n <= 0 ? Math.PI : 0) : Math.acos(Math.max(-1, Math.min(1, n/d)));
+    };
+  };
+  const A=cap(a), B=cap(b), delta=Math.acos(Math.cos((a.lon-b.lon)*D2R));
+  const count=4096, sinI=Math.abs(Math.sin(orbit.inclDeg*D2R));
+  let sum=0;
+  for (let j=0; j<count; j++) {
+    const sp=sinI*Math.sin(2*Math.PI*(j+.5)/count), cp=Math.sqrt(1-sp*sp);
+    const x=A(sp,cp), y=B(sp,cp);
+    const overlap = t => Math.max(0, Math.min(2*x,2*y,x+y-t));
+    sum += overlap(delta)+overlap(2*Math.PI-delta);
+  }
+  return sum/(count*2*Math.PI);
+}
+
+module.exports = { commonVisibility, circularElevDistribution, solveP618S8, centralAngleDeg, weightedExceedance, orbitalMargin, P_MIN, P_MAX };

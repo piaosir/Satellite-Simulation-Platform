@@ -8,6 +8,7 @@
 // ES_RX_FIELDS 提供（三模块字段略有差异；频率/极化与干扰项均在卫星侧，不在本库），
 // 本组件只按字段声明通用渲染，不掺业务逻辑。
 import { computed } from 'vue'
+import LbPrimaryFields from './LbPrimaryFields.vue'
 
 const props = defineProps({
   form: { type: Object, required: true },      // 该份配置的表单（公共/发/收字段合在一个对象里，key 与引擎入参一致）
@@ -32,18 +33,7 @@ const heroVis = computed(() => [
 
 <template>
   <div class="es-box">
-    <div v-if="heroVis.length" class="es-common">
-      <label v-for="f in heroVis" :key="f.key" class="es-f es-f-big" :title="f.tip || ''">
-        <span class="es-l">{{ f.label }}</span>
-        <span class="es-ibox">
-          <select v-if="f.type === 'select'" v-model="form[f.key]" class="es-i">
-            <option v-for="o in f.options" :key="o" :value="o">{{ o }}</option>
-          </select>
-          <input v-else v-model="form[f.key]" class="es-i mono" :placeholder="f.def" />
-          <i v-if="f.unit" class="es-u">{{ f.unit }}</i>
-        </span>
-      </label>
-    </div>
+    <LbPrimaryFields :fields="heroVis" :form="form" />
     <div class="es">
       <template v-for="(s, si) in sections" :key="s.key">
         <div v-if="si" class="es-div"></div>
@@ -72,18 +62,6 @@ const heroVis = computed(() => [
 </template>
 
 <style scoped>
-/* 主参数条：一份配置的定性指标（口径 + 功放功率预设）——加重排在最前，一眼可读可改 */
-.es-common { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 18px; margin-bottom: 12px; padding-bottom: 11px; border-bottom: 1px dashed var(--border); }
-.es-f-big { flex: 0 0 auto; gap: 4px; }
-.es-f-big .es-l { font-size: var(--fs-2); font-weight: 600; color: var(--text); letter-spacing: var(--ls-tight); }
-/* 输入 + 单位后缀：单位挪出标签贴在框右侧，读数区留给数字本身 */
-.es-ibox { display: flex; align-items: baseline; gap: 6px; }
-/* ★ 高度必须显式给：controls.css 的控件基线把所有输入框钉成 --h-ctl(22px) 且用 !important 清掉纵向内距，
-   而这一档是刻意放大的（18px 字，行盒 22.5px 比 22px 的框还高，上下贴边）。取主操作档 --h-ctl-lg(28px)，
-   与「刻意与行内档拉开一级」是同一条理由。padding 只留横向 —— 纵距那条压不过 !important，也不需要。 */
-.es-f-big .es-i { font-size: var(--fs-6); font-weight: 600; line-height: 1.25; height: var(--h-ctl-lg); padding: 0 9px; width: 118px; text-align: right; letter-spacing: var(--ls-tight); }
-.es-f-big select.es-i { text-align: left; }
-.es-u { font-size: var(--fs-2); color: var(--text-muted); font-style: normal; }
 .es { display: flex; gap: 14px; align-items: stretch; flex-wrap: wrap; }   /* 窄容器（库主从视图右栏）下发/收两栏自动上下堆叠 */
 .es-side { flex: 1; min-width: 280px; }
 .es-div { width: 1px; flex: none; background: var(--border); }

@@ -15,7 +15,7 @@ const props = defineProps({
 })
 const emit = defineEmits(['close-legacy', 'close-satellite'])
 const line = computed(() => props.lines.rows.value.find(row => row.id === props.lines.editing.value))
-const lineName = computed(() => props.legacyName || (line.value && (line.value.name || (line.value.kind === 'elevation' ? '仰角线' : '波束角线'))))
+const lineName = computed(() => props.legacyName || (line.value && (line.value.name || (line.value.kind === 'elevation' ? '等仰角线' : '波束锥边界'))))
 async function revealLine() {
   const folder = line.value?.key.split('|')[0]
   if (folder && !props.grd.isExpanded(folder)) props.grd.toggleExpand(folder)
@@ -63,11 +63,11 @@ watch([() => props.grd.active.value, () => props.satellite, () => props.lines.ed
 
 <template>
   <div class="coverage-sidebar">
-    <CoveragePaneSplit :pane-id="treeId + '-pane'" label="卫星 / 天线" :min-upper="104" :min-lower="190">
+    <CoveragePaneSplit :pane-id="treeId + '-pane'" label="卫星与天线" :min-upper="104" :min-lower="190">
       <template #upper>
         <div class="tree-heading sect">
           <slot name="heading" />
-          <span v-if="selectedCount" class="tree-count">{{ selectedCount }} 已选</span>
+          <span v-if="selectedCount" class="tree-count">已选 {{ selectedCount }} 副天线</span>
           <div class="tree-tools"><slot name="actions" /></div>
         </div>
         <div ref="tree" class="tree-view"><slot name="tree" /></div>
@@ -100,7 +100,7 @@ watch([() => props.grd.active.value, () => props.satellite, () => props.lines.ed
             <button type="button" class="ibtn sm" title="重命名天线" @click="startRename"><Icon name="pencil" :size="12" /></button>
           </template>
         </div>
-        <div v-if="invalid" class="rename-error" role="alert">天线名为空或与同星其他天线重名</div>
+        <div v-if="invalid" class="rename-error" role="alert">天线名称为空或与该卫星的其他天线重名</div>
       </template>
       <slot v-if="satellite" name="satellite" />
       <div v-else-if="lineName" class="line-inspector">

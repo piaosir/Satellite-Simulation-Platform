@@ -52,8 +52,9 @@ const NG = { distanceMode: 'slantRange', slantRange: '2000', minElevation: '30',
 const nBlank = core.calculateLinkBudgetNGSO(SAT, { ...NG }), nExp = core.calculateLinkBudgetNGSO(SAT, { ...NG, ...explicit })
 ok('NGSO 引擎：经纬度留空 ≡ 显式 DEFAULT_SITE', nBlank && nBlank.success && JSON.stringify(nBlank.data) === JSON.stringify(nExp.data))
 // defaultSiteGeo 就是 geoAutoFill(DEFAULT_SITE)
-const geo = core.defaultSiteGeo()
-const gf = core.geoAutoFill(DS.lat, DS.lon)
+const geo = core.defaultSiteGeo('km')
+ok('地形库米值换算为站表千米', geo.altitude === core.defaultSiteGeo().altitude / 1000)
+const gf = core.geoAutoFill(DS.lat, DS.lon, 'km')
 ok('defaultSiteGeo 的查询点 = DEFAULT_SITE', geo.lat === DS.lat && geo.lon === DS.lon)
 ok('defaultSiteGeo 的取值 = geoAutoFill(DEFAULT_SITE)', geo.rainRate === gf.rainRate && geo.altitude === gf.altitude, `R=${geo.rainRate} h=${geo.altitude}`)
 ok('默认站址降雨率 > 0（P.837 有值）', Number(geo.rainRate) > 0)
@@ -79,7 +80,7 @@ ok('geo 取不到 → 同一对象（身份）', withDefaultSite(R0, null) === R
 // 不涉及的行：组参与引擎结果逐位不变（与不经 withDefaultSite 直接组参比）
 const ES_TX = { ...GEO.defaultsFor(GEO.ES_COMMON_FIELDS), ...GEO.defaultsFor(GEO.ES_TX_FIELDS) }
 const ES_RX = { ...GEO.defaultsFor(GEO.ES_COMMON_FIELDS), ...GEO.defaultsFor(GEO.ES_RX_FIELDS) }
-const SATF = GEO.defaultsFor(GEO.SAT_FIELDS), BB = GEO.defaultsFor(GEO.CARRIER_FIELDS)
+const SATF = { ...GEO.defaultsFor(GEO.SAT_FIELDS), orbitPosition: '95' }, BB = GEO.defaultsFor(GEO.CARRIER_FIELDS)
 const run = (row) => {
   const p = GEO.buildParams(SATF, BB, row, row, ES_TX, ES_RX)
   return { p, r: core.calculateLinkBudget(p.satParams, p.linkParams) }
@@ -87,7 +88,7 @@ const run = (row) => {
 for (const [name, row0] of [['站址填了、降雨率留空', filledSite], ['站址留空、手填 0', handZero], ['出厂默认值行', factory()]]) {
   const row = { ...row0, uplinkAvailability: '99.9', rxDownlinkAvailability: '99.9' }
   const a = run(row), b = run(withDefaultSite(row, G))
-  ok(`${name}：组参与引擎结果逐位不变`, JSON.stringify(a.p) === JSON.stringify(b.p) && JSON.stringify(a.r) === JSON.stringify(b.r))
+  ok(`${name}：组参与引擎结果逐位不变`, a.r.success && JSON.stringify(a.p) === JSON.stringify(b.p) && JSON.stringify(a.r) === JSON.stringify(b.r))
 }
 
 // ---------- ③ 站址留空的那一侧补默认站址 ----------
@@ -134,7 +135,7 @@ ok('星间表无站址：不写任何键', !('rainRate' in isl) && !('rxRainRate
 ok('出厂行清空 R0.01%（站址显式）→ 不补', withDefaultSite({ ...F, rainRate: '' }, G).rainRate === '')
 
 // ---------- ⑤ 站址异步联动、明确的 0、历史手动值与导入高度 ----------
-const fill = (row, lookup = core.geoAutoFill, skip) =>
+const fill = (row, lookup = (lat, lon) => core.geoAutoFill(lat, lon, 'km'), skip) =>
   fillStationGeo({ linkBudget: { geoFill: lookup } }, row, 'longitude', 'latitude', 'rainRate', 'altitude', skip)
 const manual = { longitude: 120, latitude: 30, rainRate: '0', altitude: '-51.678901234' }
 await fill(manual)
@@ -147,7 +148,7 @@ moved.latitude = 3.133
 moved.longitude = 101.7
 await fill(moved)
 ok('自动站址存取后变更坐标，保留全部有效位', Math.abs(Number(moved.rainRate) - 99.1481136) < 1e-10 &&
-  Number(moved.altitude) === core.geoAutoFill(3.133, 101.7).altitude)
+  Number(moved.altitude) === core.geoAutoFill(3.133, 101.7, 'km').altitude)
 manualGeoValue(auto, 'rainRate')
 auto.latitude = 3.133
 auto.longitude = 101.7

@@ -21,7 +21,7 @@ function parsePoint(v) {
 }
 
 // 解析 GXT 文本 → { lon, satName, bore, contours }。无法解析时抛出错误（供调用方提示）。
-export function parseGxt(text, { contourSource = false } = {}) {
+export function parseGxt(text, { contourSource = false, diagrams = false } = {}) {
   if (!text || typeof text !== 'string') throw new Error('空文件')
   const lines = text.split(/\r?\n/)
   let section = null            // 当前 [节名]（大写归一）
@@ -30,19 +30,40 @@ export function parseGxt(text, { contourSource = false } = {}) {
   const contours = []           // [{ g, p:[[lon,lat]...] }]
   let curContour = null         // 正在收集的等值线 { g, p }
   let boreGain = NaN            // 当前 [Bx] 节的 gain=（在 p= 之前给出）
+  const groups = []
+  let group, pending
 
-  const flushContour = () => { if (curContour && curContour.p.length) contours.push(curContour); curContour = null }
+  const flushContour = () => {
+    if (curContour && curContour.p.length) {
+      contours.push(curContour)
+      if (group && Number.isFinite(curContour.g) && curContour.p.length >= 2) group.contours.push(curContour)
+    }
+    curContour = null
+  }
 
   for (let raw of lines) {
     const line = raw.trim()
     if (!line) continue
+    if (line.startsWith('#')) {
+      if (diagrams && line.startsWith('# {')) {
+        try { pending = JSON.parse(line.slice(2)) } catch { pending = null }
+      }
+      continue
+    }
     const m = line.match(/^\[(.+?)\]\s*$/)
     if (m) {
       // 进入新 section：先结掉上一条等值线
       flushContour()
       section = m[1].trim().toUpperCase()
-      if (section === 'FORMATINFO' || section === 'GEOMAIN') { lon = null; satName = ''; beamId = '' }
-      if (section === 'COHEADER') beamId = ''
+      if (section === 'FORMATINFO' || section === 'GEOMAIN') { lon = null; satName = ''; beamId = ''; group = pending = null }
+      if (section === 'COHEADER') {
+        beamId = ''
+        if (diagrams) {
+          group = { satName, lon, beamId, bore: [], contours: [], source: pending || null }
+          groups.push(group)
+          pending = null
+        }
+      }
       if (/^C\d+$/.test(section)) {
         curContour = { g: NaN, p: [] }
         // 一份拼接导出可能有多个 GeoMain；在此节开始时固定归属。
@@ -60,11 +81,18 @@ export function parseGxt(text, { contourSource = false } = {}) {
       if (key === 'long_nom' && val !== '') { const n = Number(val); if (Number.isFinite(n)) lon = n }
       else if (key === 'sat_name') satName = val
     } else if (section === 'COHEADER') {
-      if (key === 'beam_id') beamId = val
+      if (key === 'beam_id') { beamId = val; if (group) group.beamId = val }
     } else if (/^B\d+$/.test(section)) {
       // 波束中心：p 或 p1；gain= 记成第三个分量
       if (key === 'gain') { const g = Number(val); if (Number.isFinite(g)) boreGain = g }
-      else if (key === 'p' || key === 'p1') { const pt = parsePoint(val); if (pt) bore.push(Number.isFinite(boreGain) ? [pt[0], pt[1], boreGain] : pt) }
+      else if (key === 'p' || key === 'p1') {
+        const pt = parsePoint(val)
+        if (pt) {
+          if (Number.isFinite(boreGain)) pt.push(boreGain)
+          bore.push(pt)
+          if (group) group.bore.push(pt)
+        }
+      }
     } else if (/^C\d+$/.test(section) && curContour) {
       if (key === 'gain') { const g = Number(val); if (Number.isFinite(g)) curContour.g = g }
       else if (/^p\d+$/.test(key)) { const pt = parsePoint(val); if (pt) curContour.p.push(pt) }
@@ -75,7 +103,7 @@ export function parseGxt(text, { contourSource = false } = {}) {
   if (!contours.length && !bore.length) throw new Error('未识别到等值线/波束中心（非 GXT 文件？）')
   // 把 NaN 增益的等值线剔除（无意义档）
   const cleaned = contours.filter((c) => Number.isFinite(c.g) && c.p.length >= 2)
-  return { lon, satName, bore, contours: cleaned }
+  return { lon, satName, bore, contours: cleaned, ...(diagrams && { diagrams: groups }) }
 }
 
 // 从文件名推断 sat/band/beam/type（与 scripts/build-coverage.js 同口径）：

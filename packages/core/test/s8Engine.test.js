@@ -57,10 +57,8 @@ ok('FSL/斜距不变', dOn.uplinkFSLResult === dOff.uplinkFSLResult && dOn.slant
   && dOn.downlinkFSLResult === dOff.downlinkFSLResult && dOn.elevationResult === dOff.elevationResult);
 
 // ④ 退化/出域路径：静默回退单仰角口径
-const dNoRain = ngso.calculateLinkBudget(satParams, Object.assign({}, s8On, { rainRate: '0', rxRainRate: '0' })).data;
-const dNoRainOff = ngso.calculateLinkBudget(satParams, Object.assign({}, base, { rainRate: '0', rxRainRate: '0' })).data;
-ok('无雨仍积分非降雨大气损耗', dNoRain.uplinkS8.applied === true
-  && dNoRain.uplinkAtmosphericAttenuationResult !== dNoRainOff.uplinkAtmosphericAttenuationResult);
+const dNoRain = ngso.calculateLinkBudget(satParams, Object.assign({}, s8On, { rainRate: '0', rxRainRate: '0' }));
+ok('无雨时总损耗分位数超出可确定范围，不输出伪精确值', !dNoRain.success && /分位数/.test(dNoRain.message), dNoRain.message);
 const rLow = ngso.calculateLinkBudget(satParams, Object.assign({}, s8On, { uplinkAvailability: '90', rxDownlinkAvailability: '90' }));
 ok('可用度90%：式(66)仍适用', rLow.success && rLow.data.uplinkS8.applied === true && +rLow.data.uplinkRainAttenuation === 0);
 const rInvis = ngso.calculateLinkBudget(satParams, Object.assign({}, s8On, { latitude: '65', rxLatitude: '65', s8InclDeg: '0', s8OrbitAltKm: '550' }));

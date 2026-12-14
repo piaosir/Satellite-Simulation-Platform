@@ -19,6 +19,46 @@
 // 切块：满 maxN 个实例，或再加一段包围盒就超出 maxSpan（世界单位：度 / 平面单位）就另起一块。
 // 返回 [{ off, n, x0, x1, y0, y1 }]，off/n 是实例区间（与 glLines.draw 的 pass 同形）。
 export const CHUNK_REC_F = 10
+
+// 单色实线的交互副本。完整缓冲上传之后就地压紧，保留每条链的首尾，切口两侧独立处理。
+// 分段 Douglas–Peucker，单次最多 64 段，限制长海岸线的递归深度与最坏开销。
+export function compactBaseLines(buf, n, tolerance) {
+  const stride = CHUNK_REC_F
+  const f = new Float32Array(buf), words = new Uint32Array(buf)
+  const limit = tolerance * tolerance
+  let out = 0
+  function reduce(a, b) {
+    const x = f[a], y = f[a + 1], ex = f[b + 2], ey = f[b + 3]
+    const dx = ex - x, dy = ey - y, len2 = dx * dx + dy * dy
+    let split = -1, max = limit
+    for (let i = a + stride; i <= b; i += stride) {
+      const u = f[i] - x, v = f[i + 1] - y
+      const t = len2 ? Math.max(0, Math.min(1, (u * dx + v * dy) / len2)) : 0
+      const d2 = (u - t * dx) ** 2 + (v - t * dy) ** 2
+      if (d2 > max) { split = i; max = d2 }
+    }
+    if (split >= 0) {
+      reduce(a, split - stride)
+      reduce(split, b)
+      return
+    }
+    if (out !== a) words.copyWithin(out, a, a + stride)
+    f[out + 2] = ex; f[out + 3] = ey
+    out += stride
+  }
+  for (let a = 0; a < n * stride;) {
+    let b = a
+    while (b + stride < n * stride && b - a < 63 * stride) {
+      const next = b + stride
+      if (!f[next + 4] || f[b + 2] !== f[next] || f[b + 3] !== f[next + 1]) break
+      b = next
+    }
+    reduce(a, b)
+    a = b + stride
+  }
+  return out / stride
+}
+
 export function buildChunks(f, n, period, maxN = 1024, maxSpan = 24) {
   const out = []
   let off = 0, cnt = 0, x0 = 0, x1 = 0, y0 = 0, y1 = 0, ref = 0

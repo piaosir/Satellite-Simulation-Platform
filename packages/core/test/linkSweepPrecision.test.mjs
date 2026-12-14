@@ -49,7 +49,9 @@ const N = 21
   const d = quiet(() => geo.calculateLinkBudget(SAT, {}).data)
   ok('默认 GEO 出参仍是 2 位小数', d.uplinkCN === d.exact.uplinkCN.toFixed(2) && d.downlinkCN === d.exact.downlinkCN.toFixed(2), `${d.uplinkCN} / ${d.downlinkCN}`)
   ok('默认 GEO 三位量仍是 3 位小数', decimals(d.PowerBWResult) === 3, d.PowerBWResult)
-  ok('默认 GEO 可用度仍是 5 位小数', decimals(d.systemAvailabilityResult) === 5, d.systemAvailabilityResult)
+  ok('晴空不代表全年服务可用度', d.systemAvailabilityResult === '')
+  const annual = quiet(() => geo.calculateLinkBudget(SAT, {uplinkAvailability:99.9,rxDownlinkAvailability:99.9}).data)
+  ok('年统计 GEO 可用度仍是 5 位小数', decimals(annual.systemAvailabilityResult) === 5, d.systemAvailabilityResult)
   ok('三个引擎都给出了增量开关', [geo, ngso, regen].every((m) => typeof m.setOutputPrecisionBoost === 'function'))
 }
 

@@ -1,3 +1,4 @@
+import { shortOffset } from './tz.js'
 // 时间轴刻度尺 v3（精密仪器）的排布计算 —— 纯函数，取宽 / 时区 / 吸附都由调用方注入（o.lw / o.parts / o.snapX …）。
 // 原在 ConstellationMap3D.vue 里；时段放开到 100 年后补了「日历档」（月 / 年），挪出来单独维护。
 //
@@ -6,6 +7,21 @@
 //   秒档：主步长 ≥ 1 天或逢该档位午夜 → MM-DD（日界；逢元旦写年份 YYYY），否则 ≥ 1 min → HH:MM，否则 HH:MM:SS；
 //   日历档（秒档最大 7 天仍放不下时接上）：月档 → YYYY-MM（逢一月为年界），年档 → YYYY。
 // 日历档的刻度落在显示时区的月初 / 年初零点（月长不定，不能按固定秒数走）。
+
+// 回拨时，同一天同一读数的刻线分别附上该瞬间偏移，时间轴与过境甘特共用。
+export function distinguishFolds(marks, measure) {
+  const seen = new Map()
+  for (const mark of marks) {
+    const key = mark.date + ' ' + mark.label
+    const prev = seen.get(key)
+    if (prev && prev.offset !== mark.offset) {
+      for (const item of [prev, mark]) {
+        item.label += ' ' + shortOffset(item.offset)
+        if (measure) item.w = measure(item.label)
+      }
+    } else seen.set(key, mark)
+  }
+}
 
 export const NICE = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 14400, 21600, 43200, 86400, 172800, 345600, 604800]   // 「整齐」刻度阶梯(秒)；10800 = 3h 档
 // 日历档（月数）：1/2/3/6 个月 → 1/2/5/10/20/50/100/200/500/1000 年
@@ -56,8 +72,9 @@ export function computeRuler(o) {
       const q = o.parts((epoch + t) * 1000), day = q.h === 0 && q.mi === 0 && q.s === 0
       const label = day && q.mo === 1 && q.d === 1 ? String(q.y)
         : main >= 86400 || day ? `${p2(q.mo)}-${p2(q.d)}` : main >= 60 ? `${p2(q.h)}:${p2(q.mi)}` : `${p2(q.h)}:${p2(q.mi)}:${p2(q.s)}`
-      cands.push({ x, label, day, w: o.lw(label) })
+      cands.push({ x, label, day, w: o.lw(label), date: [q.y,q.mo,q.d].join('/'), offset: o.tzOffMin((epoch+t)*1000) })
     }
+    distinguishFolds(cands, o.lw)
     if (mid) for (let t = Math.ceil(start / mid) * mid; t <= end + 1e-6; t += mid) if (!on(t, main)) mids.push(px(t))
     if (tiny) for (let t = Math.ceil(start / tiny) * tiny; t <= end + 1e-6; t += tiny) if (!on(t, mid || main)) tinies.push(px(t))
   } else {

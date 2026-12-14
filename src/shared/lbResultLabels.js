@@ -123,6 +123,8 @@ const RESULT_LABEL_LIST = [
     // 原「ITU PFD 限值（4 kHz）」（ituPfdLimit4kHz）已删：它把 1 MHz 的限值折成 4 kHz，不是 RR 里的量。
     ['pfdFreeSpaceRefBwResult', '自由空间到达 PFD（参考带宽内）', 'dBW/m²'],
     ['ituPfdLimitResult', 'ITU PFD 限值（参考带宽内）', 'dBW/m²'],
+    ['ituPfdBandMarginResult', '整带 PFD 余量（200 MHz）', 'dB'],
+    ['ituPfdExceptionMarginResult', '整带 PFD 余量（<5% 时间）', 'dB'],
     ['ituPfdMarginResult', 'ITU PFD 余量', 'dB'],
     ['ituPfdLimitPerM2', 'ITU PFD 限值（分配带宽）', 'dBW/m²'],
     ['ituPfdRefBandwidth', 'ITU PFD 参考带宽', 'kHz'],
@@ -227,6 +229,14 @@ const RESULT_LABEL_LIST = [
     ['downlinkPolarizationAngleResult', '下行极化偏转角', '°']
   ]),
   ...G('可用度', [
+    ['visibilityFactor', '可见时间占比', ''],
+    ['wetXpolDownlinkFactorResult', '有雨下行有效 XPI', 'dB'],
+    ['appliedDownlinkRainXpd', '工况下行雨致 XPD', 'dB'],
+    ['uplinkXpdBoundPResult', '上行 XPD 下界概率档', '%'],
+    ['downlinkXpdBoundPResult', '下行 XPD 下界概率档', '%'],
+    ['appliedUplinkXpdBound', '上行雨致 XPD 下界', 'dB'],
+    ['wetDownlinkXpdBound', '有雨下行 XPD 下界', 'dB'],
+    ['appliedDownlinkXpdBound', '下行雨致 XPD 下界', 'dB'],
     ['systemAvailabilityResult', '系统可用度', '%'],
     ['uplinkAvailabilityResult', '上行可用度', '%'],
     ['downlinkAvailabilityResult', '下行可用度', '%'],

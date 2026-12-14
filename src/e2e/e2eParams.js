@@ -11,8 +11,10 @@
 // 每个字段 target：'sat'/'link' 只用于三窗的引擎入参分流，本窗口不走那条路——链描述子由
 // buildChain() 直接按语义组装（见文件末），故此处字段声明只管 UI 渲染与默认值。
 
+import { satelliteBand } from '../shared/lbSatBand.js'
 import { halfStr } from '../shared/num.js'   // 全角减号/数字归一到半角，避免负数被 parseFloat 吞掉
 import { RE_KM } from '../shared/slantRange.js'
+import geometry from '../../packages/core/utils/stationGeometry.js'
 import { rateFactors } from '../shared/carrierRate.js'   // 调制因子/FEC/帧效率/扩频：与引擎同一套换算链
 import { normalizePhy, effectiveThresholdDb } from '../shared/ntnPhy.js'   // 3GPP NTN：门限已是占用带宽内的 C/N，只折算重复
 import { byLang } from '../shared/i18n/lang.js'          // 出厂占位站名按平台语言出字（名字是数据，呈现层翻不到）
@@ -81,7 +83,6 @@ export const ES_RX_FIELDS = ES_FIELDS.filter((f) => f.side === 'rx')
 // 轨道组只出现在资源库编辑器里（它是这颗星的属性，不是某一跳的），链上节点不可覆盖。
 export const SAT_FIELDS = [
   { key: 'satelliteName', label: '卫星名称', type: 'text', def: 'Satellite', grp: 'id' },
-  { key: 'frequencyBand', label: '工作频段', type: 'select', options: ['L', 'S', 'X', 'ExtC', 'C', 'ExtKu', 'Ku', 'Ku-BSS', 'Ka', 'Q', 'V'], def: 'Ku', grp: 'id' },
   { key: 'orbitClass', label: '轨道类型', tip: 'GSO＝地球静止轨道（定点经度即可定几何）；NGSO＝非静止轨道（手填轨道高度/倾角，或从星历搜索一颗真星取轨道根数）', type: 'select', options: ['GSO', 'NGSO'], def: 'GSO', grp: 'orbit' },
   { key: 'orbitLongitude', label: '卫星轨位经度', tip: '静止星的定点经度（°E，西经取负）：自动几何按站址与该经度计算斜距/仰角', unit: '°E', type: 'num', min: -180, max: 360, def: '110.5', grp: 'orbit' },
   { key: 'orbitAltitude', label: '轨道高度', tip: '圆轨道高度（km）。选星后由所选卫星轨道自动确定', unit: 'km', type: 'num', min: 0, minEx: true, def: '1200', grp: 'orbit' },
@@ -147,9 +148,9 @@ export const NODE_ES_FIELDS = [
   { key: 'name', label: '站名', type: 'text', def: '地球站' },
   { key: 'longitude', label: '经度', unit: '°E', type: 'num', min: -180, max: 360, def: '116.4074' },
   { key: 'latitude', label: '纬度', unit: '°N', type: 'num', min: -90, max: 90, def: '39.9042' },
-  { key: 'altitude', label: '海拔高度', alias: ['海拔', 'Altitude', 'Tx station · Altitude'], tip: '相对于平均海平面的地球站高度', unit: 'm', type: 'num', def: '0' },
+  { key: 'altitude', label: '海拔高度', alias: ['海拔', 'Altitude', 'Tx station · Altitude'], tip: '相对于平均海平面的地球站高度', unit: 'km', type: 'num', def: '0' },
   { key: 'rainRate', label: '降雨率 R₀.₀₁', alias: ['R0.01%', 'Tx station · R0.01%'], tip: 'ITU-R P.837-8 平均年内超越 0.01% 时间的 1 分钟点降雨率', unit: 'mm/h', type: 'num', min: 0, def: '54' },
-  { key: 'availability', label: '年可用度', alias: ['可用度', 'Availability'], tip: '在各跳独立假设下，系统可用度为各跳可用度之积', unit: '%', type: 'num', min: 0, max: 100, def: '100' }   // 出厂 100%＝晴天（2026-09-16 用户拍板）
+  { key: 'availability', label: '年可用度', tip: '超过 99.999% 为雨衰外推估算，最高 99.99999%，100% 为晴空', alias: ['可用度', 'Availability'], unit: '%', type: 'num', min: 0, max: 100, def: '100' }   // 出厂 100%＝晴天（2026-09-16 用户拍板）
 ]
 // 段起点电平的快调入口：功放功率可在【节点上】覆盖库条目（空＝跟随库）。
 // 只在该站作为段起点（发信站 / 地面转接站的上行侧）时有物理意义，检查器按此显示。
@@ -168,8 +169,9 @@ export const NODE_DEMOD_FIELDS = [
 export const HOP_GS_FIELDS = [
   { key: 'frequency', label: '载波中心频率', unit: 'GHz', type: 'num', min: 0.1, max: 100, def: '14.25' },
   { key: 'polarization', label: '极化方式', type: 'select', options: ['V', 'H', 'L', 'R'], def: 'V' },
+  { key: 'tilt', label: '当地极化倾角', type: 'num', unit: '°', def: '', tip: '线极化相对当地水平面的倾角，留空时 GSO 按轨位换算' },
   { key: 'slantRange', label: '斜距', tip: '地球站与卫星之间的直线距离', unit: 'km', type: 'num', min: 0, minEx: true, def: '' },
-  { key: 'elevation', label: '仰角', tip: '地球站至卫星视线相对于当地水平面的仰角', unit: '°', type: 'num', min: 0, max: 90, def: '25' },
+  { key: 'elevation', label: '仰角', tip: '地球站至卫星视线相对于当地水平面的仰角', unit: '°', type: 'num', min: -90, max: 90, def: '25' },
   { key: 'miscLoss', label: '其他损耗', tip: '指向/极化/天线罩/接头等未单列损耗之综合（dB）', unit: 'dB', type: 'num', min: 0, def: '0.3' }
 ]
 // 星地跳的【侧向】默认频率/极化：上行一套、下行一套。频率与极化是有向量——改拓扑时新跳与
@@ -359,6 +361,7 @@ export function buildChain(row, resolve) {
     const o = { link: h.link || 'rf' }
     if (t === 'up' || t === 'down') {
       for (const f of HOP_GS_FIELDS) o[f.key] = val(f, h[f.key])
+      if (t === 'down') nodes[i].frequencyBand = satelliteBand({ rxCenterFrequency: o.frequency })
     } else if (t === 'laser') {
       o.rangeKm = val({ type: 'num' }, h.rangeKm)
       o.laser = {}
@@ -380,7 +383,7 @@ export function buildChain(row, resolve) {
     const nd = (row.nodes || [])[sg.from]
     return carrierOut({ ...headCarrier, ...((nd && nd.carrier) || null), infoRate: headCarrier.infoRate })
   })
-  return JSON.parse(JSON.stringify({ nodes, hops, carrier, carriers }))
+  return JSON.parse(JSON.stringify({ altitudeUnit: 'km', nodes, hops, carrier, carriers }))
 }
 
 // 这条链的业务信息速率（kbps）＝链首节点那份体制里的信息速率；拿不到返回 null
@@ -397,7 +400,7 @@ export function chainInfoRate(row) {
 const stripId = (o) => { const r = {}; for (const k of Object.keys(o)) if (k !== '_id') r[k] = o[k]; return r }
 export function serializeChainsState(chains, geoMode, slaParams) {
   const st = {
-    orbitType: 'E2E', v: 1,
+    orbitType: 'E2E', v: 1, altitudeUnit: 'km',
     // 几何模式入场景（它决定这份场景的结果是怎么算出来的）；时窗只是搜索策略，留 localStorage
     geoMode: geoMode === 'auto' ? 'auto' : 'manual',
     chains: (chains || []).map((c) => {
@@ -419,8 +422,6 @@ export function serializeChainsState(chains, geoMode, slaParams) {
 // 改仰角、改站址纬度/海拔时自动重算；星间跳按两星轨道给建议距离。用户手改过的格子在下一次
 // 几何输入变化前保持不动（重算的触发指纹不含斜距/距离本身）。求解式一律闭式，不走 IPC。
 
-const B_KM = 6356.7523142                          // WGS-84 极半径
-const E2_WGS = 1 - (B_KM * B_KM) / (RE_KM * RE_KM) // 第一偏心率平方
 const D2R = Math.PI / 180
 
 // 轨道 spec → 代表高度（km）：快照/圆轨道直接读，真实星历由平均运动反推（同斜距工具的初值口径）
@@ -438,28 +439,17 @@ export function orbitAltKmOf(spec) {
 
 /**
  * GSO 真实指向几何（WGS-84 椭球站址 + 赤道面静止星）：站址与定点经度都定了，仰角与斜距就都定了。
- * @returns {null|{slantKm:number, elevDeg:number}} 星在地平线下（纬度过高/经度差过大）返回 null，不编数。
+ * @returns {null|{slantKm:number, elevDeg:number}} 地面站检查仰角，空间终端检查整段视线。
  */
 export function gsoLookAngles(staLonDeg, staLatDeg, staAltKm, satLonDeg) {
   const lon = Number(staLonDeg), lat = Number(staLatDeg), slon = Number(satLonDeg)
   if (!isFinite(lon) || !isFinite(lat) || !isFinite(slon)) return null
   const hs = Number(staAltKm) || 0
-  const sLat = Math.sin(lat * D2R), cLat = Math.cos(lat * D2R)
-  const sLon = Math.sin(lon * D2R), cLon = Math.cos(lon * D2R)
-  const Nrad = RE_KM / Math.sqrt(1 - E2_WGS * sLat * sLat)
-  const px = (Nrad + hs) * cLat * cLon
-  const py = (Nrad + hs) * cLat * sLon
-  const pz = (Nrad * (1 - E2_WGS) + hs) * sLat
-  const r = RE_KM + 35786                            // 静止轨道地心距（与 orbitSpecOf 的 altKm 同口径）
-  const sx = r * Math.cos(slon * D2R), sy = r * Math.sin(slon * D2R)
-  const dx = sx - px, dy = sy - py, dz = -pz
-  const d = Math.hypot(dx, dy, dz)
-  if (!(d > 0)) return null
-  // 仰角 = 视线与大地水平面的夹角（û 为椭球法线）
-  const ux = cLat * cLon, uy = cLat * sLon, uz = sLat
-  const elev = Math.asin((dx * ux + dy * uy + dz * uz) / d) / D2R
-  if (!(elev > 0)) return null                       // 不可见：不给建议值
-  return { slantKm: d, elevDeg: elev }
+  const { rangeKm, elevation, azimuth } = geometry.geoLook(lat, lon, slon, hs)
+  if (geometry.isSpaceTerminal(hs)) {
+    if (geometry.spaceRay({ lat, lon, hsKm: hs, el: elevation, azimuth, rangeKm }) !== 'space') return null
+  } else if (!(elevation > 0)) return null
+  return { slantKm: rangeKm, elevDeg: elevation }
 }
 
 /**

@@ -398,7 +398,7 @@
       "bands": [{ "lowMHz": 17700, "highMHz": 19300, "footnotes": ["21.16.1", "21.16.2"] }],
       "services": ["FSS", "ISS"], "orbit": "NGSO", "footnotes": ["21.16.6C"],
       "when": [
-        { "services": ["FSS"], "hio": true, "res147": false },
+        { "services": ["FSS"], "hio": true, "res147": false, "after2007": true },
         { "services": ["ISS"], "hio": true }
       ],
       "limits": [{ "refBwHz": 1000000, "cells": ["−120", "−120 + (8/9)(δ − 3)", "−112 + (7/13)(δ − 12)", "−105"],
@@ -416,7 +416,7 @@
       "bands": [{ "lowMHz": 19300, "highMHz": 19700 }],
       "services": ["FSS", "ISS"], "orbit": "NGSO", "footnotes": ["21.16.6C"],
       "when": [
-        { "services": ["FSS"], "hio": true, "res147": false },
+        { "services": ["FSS"], "hio": true, "res147": false, "after2007": true },
         { "services": ["ISS"], "hio": true }
       ],
       "limits": [{ "refBwHz": 1000000, "cells": ["−120", "−120 + (8/9)(δ − 3)", "−112 + (7/13)(δ − 12)", "−105"],

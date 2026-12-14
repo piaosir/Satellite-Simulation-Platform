@@ -192,13 +192,13 @@ ok('派生量同向：气体吸收更小（仰角抬高）', rn.gasAtten < old.g
 // 退化情形
 {
   const noRain = core.calculateRainAttenuation(Object.assign({}, NG, { rainRate: 0, rainRateExact: true }));
-  ok('R0.01%=0 时继续积分云、气、闪烁', !noRain.error && noRain.rainAtten === 0 && noRain.totalAtten > 0 && noRain.elevation > 10);
+  ok('R0.01%=0 时继续积分云、气、闪烁', !noRain.error && noRain.rainAtten === 0 && noRain.totalAtten === null && noRain.elevation === null && noRain.s8.at.lower > 0 && noRain.s8.at.unknownWeight > 0);
   // 极小但非零的降雨率：正常走求解分支，得到近零雨衰（不应报错、也不该被当成退化）
   const tiny = core.calculateRainAttenuation(Object.assign({}, NG, { rainRate: 1e-7, rainRateExact: true }));
   ok('R0.01%≈0（极小非零）→ 正常求解、雨衰近零', !tiny.error && tiny.s8.degenerate == null && tiny.rainAtten < 1e-4, tiny.message || '');
   // 站址高于雨高（P.618-14 Step 2 判 A=0）：各仰角衰减恒 0 → 优雅退化 noatten，不报错
   const aloft = core.calculateRainAttenuation(Object.assign({}, NG, { altitude: 9000 }));
-  ok('站址高于雨高仍有大气衰减', !aloft.error && aloft.totalAtten > 0 && aloft.rainAtten === 0, aloft.message || '');
+  ok('站址高于雨高仍有大气衰减', !aloft.error && aloft.totalAtten === null && aloft.s8.at.lower > 0 && aloft.rainAtten === 0, aloft.message || '');
   const clear = core.calculateRainAttenuation(Object.assign({}, NG, { availability: 100 }));
   ok('可用度 100% → 退化标记 clearsky + 雨衰 0', !clear.error && clear.s8.degenerate === 'clearsky' && clear.rainAtten === 0);
 }

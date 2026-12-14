@@ -71,19 +71,19 @@ function loadFullPrecisionData(bufs) {
 }
 
 // ITU-R P.837-8 and P.1511-3. Zero is a valid observation, null is unavailable.
-function geoAutoFill(lat, lon) {
+function geoAutoFill(lat, lon, altitudeUnit = 'm') {
   const rain = rainRate.queryRainRate(lat, lon);
   const site = elevation.queryElevation(lat, lon);
   return {
     rainRate: rain.success && Number.isFinite(rain.rainRate) ? rain.rainRate : null,
-    altitude: site.success && Number.isFinite(site.altitude) ? site.altitude : null
+    altitude: site.success && Number.isFinite(site.altitude) ? site.altitude / (altitudeUnit === 'km' ? 1000 : 1) : null
   };
 }
 
 // 默认站址（站址经纬度留空时引擎所用的那一组，见 utils/defaultSite.js）的降雨率 / 海拔：
 // 与 geoAutoFill 同一条查询，查询点就是引擎的回退值本身 —— 渲染端据此给留空站址的行补 R0.01% / 海拔并作灰字占位。
-function defaultSiteGeo() {
-  return Object.assign({ lat: DEFAULT_SITE.lat, lon: DEFAULT_SITE.lon }, geoAutoFill(DEFAULT_SITE.lat, DEFAULT_SITE.lon));
+function defaultSiteGeo(altitudeUnit = 'm') {
+  return Object.assign({ lat: DEFAULT_SITE.lat, lon: DEFAULT_SITE.lon }, geoAutoFill(DEFAULT_SITE.lat, DEFAULT_SITE.lon, altitudeUnit));
 }
 
 // NGSO 引擎独立加载并容错：即使其依赖（如 tleStore 的 wx.* 兜底）在某些

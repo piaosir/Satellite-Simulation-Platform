@@ -72,7 +72,8 @@ function lexDataLine(line) {
     nums[i] = Number(tok[i].replace(/[dD]/, 'E'))
     if (!Number.isFinite(nums[i])) return { err: '第 ' + (i + 1) + ' 列数值溢出' }
   }
-  return { ms: Date.UTC(y, mo - 1, d, h, mi, 0) + Math.round(sec * 1000), nums }
+  return { ms: Date.UTC(y, mo - 1, d, h, mi, 0) + Math.round(sec * 1000), nums,
+    digits: ((m[6] || '').split('.')[1] || '').length }
 }
 
 /* ===================== 表头 ===================== */
@@ -131,6 +132,7 @@ function analyzeHeader(lines) {
       if (ti < 0) ti = 0
       const tUnit = unitOf(toks[ti]) || unitOf(ln.slice(0, ln.indexOf(toks[ti + 1] || '') || undefined))
       out.scale = scaleOf(tUnit) || out.scale
+      if (tUnit) out.timeUnit = tUnit
       out.cols = toks.slice(ti + 1).map((x) => ({ name: stripUnit(x), sem: colSem(stripUnit(x)), unit: unitOf(x) }))
       continue
     }
@@ -207,7 +209,7 @@ function parseCsEph(text, opts) {
   const lines = src.split(/\r\n|\n|\r/)
   const headerLines = []
   const rows = []
-  let bad = 0, firstBad = '', trailing = 0
+  let bad = 0, firstBad = '', trailing = 0, sourceTimeDigits = 0
   for (let li = 0; li < lines.length; li++) {
     const ln = lines[li]
     // 表头区的空行也要原样留下（样本第 2 行就是 40 个空格）：同格式导出复用原表头时要逐字节还原
@@ -215,6 +217,7 @@ function parseCsEph(text, opts) {
     const r = lexDataLine(ln)
     if (!r) { if (rows.length) trailing++; else if (headerLines.length < 40) headerLines.push(ln); continue }
     if (r.err) { bad++; if (!firstBad) firstBad = '第 ' + (li + 1) + ' 行' + r.err; continue }
+    sourceTimeDigits = Math.max(sourceTimeDigits, r.digits)
     rows.push({ ms: r.ms, nums: r.nums, line: li + 1 })
   }
   if (bad) warnings.push(bad + ' 行无法解析，已跳过（首个：' + firstBad + '）')
@@ -222,6 +225,15 @@ function parseCsEph(text, opts) {
   if (!rows.length) { errors.push('没有解析到任何星历行'); return { sats: [], errors, warnings } }
 
   const hdr = analyzeHeader(headerLines)
+  if (hdr.timeUnit && !hdr.scale) errors.push('卫通报文时间系统不受支持 ' + hdr.timeUnit)
+  if (hdr.timeUnit?.toUpperCase() === 'UT1') warnings.push('UT1 按 UTC 近似')
+  if (hdr.frameText && !hdr.frame && /坐标系/.test(hdr.frameText)) errors.push('卫通报文坐标系不受支持 ' + hdr.frameText)
+  for (const col of hdr.cols || []) {
+    if (!col.unit || !STD_COLS.includes(col.sem)) continue
+    const ok = col.sem.startsWith('V') ? /^(?:km\/s|m\/s|千米\/秒|公里\/秒|米\/秒)$/i : /^(?:km|m|千米|公里|米)$/i
+    if (!ok.test(col.unit)) errors.push('卫通报文 ' + col.name + ' 单位不受支持 ' + col.unit)
+  }
+  if (errors.length) return { sats: [], errors, warnings }
   // 平根要源软件自己的平根理论才能传播，本平台没有 —— 只报状态
   if (hdr.kind === 'mean') { errors.push('平根数报文不受支持（' + (hdr.frameText || '平根') + '）'); return { sats: [], errors, warnings } }
 
@@ -375,7 +387,7 @@ function parseCsEph(text, opts) {
       kinematic: { frame: kin.frame, ratio: Number.isFinite(kin.ratio) ? kin.ratio : null },
       stepS: nz.report.stepS,
       dupTimes: nz.report.dupTimes, jumps: nz.report.jumps, gaps: nz.report.gaps, boundaries: nz.report.boundaries,
-      rows: nRaw
+      rows: nRaw, sourceTimeDigits
     }
   }
   return { sats: [sat], errors, warnings }

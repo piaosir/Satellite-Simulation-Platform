@@ -148,7 +148,7 @@ section('⑥ 资源库字段与残留键')
   const bp = P.buildParams(satForm, P.defaultsFor(P.CARRIER_FIELDS), P.defaultsFor(P.TX_FIELDS), P.defaultsFor(P.RX_FIELDS), txEs, txEs)
   ok(!RK.RETIRED_FORM_KEYS.some((k) => k in bp.satParams || k in bp.linkParams), '组参：表单里的残留键不进引擎入参')
   ok(AN.esAutoName({ antennaDiameter: '13', trackMode: '程控' }) === '13 m' && AN.esAutoName({ antennaDiameter: '6.2' }) === '6.2 m', '地球站自动名只认口径（v1.5.3：「13 m」，无「· 程控」）')
-  ok(AN.satAutoName({ form: { satelliteName: 'CHINASAT 9', frequencyBand: 'Ku', orbitPosition: '92.2', geoIncl: '0.97' } }) === 'CHINASAT 9 · Ku · 92.2°E', '卫星自动名不带「i=…°」（v1.5.3）')
+  ok(AN.satAutoName({ form: { satelliteName: 'CHINASAT 9', frequencyBand: 'Ku', orbitPosition: '92.2', geoIncl: '0.97' } }) === 'CHINASAT 9 · 92.2°E', '卫星自动名不带「i=…°」（v1.5.3）')
   // 残留键：载入即剥 / 打包不带 / 指纹不认
   const f = { antennaDiameter: '13', trackMode: '程控', trackResidual: '0.02', geoIncl: '1' }
   const g = RK.withoutRetiredKeys(f)

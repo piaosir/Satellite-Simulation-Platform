@@ -85,14 +85,14 @@ console.log('全精度数据：' + JSON.stringify(rep) + '\n');
   const f = envField.sampleField('elev', { step: 1, mask: true });
   ok('海拔就绪标志与内核一致', f.ready === fullElev && f.maskAvail === fullElev);
   if (fullElev) {
-    ok('海拔栅格 === queryElevation', f.values[100 * f.nx + 200] === Math.fround(elevation.queryElevation(90 - 100.5, -180 + 200.5).altitude));
+    ok('海拔栅格 === queryElevation', f.values[100 * f.nx + 200] === Math.fround(elevation.queryElevation(90 - 100.5, -180 + 200.5).altitude / 1000));
     ok('掩膜已生成', !!f.land && f.land.length === f.values.length);
-    ok('陆地统计与全域不同（陆地最低值高于洋底）', f.statsLand && f.statsLand.min > f.stats.min, `${f.stats.min} → ${f.statsLand.min} m`);
+    ok('陆地统计与全域不同（陆地最低值高于洋底）', f.statsLand && f.statsLand.min > f.stats.min, `${f.stats.min} → ${f.statsLand.min} km`);
     ok('陆地面积占比 25%~35%', f.statsLand.count / f.values.length > 0.2 && f.statsLand.count / f.values.length < 0.4,
       (100 * f.statsLand.count / f.values.length).toFixed(1) + '%');
     // 珠峰所在格（27.99N, 86.93E）应为陆地且高于 5000 m
     const g = envField.sampleField('elev', { latMin: 27, latMax: 29, lonMin: 86, lonMax: 88, step: 0.1 });
-    ok('局部取数（珠峰片区）峰值 > 5000 m', g.stats.max > 5000, `${g.stats.max} m`);
+    ok('局部取数（珠峰片区）峰值 > 5 km', g.stats.max > 5, `${g.stats.max} km`);
     ok('局部 bbox 生效', g.bbox.latMin === 27 && g.nx === 20 && g.ny === 20, `${g.nx}×${g.ny}`);
   } else {
     ok('海拔数据缺失时值全 NaN 且如实标注', f.stats === null && /未就绪/.test(f.precision), f.precision);

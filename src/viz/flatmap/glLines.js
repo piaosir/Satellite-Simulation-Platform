@@ -240,8 +240,20 @@ export function createLinePacker(opt) {
       if (closed) pk.closePath()
       has = false
     },
+    // Worker 分片是交错的纬经度，偏移量按点计。与 polyline 共用断链、接缝和虚线相位处理。
+    latLon(ll, start, end) {
+      if (end - start < 2) return
+      pk.moveTo(ll[start * 2 + 1], ll[start * 2])
+      for (let i = start + 1; i < end; i++) pk.lineTo(ll[i * 2 + 1], ll[i * 2])
+      has = false
+    },
     count() { let n = 0; for (const b of buckets) n += b.n; return n },
     finish() {
+      // 直接上传的单透明度桶可以复用增长缓冲区，upload 仅读取 n 条有效记录。
+      if (opt?.direct && buckets.length === 1 && buckets[0].n) {
+        const { buf, n, alpha } = buckets[0]
+        return { buf, n, passes: [{ alpha, off: 0, n }], dashes: dashes.slice(), xMin, xMax, yMin, yMax }
+      }
       let n = 0
       for (const b of buckets) n += b.n
       const buf = new ArrayBuffer(n * REC_BYTES), u8 = new Uint8Array(buf)

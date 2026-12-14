@@ -50,6 +50,10 @@ const {
 const STALE_TIP = '计算输入已被修改，以下数值对应修改前的参数'
 
 // 方向图下拉按「卫星 · 来源」分组（与卫星-天线树同构：一颗星下挂它的几副天线）；三页（C/CCI / C/XPI / NGSO）共用
+const siteAltitudeKm = computed({
+  get: () => site.alt == null || site.alt === '' ? '' : site.alt / 1000,
+  set: v => { site.alt = v === '' ? null : v * 1000 }
+})
 const grdGroups = computed(() => {
   const out = [], by = new Map()
   for (const a of grdAntennas.value) {
@@ -543,7 +547,7 @@ const run = () => {
             <div class="srow"><label>站名</label><input v-model="site.name" class="ci" type="text" /><span class="u"></span></div>
             <div class="srow"><label>经度</label><input v-model.number="site.lon" class="ci" type="number" step="0.0001" /><span class="u">°E</span></div>
             <div class="srow"><label>纬度</label><input v-model.number="site.lat" class="ci" type="number" step="0.0001" /><span class="u">°N</span></div>
-            <div class="srow"><label>海拔</label><input v-model.number="site.alt" class="ci" type="number" /><span class="u">m</span></div>
+            <div class="srow"><label>海拔</label><input v-model.number="siteAltitudeKm" class="ci" type="number" step="any" /><span class="u">km</span></div>
           </div>
 
           <div class="ci-bcol">
@@ -906,7 +910,7 @@ const run = () => {
                 <div class="srow"><label>本站经度</label><input v-model.number="site.lon" class="ci" type="number" step="0.0001" /><span class="u">°E</span></div>
                 <div class="srow"><label>本站纬度</label><input v-model.number="site.lat" class="ci" type="number" step="0.0001" /><span class="u">°N</span></div>
               </template>
-              <div class="srow"><label>本站海拔</label><input v-model.number="site.alt" class="ci" type="number" /><span class="u">m</span></div>
+              <div class="srow"><label>本站海拔</label><input v-model.number="siteAltitudeKm" class="ci" type="number" step="any" /><span class="u">km</span></div>
             </div>
             <div v-else class="ci-form">
               <div class="srow"><label>雨致 XPD</label><input v-model.number="xpi.rainXpdDb" class="ci" type="number" step="0.5" /><span class="u">dB</span></div>

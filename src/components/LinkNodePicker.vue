@@ -62,7 +62,7 @@ const groups = computed(() => {
   add('st', '地球站', L.st)
   add('pt', '点标记', L.pt)
   add('tj', byLang('航迹', 'Tracks'), L.tj)   // 全局词典里「航迹」是卫星星下点轨迹（Ground Track），这里是载具航迹：按界面语言直接出字
-  add('pg', 'Polygon', L.pg)
+  add('pg', '多边形区域（Polygon）', L.pg)
   if (kw.value) {
     add('city', '城市库', cityHits.value)
     add('set', '卫星集', L.sets)

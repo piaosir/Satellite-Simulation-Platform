@@ -1166,7 +1166,7 @@ console.log('\n=== 12 方案二：级联精简（传播项折叠 / 手算链完�
   // 这些哈希仅检测回归。SG3 参考值与独立功率链闭合断言见 ituPropagation.test.mjs。
   const BASELINE = {
     '弯管 站→透明星→站': ['b15c8a358e439704', { nodes: [TX_ES, TXP_SAT, RX_ES], hops: [UP_HOP, DN_HOP], carrier: CARRIER }],
-    '弯管·两端有雨·UPC': ['32115085fcc84d87', {
+    '弯管·两端有雨·UPC': ['a6294723958c4a60', {
       nodes: [Object.assign({}, TX_ES, { rainRate: '60', uplinkPowerControl: '是', upcValue: '4' }),
         TXP_SAT, Object.assign({}, RX_ES, { rainRate: '42' })],
       hops: [UP_HOP, DN_HOP], carrier: CARRIER

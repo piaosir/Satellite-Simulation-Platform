@@ -1,0 +1,172 @@
+{
+  "grd": {
+    "selected": [],
+    "active": "",
+    "cfgs": {},
+    "contourOperations": {},
+    "sats": [
+      {
+        "folder": "GEO-A",
+        "kind": "custom",
+        "satName": "GEO-A",
+        "lon": 100,
+        "lat": 0,
+        "altKm": 35786,
+        "noradId": null,
+        "elements": null,
+        "els": "5,10",
+        "elevColor": "#ffffff",
+        "elevShow": false,
+        "elevWidth": 0.7,
+        "elevLabelSize": 18,
+        "iconSize": 10,
+        "labelSize": 4,
+        "labelShow": true,
+        "iconShow": true,
+        "labelBold": false,
+        "elevLabelBold": false,
+        "antennas": []
+      },
+      {
+        "folder": "GEO-B",
+        "kind": "custom",
+        "satName": "GEO-B",
+        "lon": -140,
+        "lat": 0,
+        "altKm": 35786,
+        "noradId": null,
+        "elements": null,
+        "els": "5,10",
+        "elevColor": "#ffffff",
+        "elevShow": false,
+        "elevWidth": 0.7,
+        "elevLabelSize": 18,
+        "iconSize": 10,
+        "labelSize": 4,
+        "labelShow": true,
+        "iconShow": true,
+        "labelBold": false,
+        "elevLabelBold": false,
+        "antennas": []
+      },
+      {
+        "folder": "GEO-C",
+        "kind": "custom",
+        "satName": "GEO-C",
+        "lon": -20,
+        "lat": 0,
+        "altKm": 35786,
+        "noradId": null,
+        "elements": null,
+        "els": "5,10",
+        "elevColor": "#ffffff",
+        "elevShow": false,
+        "elevWidth": 0.7,
+        "elevLabelSize": 18,
+        "iconSize": 10,
+        "labelSize": 4,
+        "labelShow": true,
+        "iconShow": true,
+        "labelBold": false,
+        "elevLabelBold": false,
+        "antennas": []
+      }
+    ],
+    "disp": {
+      "showName": false,
+      "nameSize": 16,
+      "nameColor": "#ffffff",
+      "showBore": false,
+      "boreSize": 0.5,
+      "boreColor": "#ffffff",
+      "showRay": false,
+      "rayColor": "#ffb14a",
+      "rayWidth": 1.2,
+      "rayOpacity": 0.75,
+      "showPeak": false,
+      "peakSize": 5,
+      "peakColor": "#cfd6df",
+      "showVal": false,
+      "valSize": 12,
+      "valColor": "#ffffff",
+      "labelMode": "single",
+      "labelGap": 35,
+      "labelWithName": false,
+      "fontBold": false
+    },
+    "angleLines": []
+  },
+  "satcov": {
+    "angleLines": [],
+    "shells": [
+      {
+        "id": "shmxmox6sh1",
+        "name": "LEO 550",
+        "altKm": 550,
+        "color": "#5ad1ff",
+        "show": true,
+        "branch": "both"
+      },
+      {
+        "id": "shmxmox6sh2",
+        "name": "LEO 1200",
+        "altKm": 1200,
+        "color": "#7cff8a",
+        "show": true,
+        "branch": "both"
+      }
+    ],
+    "selected": [],
+    "active": "",
+    "opts": {
+      "hEx": 0,
+      "guides": true,
+      "guideStep": 30,
+      "guideLat": 60,
+      "guideWidth": 0.8,
+      "guideAlpha": 0.14,
+      "guideDash": false
+    },
+    "painted": true
+  },
+  "joint": {
+    "enabled": true,
+    "plan": {
+      "mode": "geometry",
+      "threshold": 3,
+      "hEx": 0,
+      "headSec": 0,
+      "tailSec": 0,
+      "minSec": 0,
+      "stepSec": 10,
+      "tolMs": 1,
+      "resourceIds": [
+        "grdsat:GEO-A",
+        "grdsat:GEO-B",
+        "grdsat:GEO-C"
+      ],
+      "targetIds": [
+        "norad:25544"
+      ],
+      "selection": "pick",
+      "startMs": 1787054400000,
+      "endMs": 1787140800000
+    },
+    "view": {
+      "sync": true,
+      "userId": "norad:25544",
+      "tab": "timeline",
+      "resourceId": "",
+      "minOverlapSec": 0,
+      "cursorMs": 1787054400000
+    },
+    "external": []
+  },
+  "tl": {
+    "mode": "roll",
+    "startMs": null,
+    "stopMs": null,
+    "end": "stop"
+  },
+  "tzMode": "local"
+}

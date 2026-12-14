@@ -325,7 +325,7 @@ const AX_RD = { key: 'rxAntennaDiameter', target: 'link', min: 1.2, max: 9.2 }; 
   const SITE = {
     ...LINK,
     longitude: String(LON), latitude: String(LAT), altitude: hSite, rainRate: rrSite, uplinkAvailability: '99.9',
-    rxLongitude: String(LON), rxLatitude: String(LAT), rxAltitude: hSite, rxRainRate: rrSite, rxDownlinkAvailability: '99.9',
+    rxLongitude: String(LON), rxLatitude: String(LAT), rxAltitude: hSite, rxRainRate: rrSite, rxDownlinkAvailability: '99.99',
     // NGSO / 再生式的站星几何由前端解算后注入，本模块不重解
     elevation: '35', slantRange: '1500', rxElevation: '35', rxSlantRange: '1500'
   };

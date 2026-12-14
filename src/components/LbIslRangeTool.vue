@@ -1,4 +1,5 @@
 <script setup>
+import WallTimeInput from './WallTimeInput.vue'
 // 「星间链路距离」工具 —— 手动几何下星间距离的核对与填入（再生式微波 ISL / 激光 ISL 共用）。
 //
 // 手动几何不选卫星：星间距离是用户直接给的一个数（见 regenParams 的 islRangeKm）。本工具只做一件事：
@@ -13,7 +14,7 @@ import Icon from './Icon.vue'
 import AppDialog from './AppDialog.vue'
 import { pf } from '../shared/num.js'
 import { sceneNowMs } from '../shared/sceneClock.js'   // 「此刻」＝主窗口时间轴上的当前时刻（全软件一条时间线）
-import { inputText, parseInput, endFromHours, hoursFromEnd } from '../shared/timeWindowInput.js'
+import { inputText, endFromHours, hoursFromEnd } from '../shared/timeWindowInput.js'
 import { reportError } from '../shared/reportError.js'
 import { parseDateTimeText } from '../shared/ui/rangeFieldCore.js'
 
@@ -39,20 +40,21 @@ const A = reactive({ src: '', altKm: '1200', inclDeg: '53', raanDeg: '0', maDeg:
 const B = reactive({ src: '', altKm: '1200', inclDeg: '53', raanDeg: '40', maDeg: '25' })
 const hours = ref(6)
 const atmMarginKm = ref('100')
-const t0Local = ref('')
+const origin = ref(0)
+const invalid = reactive({ start:false, end:false })
 const busy = ref(false)
 const err = ref('')
 const res = ref(null)      // { samples, stats, method, representative, search }
 const idx = ref(0)
 
 // 本机时刻 ↔ datetime-local 值（该控件只吃本地墙钟，无时区后缀；读写与半截年份判据见 shared/timeWindowInput.js）
-function nowT0() { t0Local.value = inputText(sceneNowMs(), 'local') }
-const t0Ms = () => { const t = parseInput(t0Local.value, 'local'); return Number.isFinite(t) ? t : sceneNowMs() }
-// 结束时刻 ⇄ 时长：结束时刻按起始 + 时长显示；改结束时刻 = 改时长（须晚于起始；超过 720 h 由「计算」报出，不在这里吞掉）
-const t1Local = computed({
-  get: () => inputText(endFromHours(t0Ms(), hours.value), 'local'),
-  set: (v) => { const h = hoursFromEnd(t0Ms(), parseInput(v, 'local')); if (Number.isFinite(h)) hours.value = h }
-})
+function nowT0() { origin.value = Math.floor(sceneNowMs()/60000)*60000 }
+const t0Local = computed(() => inputText(origin.value, 'local'))
+const t1Local = computed(() => inputText(endFromHours(origin.value, hours.value), 'local'))
+function setEnd(ms) {
+  const h = hoursFromEnd(origin.value, ms)
+  if (Number.isFinite(h)) hours.value = h
+}
 const hoursText = computed({
   get: () => (hours.value > 0 ? String(+hours.value.toFixed(4)) : ''),
   set: (v) => { const h = pf(v); if (h > 0) hours.value = h }
@@ -72,7 +74,7 @@ watch(() => props.open, (o) => {
 }, { immediate: true })
 
 const satOpts = computed(() => [...props.sats.map((s) => ({ value: s.id, label: s.name })), { value: '', label: '自定义轨道' }])
-const t0ISO = computed(() => new Date(t0Ms()).toISOString())   // 起始框读不出（清空 / 半截）按时间轴此刻
+const t0ISO = computed(() => new Date(origin.value).toISOString())   // 起始框读不出（清空 / 半截）按时间轴此刻
 // 一端 → 轨道 spec：选卫星群条目取其轨道（选星=真实星历 / 手动=圆轨道），自定义则按本地四项圆轨道。
 // 圆轨道缺历元时钉到时窗起点：相位(M0)/升交点从这一刻起算，多次计算复现。
 function specOf(s) {
@@ -90,6 +92,7 @@ function specOf(s) {
 }
 
 async function run() {
+  if (invalid.start || invalid.end) { err.value = '当地时刻无效'; return }
   if (!api || !api.islRangeSeries) { err.value = '几何求解需在桌面客户端中运行'; return }
   const orbitA = specOf(A), orbitB = specOf(B)
   if (!orbitA || !orbitB) { err.value = '两端轨道未给全（自定义轨道需要高度）'; return }
@@ -141,7 +144,7 @@ function jump(which) {
 // 两端任一输入改动 → 旧曲线与当前参数已不对应，清掉（不留着让人以为算过了）
 watch([() => A.src, () => A.altKm, () => A.inclDeg, () => A.raanDeg, () => A.maDeg,
   () => B.src, () => B.altKm, () => B.inclDeg, () => B.raanDeg, () => B.maDeg,
-  hours, atmMarginKm, t0Local], () => { res.value = null })
+  hours, atmMarginKm, origin], () => { res.value = null })
 
 const samples = computed(() => (res.value && res.value.samples) || [])
 const cur = computed(() => samples.value[Math.min(idx.value, samples.value.length - 1)] || null)
@@ -247,12 +250,12 @@ function fill(scope) { if (canFill.value) emit('fill', { rangeKm: cur.value.rang
 
         <div class="irt-row">
           <label class="irt-f wide"><span class="irt-l">起始时刻</span>
-            <input v-model="t0Local" type="datetime-local" class="irt-in mono" /></label>
+            <WallTimeInput :value="t0Local" tz="local" step="60" class="irt-in mono" @invalid="invalid.start=$event" @commit="origin=$event" /></label>
           <button class="irt-btn" title="起始时刻取时间轴当前时刻" @click="nowT0">此刻</button>
         </div>
         <div class="irt-row">
           <label class="irt-f wide" title="改结束时刻＝改时长；改起始时刻时长不变"><span class="irt-l">结束时刻</span>
-            <input v-model.lazy="t1Local" type="datetime-local" class="irt-in mono" @blur="$event.target.value = t1Local" /></label>
+            <WallTimeInput :value="t1Local" tz="local" step="60" class="irt-in mono" @invalid="invalid.end=$event" @commit="setEnd" /></label>
           <button class="irt-btn irt-ghost" tabindex="-1" aria-hidden="true">此刻</button>
         </div>
         <div class="irt-row">

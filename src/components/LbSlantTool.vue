@@ -19,7 +19,7 @@ const props = defineProps({
   altKm: { type: [String, Number], default: '' },     // 初值：当前卫星条目的轨道高度
   elevDeg: { type: [String, Number], default: 10 },   // 初值：当前行仰角
   latDeg: { type: [String, Number], default: '' },    // 初值：当前行站点纬度
-  staAltM: { type: [String, Number], default: 0 },    // 初值：当前行站点海拔（m，与站表同单位）
+  staAltKm: { type: [String, Number], default: 0 },    // 初值：当前行站点海拔（km，与站表同单位）
   rowCount: { type: Number, default: 0 },
   hasRow: { type: Boolean, default: false },          // 是否有聚焦行（无则只给「全部行」）
   sideLabel: { type: String, default: '' }            // 再生式：当前子链路模式名（上行/下行）
@@ -37,7 +37,7 @@ watch(() => props.open, (o) => {
   h.value = String(props.altKm ?? '')
   el.value = String(props.elevDeg ?? '')
   lat.value = String(props.latDeg ?? '')
-  staAlt.value = String(props.staAltM ?? 0)
+  staAlt.value = String(props.staAltKm ?? 0)
   dIn.value = ''
 })
 
@@ -45,7 +45,7 @@ const fmt = (v, dp) => (v == null || !isFinite(v) ? '—' : Number(v).toFixed(dp
 const hNum = computed(() => pf(h.value))
 const elNum = computed(() => pf(el.value))
 const latNum = computed(() => pf(lat.value))
-const staAltKm = computed(() => (pf(staAlt.value) || 0) / 1000)
+const staAltKm = computed(() => pf(staAlt.value) || 0)
 const geo = computed(() => wgs84Geometry(latNum.value, staAltKm.value, elNum.value, hNum.value))
 const tauOut = computed(() => oneWayDelayMs(geo.value && geo.value.slantKm))
 const hBack = computed(() => altFromSlantWgs84(latNum.value, staAltKm.value, elNum.value, pf(dIn.value)))
@@ -72,7 +72,7 @@ function fill(scope) { if (canFill.value) emit('fill', { altKm: hNum.value, scop
         <label class="slt-f" title="站点大地纬度：WGS-84 椭球上站点的地心距随纬度变，斜距因此随纬度变"><span class="slt-l">站点纬度</span>
           <input v-model="lat" class="slt-in mono" inputmode="decimal" /><i class="slt-u">°</i></label>
         <label class="slt-f"><span class="slt-l">站点海拔</span>
-          <input v-model="staAlt" class="slt-in mono" inputmode="decimal" /><i class="slt-u">m</i></label>
+          <input v-model="staAlt" class="slt-in mono" inputmode="decimal" /><i class="slt-u">km</i></label>
 
         <div class="slt-sep"></div>
 

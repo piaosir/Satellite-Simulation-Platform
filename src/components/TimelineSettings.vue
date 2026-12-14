@@ -1,4 +1,5 @@
 <script setup>
+import WallTimeInput from './WallTimeInput.vue'
 // 时间轴设置浮层：时间条「跨度 / 时段」钮点开（步长 / 倍速下拉的「自定义…」也开它，见 openAt）。
 // 一处设全：时段模式（滚动 / 固定）、起止时刻、时长、终止处理、步长、倍速 —— 全部可任意键入。
 //   · 滚动：只定跨度，时间窗随游标走（改造前的行为）
@@ -8,7 +9,7 @@
 //   且套在触发器【里面】—— 组件单根，父页面的 scoped 样式才落得到触发器上（同 TzPicker 那个坑）。
 // ★ 起止时刻按显示时区档位读写（与「跳到时刻」同一个开关），只改显示与输入，不改计算口径。
 import { ref, reactive, computed, watch, nextTick, onBeforeUnmount } from 'vue'
-import { DUR_UNITS, QUICK_SPANS, SPAN_MIN_SEC, SPAN_MAX_SEC, parseDur, parseNum, durPick, durIn, durUnitSec, numTxt, fmtSpanSec, fmtLocalInput, parseLocalInput } from '../shared/tlPeriod.js'
+import { DUR_UNITS, QUICK_SPANS, SPAN_MIN_SEC, SPAN_MAX_SEC, parseDur, parseNum, durPick, durIn, durUnitSec, numTxt, fmtSpanSec, fmtLocalInput } from '../shared/tlPeriod.js'
 import { STEP_MIN, STEP_MAX, SPEED_MIN, SPEED_MAX } from '../shared/simClockCore.js'
 import { tzTag } from '../shared/tz.js'
 
@@ -32,36 +33,30 @@ const GAP = 3
 const open = ref(false)
 const btn = ref(null)
 const pop = ref(null)
-const inStart = ref(null), inDur = ref(null), inStep = ref(null), inSpeed = ref(null)
+const inStart = ref(null), inStop = ref(null), inDur = ref(null), inStep = ref(null), inSpeed = ref(null)
 const pos = ref({ left: '-9999px', top: '0px' })
 let anchor = null, align = 'left'
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v))
-const draft = reactive({ start: null, stop: null, dur: null, step: null, speed: null })
+const draft = reactive({ dur: null, step: null, speed: null })
 const durUnit = ref('h'), stepUnit = ref('s')
 const spanSec = computed(() => Math.max(0, (props.stopMs - props.startMs) / 1000))
-const valStart = computed(() => draft.start ?? fmtLocalInput(props.startMs, props.tz))
-const valStop = computed(() => draft.stop ?? fmtLocalInput(props.stopMs, props.tz))
+const valStart = computed(() => fmtLocalInput(props.startMs, props.tz))
+const valStop = computed(() => fmtLocalInput(props.stopMs, props.tz))
 const valDur = computed(() => draft.dur ?? durIn(spanSec.value, durUnit.value))
 const valStep = computed(() => draft.step ?? durIn(props.stepSec, stepUnit.value))
 const valSpeed = computed(() => draft.speed ?? numTxt(props.speed))
 const spanRound = computed(() => Math.round(spanSec.value))
-const tzText = computed(() => tzTag(props.tz, props.startMs || Date.now()))
+const tzText = computed(() => [...new Set([props.startMs, props.stopMs].map(ms => tzTag(props.tz, ms)))].join(' → '))
 const fixed = computed(() => props.mode === 'fixed')
 
 function emitPeriod(p) { emit('period', { mode: 'fixed', startMs: props.startMs, stopMs: props.stopMs, end: props.end, ...p }) }
 // —— 逐项提交（回车 / 失焦）：解析不出或没变就只丢掉草稿，框里回到当前值 ——
-function commitStart() {
-  const v = draft.start; draft.start = null
-  if (v == null) return
-  const t = parseLocalInput(v, props.tz)
+function commitStart(t) {
   if (t == null || t === props.startMs) return
   emitPeriod({ startMs: t, stopMs: t + (props.stopMs - props.startMs) })   // 改起始：时长不变，终止随之平移
 }
-function commitStop() {
-  const v = draft.stop; draft.stop = null
-  if (v == null) return
-  const t = parseLocalInput(v, props.tz)
+function commitStop(t) {
   if (t == null || t === props.stopMs || t <= props.startMs) return
   emitPeriod({ stopMs: t })
 }
@@ -92,7 +87,7 @@ function commitSpeed() {
   const c = clamp(x, SPEED_MIN, SPEED_MAX)
   if (c !== props.speed) emit('speed', c)
 }
-function commitAll() { commitStart(); commitStop(); commitDur(); commitStep(); commitSpeed() }
+function commitAll() { commitDur(); commitStep(); commitSpeed() }
 
 function setMode(m) {
   if (m === props.mode) return
@@ -105,7 +100,7 @@ function setMode(m) {
 function setEnd(k) { if (k !== props.end) emitPeriod({ end: k }) }
 // 此刻：起始设为时间轴游标（取整秒），时长不变。没给 now（不会发生）才退回系统钟
 function startNow() {
-  draft.start = null
+  inStart.value?.reset()
   const c = typeof props.now === 'function' ? Number(props.now()) : NaN
   const t = Math.round((Number.isFinite(c) ? c : Date.now()) / 1000) * 1000
   emitPeriod({ startMs: t, stopMs: t + (props.stopMs - props.startMs) })
@@ -142,6 +137,12 @@ function openAt(el, al = 'left', focus = '') {
 // cancel：Esc —— 丢掉正在键入的那一项；其余关法（点外面 / 再点触发器）先把草稿提交了
 function close(refocus = true, cancel = false) {
   if (!open.value) return
+  if (!cancel) {
+    for (const input of [inStart.value, inStop.value]) {
+      input?.commit()
+      if (input?.invalid()) return
+    }
+  }
   if (cancel) for (const k of Object.keys(draft)) draft[k] = null
   else commitAll()
   const m = pop.value, b = btn.value
@@ -181,14 +182,12 @@ defineExpose({ openAt, close })
           <template v-if="fixed">
             <div class="tls-row">
               <span class="tls-k">起始</span>
-              <input ref="inStart" class="tls-dt" type="datetime-local" step="1" :value="valStart"
-                     @input="draft.start = $event.target.value" @keydown.enter.prevent="commitStart" @blur="commitStart" />
+              <WallTimeInput ref="inStart" class="tls-dt" :value="valStart" :tz="tz" @commit="commitStart" />
               <button type="button" class="btn sm tls-now" title="设为时间轴当前时刻" @click="startNow">此刻</button>
             </div>
             <div class="tls-row">
               <span class="tls-k">终止</span>
-              <input class="tls-dt" type="datetime-local" step="1" :value="valStop"
-                     @input="draft.stop = $event.target.value" @keydown.enter.prevent="commitStop" @blur="commitStop" />
+              <WallTimeInput ref="inStop" class="tls-dt" :value="valStop" :tz="tz" @commit="commitStop" />
             </div>
           </template>
           <div class="tls-row">
@@ -268,7 +267,7 @@ html[lang="en"] .tls-k { width: auto; min-width: 4.8em; }
 .tls-seg > button { padding: 0 10px; border: 0; border-radius: 0; background: transparent; font: inherit; font-size: var(--fs-2); color: var(--text-muted); cursor: pointer; white-space: nowrap; transition: var(--t-state); }
 .tls-seg > button + button { border-left: 1px solid var(--border); }
 .tls-seg > button:hover { background: var(--wash-hover); color: var(--text); }
-.tls-seg > button.on { background: var(--accent-fill); color: var(--accent-on); }
+.tls-seg > button.on { background: #335878; color: #fff; }
 .tls-seg > button:focus-visible { outline-offset: -2px; }
 /* 常用时长：一排紧凑小键（与刻度标签同一种等宽数字） */
 .tls-qk { margin-top: 4px; }

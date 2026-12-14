@@ -167,7 +167,7 @@ function satGeom(o) {
     const gp = inst.geoSatPos(satLon);
     return {
       mode: 'geo', satLon,
-      angles: (lat, lon) => lc.calculateSatelliteAngle(lat, lon, satLon),
+      angles: (lat, lon, altKm) => lc.calculateSatelliteAngle(lat, lon, satLon, altKm),
       // 斜距只是读数，不进衰减算式；用椭球算比再造一条球面式子准，且与 satPos 档同口径
       range: (lat, lon, altKm) => inst.lookAngles({ lat, lon, altKm }, gp).rangeKm
     };
@@ -246,13 +246,13 @@ function sampleField(cube, o) {
   if (sat && !geom) return { error: '衰减场需要目标卫星（每一格仰角不同）：填 GEO 轨位，或给出星下点与轨道高度' };
 
   // 云衰口径。'measured' 要的是逐格柱液态水，只有栅格源给得出；点源（只有云量百分比）
-  // 推不出柱液态水，故这里**如实退回统计档并留话**，不拿云量硬凑一个数出来。
+  // 推不出柱液态水，云衰与合计留空。
   // ★ 「给不给得出」按 frameHasVar 判这一帧有没有有限值，不是判数组在不在（见该函数注释）。
   const hasCwat = frameHasVar(V.cwat, base, N);
-  let cloudMode = o.cloudMode || 'p840';
+  let cloudMode = o.cloudMode || 'measured';
   const wantMeasured = cloudMode === 'measured';
   const cloudMeasured = wantMeasured && hasCwat;
-  if (wantMeasured && !cloudMeasured) cloudMode = 'p840';
+
 
   const values = new Float32Array(nx * ny);
   const wantMask = !!o.mask && elevation.isElevationReady();
@@ -358,7 +358,8 @@ function sampleField(cube, o) {
   if (lowElev) notes.push(`${lowElev} 格仰角 < ${minElev}°`);
   if (cloudRange) notes.push(`${cloudRange} 格仰角 < 5°（P.840 不适用）`);
   if (snowCells) notes.push(`${snowCells} 格为雪 / 冰（ITU-R P.838 不适用，未计雨衰）`);
-  if (wantMeasured && !cloudMeasured) notes.push('数据源无柱云水，云雾衰减改用 ITU-R P.840 统计值');
+  if (needCloud && wantMeasured && !cloudMeasured) notes.push('数据源无柱云水');
+  if (cloudMode === 'p840' && o.key === 'totalAtten') notes.push('统计云衰无瞬时合计');
   if (o.key === 'cwat' && !hasCwat) notes.push('数据源不提供柱云水');
 
   // 数据源名字不写死在字段表里：同一张「降水强度」既可能来自数值预报栅格，也可能来自按点的实况 API，
@@ -422,10 +423,10 @@ function samplePoints(cube, o) {
   const minElev = Number.isFinite(Number(o.minElev)) ? Math.max(0, Number(o.minElev)) : 5;
   // 「实测柱云水」这一档能不能走，按这一帧有没有有限值判（见 frameHasVar），不是判数组在不在
   const hasCwat = frameHasVar(V.cwat, base, N);
-  let cloudMode = o.cloudMode || 'p840';
+  let cloudMode = o.cloudMode || 'measured';
   const wantMeasured = cloudMode === 'measured';
   const cloudMeasured = wantMeasured && hasCwat;
-  if (wantMeasured && !cloudMeasured) cloudMode = 'p840';
+
 
   const t0 = Date.now();
   const rows = pts.map((p) => {
@@ -466,6 +467,7 @@ function samplePoints(cube, o) {
         rainMmH: row.rainMmH, precipType: row.ptype, cloud: row.cloud, src: cube.src || 'model' },
       pathModel: o.pathModel || 'uniform', rainAt, gridStepDeg: cube.step,
       cloudMode, cloudP: o.cloudP,
+      meanNwet: require("../data/nwet.js").getNwet(lat,lon),
       cloudLKgM2: cloudMeasured ? row.cwat : o.cloudLKgM2,
       diameter: Number(o.diameter) || 1, efficiency: Number(o.efficiency) || 60
     });
@@ -479,7 +481,7 @@ function samplePoints(cube, o) {
   return {
     frame: fr.idx, frameT: fr.t, inRange: fr.inRange, offMs: fr.offMs || 0,
     model: cube.model || cube.src || '气象源', cycle: cube.cycle || null,
-    step: cube.step, cloudMode, cloudFellBack: wantMeasured && !cloudMeasured,
+    step: cube.step, cloudMode, cloudFellBack: false, cloudMissing: wantMeasured && !cloudMeasured,
     geomModel: geom ? geom.mode : null,
     satPos: geom && geom.satPos ? { ...geom.satPos } : null,
     satLon: geom && geom.mode === 'geo' ? geom.satLon : null,

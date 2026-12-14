@@ -1,7 +1,6 @@
 // 独立雨衰计算入口。所有扫描、反解和多站计算都通过 calculateRainAttenuation 进入统一传播内核。
 const geo = require('./linkCalculator.js');
 const itu = require('./itu/index.js');
-const { CONSTANTS } = require('./constants.js');
 
 const D2R = Math.PI / 180;
 const HOURS_PER_YEAR = 8766; // 365.25 d
@@ -24,20 +23,11 @@ function availabilityStats(pct) {
   };
 }
 
-// GEO 站星斜距（余弦定理，km）——纯信息量，供详情「Path distance to satellite」显示
-function geoSlantRange(lat, lon, satLon) {
-  const latR = lat * D2R;
-  const dLon = (lon - satLon) * D2R;
-  const cosT = Math.cos(latR) * Math.cos(dLon);
-  const Re = CONSTANTS.EARTH_RADIUS;
-  const Ro = CONSTANTS.EARTH_RADIUS + CONSTANTS.SATELLITE_ALTITUDE;
-  return Math.sqrt(Re * Re + Ro * Ro - 2 * Re * Ro * cosT);
-}
-
 // 旧调用入口保留参数和结果形状。等效仰角以 §8 积分后的总大气衰减确定。
 function s8EquivalentElevation(q = {}) {
   try {
     const path = itu.propagation({
+      allowRainTail: true,
       lat: q.lat, lon: q.lon, f: q.freq, pol: String(q.pol || 'C').toUpperCase(), tau: q.tau,
       hsKm: q.altKm, R001: q.R001, p: q.p, el: q.minElevDeg,
       D: q.diameter ?? q.D ?? 1, eta: q.eta ?? (q.efficiency ?? 60) / 100,
@@ -65,7 +55,12 @@ function s8EquivalentElevation(q = {}) {
  *   direction           'up' | 'down'（G/T 衰减 / DND 为下行专属）
  * @returns {object} 扁平结果（number，UI/Excel 负责格式化）；仰角缺失时 { error, message }
  */
-function calculateRainAttenuation(p) {
+function calculateRainAttenuation(p, inverse = null) {
+  return evaluateRain(p, inverse);
+}
+
+function evaluateRain(p, inverse, solverPct, sweepTarget) {
+  if (!inverse?.target) inverse = null;
   p = p || {};
   const lat = num(p.lat), lon = num(p.lon);
   const freq = num(p.freq);
@@ -83,13 +78,13 @@ function calculateRainAttenuation(p) {
   if (direction === 'down' && (!(systemNoiseTemp > 0) || feederLoss < 0)) {
     return { error: true, message: '晴空系统噪声温度或接收馈线损耗无效' };
   }
-  let altM, R001;
+  let altInput, R001;
   const rainAuto = p.rainRate == null || String(p.rainRate).trim() === '';
   try {
-    altM = itu.altitudeAt(p.altitude, lat, lon);
+    altInput = itu.altitudeAt(p.altitude, lat, lon, p.altitudeUnit);
     R001 = itu.rainRateAt(p.rainRate, lat, lon);
   } catch (e) { return { error: true, message: e.message }; }
-  const altKm = altM / 1000;
+  const altKm = p.altitudeUnit === 'km' ? altInput : altInput / 1000;
   const satLon = (p.ngsoStat || p.satLon === '' || p.satLon === null || p.satLon === undefined) ? null : num(p.satLon);
   const hasGeo = satLon !== null && Number.isFinite(satLon);
 
@@ -100,16 +95,17 @@ function calculateRainAttenuation(p) {
   const inclDeg = num(p.inclDeg);
   const minElevDeg = num(p.minElevDeg);
 
-  const pct = itu.exceedance(availability);
+  // The solver works in p directly. Avoid cancellation in 100-(100-p).
+  const pct = solverPct == null ? itu.exceedance(availability) : itu.normalizeP(solverPct);
 
   // —— 仰角：优先直接输入；否则由 GEO satLon 反算。方位/斜距仅 GEO 便捷路径给出 ——
   let elevation = num(p.elevation);
   let azimuth = null, slantRange = null;
   if (hasGeo) {
-    const look = geo.calculateSatelliteAngle(lat, lon, satLon);
+    const look = geo.calculateSatelliteAngle(lat, lon, satLon, altKm);
     azimuth = Number.isFinite(look.azimuth) ? look.azimuth : null;
     if (!Number.isFinite(elevation)) elevation = look.elevation;
-    slantRange = geoSlantRange(lat, lon, satLon);
+    slantRange = look.rangeKm;
   }
 
   // —— NGSO：§8 等效仰角覆盖直接输入的仰角 ——
@@ -134,23 +130,29 @@ function calculateRainAttenuation(p) {
 
   // —— 雨衰：A(0.01%) → 目标 p%（第 8 参注入仰角，几何与轨道类型解耦）——
   let path;
+  const quantileOnly = ngsoStat && pct && sweepTarget ? TARGET_KEYS[sweepTarget] : null;
   try {
-    path = itu.propagation({ f: freq, el: elevation, pol, tau: p.tau, satLon, lat, lon, hsKm: altKm,
-      D: diameter, eta: efficiency / 100, p: pct, R001, pL: p.pL, waterFraction: p.waterFraction,
+    path = itu.propagation({ allowRainTail:true, f: freq, el: elevation, pol, tau: p.tau, satLon, lat, lon, hsKm: altKm,
+      D: diameter, eta: efficiency / 100, p: pct, R001, inverse, quantileOnly, feederLoss,
+      systemNoiseTemp: direction === 'down' ? systemNoiseTemp : undefined, pL: p.pL, waterFraction: p.waterFraction,
       orbit: ngsoStat ? { orbitAltKm, inclDeg, minElevDeg, binDeg: num(p.s8BinDeg, 1) } : null });
   } catch (e) { return { error: true, message: e.message }; }
+  if (inverse) return path;
+  if (quantileOnly) return { [sweepTarget]:path.value, extrapolated:path.extrapolated };
   elevation = path.el;
   s8Info = path.s8 || null;
-  const { AG: gasAtten, AC: cloudAtten, AR: rainAtten, AS: scintillation, AT: totalAtten,
+  const { AG: gasAtten, AC: cloudAtten, AR: pathRain, AS: pathScint, AT: totalAtten,
     XPD: rainXPD, tau, rain: { hR: rainHeight } } = path;
-  const precipAtten = cloudAtten == null ? null : rainAtten + cloudAtten;
-  let gtDegradation = null, noiseIncrease = null, dnd = null, rainNoiseTemp = null;
-  if (direction === 'down' && path.sky) {
+  const rainAtten = pct > 5 ? null : s8Info?.ar ? s8Info.ar.value : pathRain;
+  const scintillation = path.scint.status === 'total-only' ? null : pathScint;
+  const precipAtten = cloudAtten == null || rainAtten == null ? null : pathRain + cloudAtten;
+  let gtDegradation = null, noiseIncrease = null, dnd = s8Info?.dnd?.value ?? null, rainNoiseTemp = null;
+  if (direction === 'down' && path.sky && (!ngsoStat || totalAtten != null)) {
     rainNoiseTemp = path.sky.precip;
     const deltaK = (path.sky.total - path.clearSky) / 10 ** (feederLoss / 10);
     gtDegradation = 10 * Math.log10((systemNoiseTemp + deltaK) / systemNoiseTemp);
     noiseIncrease = gtDegradation;
-    dnd = totalAtten == null ? null : totalAtten - path.clearGas + gtDegradation;
+    dnd = s8Info?.dnd ? s8Info.dnd.value : totalAtten == null ? null : totalAtten - path.clearGas + gtDegradation;
   }
 
   return {
@@ -162,11 +164,16 @@ function calculateRainAttenuation(p) {
     // 传播结果
     gasAtten, scintillation, cloudAtten, rainAtten, precipAtten, totalAtten, totalAttenItu: totalAtten,
     oxygenAtten: path.gas.Ao, waterAtten: path.gas.Aw, skyTemp: path.sky?.total ?? null,
-    rawCloud: path.rawCloud, rawGas: path.rawGas?.A ?? null, propagation: path, altitude: altM,
-    warning: path.reason,
+    rawCloud: path.rawCloud, rawGas: path.rawGas?.A ?? null, propagation: path, altitude: altKm, altitudeUnit: 'km',
+    extrapolated: path.extrapolated,
+    warning: path.reason || (pct > 5 ? '独立雨衰超出概率范围' :
+      s8Info?.ar?.status === 'bounded' ? '雨衰分位数超出可确定范围' : ''),
     rainNoiseTemp, noiseIncrease, dnd, gtDegradation, rainXPD,
     // 可用度 / 停时
-    unavailPct: pct, ...availabilityStats(pct)
+    unavailPct: pct || null, ...availabilityStats(pct || null),
+    ...(ngsoStat ? { annualAvailability:s8Info.systemAvailability,
+      downtimeYear:pct ? HOURS_PER_YEAR*(1-s8Info.systemAvailability/100) : null,
+      worstMonthAvail:null, downtimeWorstMonth:null } : {})
   };
 }
 
@@ -175,9 +182,10 @@ function calculateRainAttenuation(p) {
 // ============================================================================
 // 正向是 A(p)：给时间百分比 p 求衰减。反解是它的数值反函数 p(A)。
 //
-// 纯雨衰按 P.618-14 式 (8)，总大气衰减与下行总劣化量按 §2.5。
-const PCT_MIN = 0.001;
+// P.618-14 式 (8) 和 §2.5 的标准下限仍为 0.001%，更小概率用工程尾部。
+const PCT_MIN = itu.MIN_RAIN_P;
 const PCT_MAX = 5;
+const TARGET_KEYS = { rainAtten:'AR', totalAtten:'AT', dnd:'dnd' };
 const SOLVE_TARGETS = {
   rainAtten: r => r.rainAtten,
   totalAtten: r => r.totalAtten,
@@ -212,13 +220,26 @@ function solveAvailabilityForAtten(p, targetDb, opts) {
   const A = num(targetDb);
   if (!Number.isFinite(A)) return { state: 'err', message: '缺少可承受衰减' };
 
+  if (p?.ngsoStat) {
+    const target = opts.target || 'rainAtten';
+    const key = TARGET_KEYS[target];
+    const x = calculateRainAttenuation({...p,availability:99.9}, {target:key, db:A});
+    if (x.error) return {state:'err',message:x.message};
+    const state = x.flat ? 'flat' : x.above ? 'above' : x.p == null ? 'bounded' : 'ok';
+    const annualAvailability = state === 'ok' ? (100-x.p)*x.visFrac : null;
+    return {state, target, targetDb:A, bounds:x, extrapolated:x.extrapolated, warn:state==='ok'?[]:[state],
+      ...availabilityStats(state==='ok'?x.p:null), annualAvailability,
+      downtimeYear:annualAvailability == null ? null : HOURS_PER_YEAR*(1-annualAvailability/100),
+      worstMonthAvail:null, downtimeWorstMonth:null, rootCount:state==='ok'?1:0, iterations:0,
+      calls:1, errDb:state==='ok'?0:null};
+  }
   const warn = [];
   let calls = 0;
   let lastFull = null;
   // 一次正向求值：**只改时间百分比**，别的一个字段都不动。
   const evalAt = (pct) => {
     calls++;
-    const r = calculateRainAttenuation(Object.assign({}, p, { availability: 100 - pct }));
+    const r = evaluateRain(p, null, pct);
     if (!r || r.error) return { error: true, message: (r && r.message) || '计算失败' };
     lastFull = r;
     const v = pick(r);
@@ -235,7 +256,7 @@ function solveAvailabilityForAtten(p, targetDb, opts) {
 
   const wrap = (pct, state, errDb, rootCount, iterations) => {
     return {
-      state, ...availabilityStats(pct),
+      state, ...availabilityStats(pct), extrapolated: pct != null && pct < itu.MIN_P618_P,
       errDb, rootCount, iterations, calls, bounds, warn,
       elevation: lastFull ? lastFull.elevation : null,
       rainRate: lastFull ? lastFull.rainRate : null,
@@ -252,54 +273,26 @@ function solveAvailabilityForAtten(p, targetDb, opts) {
 
   const g = (pct) => { const e = evalAt(pct); return e.error ? null : e.v - A; };
 
-  // 括号区间。GEO 路径下仰角固定、A(p) 由标度式的幂律严格单调递减，端点已经把根夹住了，
-  // 无需粗扫（省 40 次引擎调用，整表反解快 5 倍）。只有 NGSO §8 路径要粗扫：等效仰角随 p 变，
-  // 而雨衰对仰角本就非单调（本仓已踩过这个坑），可能出现多个根。
   let brackets;
-  if (!p?.ngsoStat) {
-    if (upper === PCT_MAX) brackets = [[PCT_MIN, upper]];
+  const edge = g(itu.MIN_P618_P);
+  if (edge == null) return { state: 'err', message: '求根区间内计算失败' };
+  if (edge === 0) return wrap(itu.MIN_P618_P, 'ok', 0, 1, 0);
+  if (edge < 0) brackets = [[PCT_MIN, itu.MIN_P618_P]];
+  else if (upper === PCT_MAX) brackets = [[itu.MIN_P618_P, upper]];
+  else {
+    // P.618 §2.5 式 (65) 和 (66) 在 5% 可能不连续。分段夹根，不在跳变处制造解。
+    const right = 5 + 1e-12;
+    const at5 = g(5);
+    if (at5 == null) return { state: 'err', message: '求根区间内计算失败' };
+    if (at5 === 0) return wrap(5, 'ok', 0, 1, 0);
+    if (at5 < 0) brackets = [[itu.MIN_P618_P, 5]];
     else {
-      // P.618 §2.5 式 (65) 和 (66) 在 5% 可能不连续。分段夹根，不在跳变处制造解。
-      const right = 5 + 1e-12;
-      const at5 = g(5);
-      if (at5 == null) return { state: 'err', message: '求根区间内计算失败' };
-      if (at5 === 0) return wrap(5, 'ok', 0, 1, 0);
-      if (at5 < 0) brackets = [[PCT_MIN, 5]];
-      else {
-        const beyond = g(right);
-        if (beyond == null || beyond < 0) return { state: 'err', message: '门限位于衰减分布间断区间' };
-        brackets = [[right, upper]];
-      }
-    }
-  } else {
-    const N = 40;
-    const xs = [], gs = [];
-    for (let i = 0; i < N; i++) {
-      const t = i / (N - 1);
-      const pct = i === N - 1 ? upper : PCT_MIN * Math.pow(upper / PCT_MIN, t);
-      xs.push(pct); gs.push(g(pct));
-    }
-    if (upper > PCT_MAX) {
-      const next = xs.findIndex(x => x > 5);
-      xs.splice(next, 0, 5, 5 + 1e-12);
-      gs.splice(next, 0, g(5), g(5 + 1e-12));
-    }
-    brackets = [];
-    for (let i = 1; i < xs.length; i++) {
-      const a = gs[i - 1], b = gs[i];
-      if (a == null || b == null) continue;
-      if (a === 0) brackets.push([xs[i - 1], xs[i - 1]]);
-      else if (xs[i - 1] === 5 && xs[i] > 5) continue;
-      else if ((a > 0 && b < 0) || (a < 0 && b > 0)) brackets.push([xs[i - 1], xs[i]]);
+      const beyond = g(right);
+      if (beyond == null || beyond < 0) return { state: 'err', message: '门限位于衰减分布间断区间' };
+      brackets = [[right, upper]];
     }
   }
   const rootCount = brackets.length;
-  if (!rootCount) return { state: 'err', message: '门限位于衰减分布间断区间' };
-  if (rootCount > 1) warn.push('multiRoot');
-
-  // 多根时取**最大** p 的那个根：A(p) 是「被超过 p% 时间的衰减」，本该是单调的
-  // 反 CCDF；出现多根说明 §8 等效仰角把它弄成了非单调。最大根是衰减最终落到
-  // 门限以下的那一点，P(A>门限) ≈ 该 p，既更接近 CCDF 定义也更保守（不高报可用度）。
   const [bl, br] = brackets[brackets.length - 1];
 
   // Illinois 试位法：普通试位法在一端饱和时会单侧停滞（收敛慢一个量级）
@@ -326,13 +319,13 @@ function solveAvailabilityForAtten(p, targetDb, opts) {
         if (side === 1) fa *= 0.5;
         side = 1;
       }
-      if (Math.abs(xb - xa) <= 1e-12) break;
+      if (Math.abs(xb - xa) <= Number.EPSILON * Math.abs(x)) break;
     }
   }
   if (Math.abs(fx) > tol) return { state: 'err', message: '衰减反解未收敛' };
   const final = evalAt(x);
   if (final.error || Math.abs(final.v - A) > tol) return { state: 'err', message: '求根迭代中计算失败' };
-  return wrap(final.r.unavailPct, 'ok', final.v - A, rootCount, iter);
+  return wrap(itu.exceedance(final.r.availability), 'ok', final.v - A, rootCount, iter);
 }
 
 /**
@@ -368,10 +361,10 @@ function sweepRainAttenuation(p, axis, range) {
       q.tau = itu.localTilt(q.pol || 'C', num(q.lat), num(q.lon), p.ngsoStat ? undefined : num(q.satLon), q.tau);
       q.satLon = undefined;
     }
-    const r = calculateRainAttenuation(q);
+    const r = evaluateRain(q, null, null, range.target || 'rainAtten');
     const value = !r.error ? (SOLVE_TARGETS[range.target] || SOLVE_TARGETS.rainAtten)(r) : null;
     const y = Number.isFinite(value) ? value : null;
-    points.push({ x, y });
+    points.push({ x, y, extrapolated: !!r.extrapolated });
   }
   return { axis, points };
 }
@@ -401,6 +394,8 @@ function solveMultiSite(cases, opt) {
   // 'avail' 下不碰反解，各站不可用度就是 100 − 可用度 —— 纯概率论入口，零传播模型假设。
   const byAvail = opt.inputMode === 'avail';
 
+  const correlated = opt.assumption === 'p618' || (opt.assumption == null && list.length === 2 &&
+    list.every(c=>num(c.rainProbability)>0));
   const sites = list.map((c, i) => {
     const name = c.stationName || ('站 ' + (i + 1));
     const budget = num(c.attenBudgetDb);
@@ -432,13 +427,21 @@ function solveMultiSite(cases, opt) {
     //   直接给可用度模式下，三档就是「这个可用度需要多大余量」的答案。
     const at = calculateRainAttenuation(Object.assign({}, c, { availability: out.solve.availability }));
     if (at && !at.error) {
+      out.solve.extrapolated = at.extrapolated;
       out.atten = {
         rain: at.rainAtten,
         total: at.totalAtten,
         dnd: at.dnd == null ? null : at.dnd,
         elevation: at.elevation, rainRate: at.rainRate
       };
-    } else out.warn.push('propagationUnavailable');
+      if (byAvail && c.ngsoStat && at.s8) {
+        out.solve.annualAvailability = at.s8.visFrac * availIn;
+        out.solve.downtimeYear = HOURS_PER_YEAR * (1-out.solve.annualAvailability/100);
+      }
+    } else {
+      out.warn.push('propagationUnavailable');
+      if (byAvail && c.ngsoStat) out.solve = null;
+    }
     return out;
   });
 
@@ -446,13 +449,49 @@ function solveMultiSite(cases, opt) {
   const nMin = num(opt.nMin, active.length);
 
   const result = { assumption: "independent", sites, nMin, activeCount: active.length, target, inputMode: byAvail ? 'avail' : 'atten', warn: [] };
+  if (correlated) {
+    result.assumption='p618';
+    if (list.length !== 2 || target !== 'rainAtten' || list.some(c=>c.ngsoStat))
+      return {...result,error:true,message:'P.618 双站分集需要两条固定路径的雨衰门限'};
+    if (active.length !== 2) return {...result,error:true,message:'双站雨衰门限缺失或超出概率范围'};
+  }
+  if (sites.some(s => s.solve?.state === 'bounded')) {
+    return {...result,error:true,message:'站点中断概率仅有上下界'};
+  }
   if (!active.length) { result.warn.push('noSites'); return result; }
 
   if (!Number.isInteger(nMin) || nMin < 1 || nMin > active.length) {
     return { ...result, error: true, message: '最少可用站数超出参与站数范围' };
   }
   // —— 系统聚合：P(中断站数 ≥ L)，各站中断按相互独立计（口径见 rainDiversity.js 文件头）——
-  result.system = div.aggregate(active.map((s) => s.solve.outagePct), nMin);
+  if (correlated) {
+    try {
+      const fits=list.map((c,i)=>{
+        const station = active[i];
+        // The Weibull tail already supplies a marginal probability. A
+        // second log-normal fit would change the prescribed availability.
+        if (station.solve.extrapolated) {
+          const rainPct = num(c.rainProbability);
+          if (!(rainPct > station.solve.outagePct && rainPct < 100)) throw new RangeError('缺少有效年降雨概率');
+          return { rainPct, threshold:station.atten?.rain, conditional:station.solve.outagePct / rainPct };
+        }
+        const path=calculateRainAttenuation({...c,availability:99.99,direction:'up'});
+        if (path.error) throw new Error(path.message);
+        const A=p=>itu.scaleRainAttenP618_14(path.propagation.rain.A001,p,path.lat,path.elevation);
+        const fit=div.fitRain(num(c.rainProbability),A);
+        fit.threshold=byAvail ? station.atten?.rain : station.attenBudgetDb;
+        return fit;
+      });
+      const [a,b]=active;
+      const h=Math.sin((a.lat-b.lat)*D2R/2)**2+Math.cos(a.lat*D2R)*Math.cos(b.lat*D2R)*Math.sin((a.lon-b.lon)*D2R/2)**2;
+      const km=2*6371*Math.asin(Math.sqrt(Math.min(1,Math.max(0,h))));
+      result.system=div.jointOutage(...fits,km,nMin);
+      result.assumption='p618';
+    } catch(e) { return {...result,error:true,message:e.message}; }
+  } else {
+    result.system = div.aggregate(active.map(s=>s.solve.annualAvailability != null
+      ? 100-s.solve.annualAvailability : s.solve.outagePct), nMin);
+  }
   result.system.names = active.map((s) => s.name);
 
   // —— 切换：独立可加项，直接并进年度总账 ——

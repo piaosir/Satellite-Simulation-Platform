@@ -1,4 +1,5 @@
 const physics = require('./itu/propagation.js');
+const { isSpaceTerminal } = require('./stationGeometry.js');
 // linkCalculator.js
 // 卫星链路本地计算模块
 
@@ -153,7 +154,7 @@ const art21 = require('./itu/art21.js'); // RR Art.21 Table 21-4（RR 2024）PFD
  */
 function toCalcPolarization(display) {
   const s = String(display || '').toUpperCase();
-  return (s === 'L' || s === 'R' || s === 'LHCP' || s === 'RHCP') ? 'C' : display;
+  return require('./itu/p838.js').isCircular(s) ? 'C' : display;
 }
 
 /**
@@ -269,9 +270,9 @@ function performCalculations(satParams, inputs, captureInputs) {
     : 3.5; // dB (支持输入0；空回退对齐字段默认 3.5)
   const uplinkAvailability = (inputs.uplinkAvailability !== '' && inputs.uplinkAvailability !== null && inputs.uplinkAvailability !== undefined)
     ? parseFloat(inputs.uplinkAvailability) : 100; // %（留空按出厂 100%＝晴天）
-  const rainRate = physics.rainRateAt(inputs.rainRate, earthLat, earthLon);
-  const altitudeM = physics.altitudeAt(inputs.altitude, earthLat, earthLon);
-  const altitude = altitudeM / 1000; // km
+  const altitudeInput = physics.altitudeAt(inputs.altitude, earthLat, earthLon, inputs.altitudeUnit);
+  const altitude = inputs.altitudeUnit === 'km' ? altitudeInput : altitudeInput / 1000; // km
+  const rainRate = isSpaceTerminal(altitude) ? 0 : physics.rainRateAt(inputs.rainRate, earthLat, earthLon);
   const earthStationLocation = inputs.earthStationLocation || "上行站";
   
   // ============ 接收站参数 ============
@@ -288,9 +289,9 @@ function performCalculations(satParams, inputs, captureInputs) {
   const rxDownlinkAvailabilityPct = (inputs.rxDownlinkAvailability !== '' && inputs.rxDownlinkAvailability !== null && inputs.rxDownlinkAvailability !== undefined)
     ? parseFloat(inputs.rxDownlinkAvailability) : 100;
   const rxDownlinkAvailability = rxDownlinkAvailabilityPct / 100;
-  const rxRainRate = physics.rainRateAt(inputs.rxRainRate, rxLatitude, rxLongitude);
-  const rxAltitudeM = physics.altitudeAt(inputs.rxAltitude, rxLatitude, rxLongitude);
-  const rxAltitude = rxAltitudeM / 1000; // km
+  const rxAltitudeInput = physics.altitudeAt(inputs.rxAltitude, rxLatitude, rxLongitude, inputs.altitudeUnit);
+  const rxAltitude = inputs.altitudeUnit === 'km' ? rxAltitudeInput : rxAltitudeInput / 1000; // km
+  const rxRainRate = isSpaceTerminal(rxAltitude) ? 0 : physics.rainRateAt(inputs.rxRainRate, rxLatitude, rxLongitude);
   
   // 噪声温度参数 (支持输入0)
   const antennaNoiseTemp = (inputs.rxAntennaNoiseTemp !== undefined && inputs.rxAntennaNoiseTemp !== '' && inputs.rxAntennaNoiseTemp !== null)
@@ -367,7 +368,7 @@ function performCalculations(satParams, inputs, captureInputs) {
   
   // 系统可用度
   const rxdownlinkAvailability = rxDownlinkAvailabilityPct;
-  const systemAvailability = uplinkAvailability * rxDownlinkAvailability;
+
   
   // ============ 调制与带宽计算 ============
   const modulationFactor = modFactorOf(modulation) || 2;
@@ -413,33 +414,11 @@ function performCalculations(satParams, inputs, captureInputs) {
   }
   
   // ============ 上行站几何计算 ============
-  const earthLatRad = earthLat * CONSTANTS.PI / 180;
-  
-  // 仰角计算
-  const deltaLonRad_elev = (orbitPosition - earthLon) * CONSTANTS.PI / 180;
-  const cosTerm_elev = Math.cos(earthLatRad) * Math.cos(deltaLonRad_elev);
-  const elevationRad = Math.atan(
-    (cosTerm_elev - 0.15127) / Math.sqrt(1 - Math.pow(cosTerm_elev, 2))
-  );
-  const elevation = elevationRad * 180 / CONSTANTS.PI;
-  
+  const {elevation, azimuth, rangeKm:slantRange} = calculateSatelliteAngle(earthLat,earthLon,orbitPosition,altitude);
   // 验证发信站仰角
-  const txElevationValidation = validator.validateElevation(elevation, '发信站');
+  const txElevationValidation = validator.validateElevation(elevation, '发信站', isSpaceTerminal(altitude));
   
   // 方位角计算
-  let azimuth;
-  if (earthLat > 0) {
-    const temp = Math.abs(Math.atan(
-      Math.tan((earthLon - orbitPosition) * CONSTANTS.PI / 180) / Math.sin(earthLatRad)
-    ) * 180 / CONSTANTS.PI);
-    azimuth = (orbitPosition > earthLon) ? 180 - temp : 180 + temp;
-  } else {
-    const temp = Math.abs(Math.atan(
-      Math.tan((earthLon - orbitPosition) * CONSTANTS.PI / 180) / Math.sin(earthLatRad)
-    ) * 180 / CONSTANTS.PI);
-    azimuth = (orbitPosition > earthLon) ? temp : 360 - temp;
-  }
-  
   // 极化角计算
   const uplinkPolarizationAngle = calculatePolarizationAngle(earthLon, earthLat, orbitPosition);
   
@@ -450,53 +429,17 @@ function performCalculations(satParams, inputs, captureInputs) {
   const txAntennaGain = 20 * Math.log10((CONSTANTS.PI * antennaDiameter) / wavelength) + 
                         10 * Math.log10(antennaEfficiency);
   
-  // 上行站星地距离
-  const deltaLonRad_dist = (earthLon - orbitPosition) * CONSTANTS.PI / 180;
-  const cosTerm_dist = Math.cos(earthLatRad) * Math.cos(deltaLonRad_dist);
-  
-  // 使用余弦定理精确计算星地距离
-  const earthRadius = CONSTANTS.EARTH_RADIUS;
-  const orbitRadius = CONSTANTS.EARTH_RADIUS + CONSTANTS.SATELLITE_ALTITUDE;
-  const slantRange = Math.sqrt(Math.pow(earthRadius, 2) + Math.pow(orbitRadius, 2) - 2 * earthRadius * orbitRadius * cosTerm_dist);
-  
   // 上行自由空间损耗
   const uplinkFSL = physics.freeSpaceLoss(uplinkFrequency, slantRange);
   
   // ============ 接收站几何计算 ============
-  const rxDeltaLonRad = (orbitPosition - rxLongitude) * CONSTANTS.PI / 180;
-  const rxEarthLatRad = rxLatitude * CONSTANTS.PI / 180;
-  const rxCosTerm = Math.cos(rxEarthLatRad) * Math.cos(rxDeltaLonRad);
-  const rxElevationRad = Math.atan(
-    (rxCosTerm - 0.15127) / Math.sqrt(1 - Math.pow(rxCosTerm, 2))
-  );
-  const rxElevation = rxElevationRad * 180 / CONSTANTS.PI;
-  
+  const {elevation:rxElevation, azimuth:rxAzimuth, rangeKm:rxSlantRange} =
+    calculateSatelliteAngle(rxLatitude,rxLongitude,orbitPosition,rxAltitude);
   // 验证收信站仰角
-  const rxElevationValidation = validator.validateElevation(rxElevation, '收信站');
-  
-  // 接收站方位角
-  let rxAzimuth;
-  if (rxLatitude > 0) {
-    const temp = Math.abs(Math.atan(
-      Math.tan(rxDeltaLonRad) / Math.sin(rxEarthLatRad)
-    ) * 180 / CONSTANTS.PI);
-    rxAzimuth = (orbitPosition > rxLongitude) ? 180 - temp : 180 + temp;
-  } else {
-    const temp = Math.abs(Math.atan(
-      Math.tan(rxDeltaLonRad) / Math.sin(rxEarthLatRad)
-    ) * 180 / CONSTANTS.PI);
-    rxAzimuth = (orbitPosition > rxLongitude) ? temp : 360 - temp;
-  }
+  const rxElevationValidation = validator.validateElevation(rxElevation, '收信站', isSpaceTerminal(rxAltitude));
   
   // 接收站极化角
   const downlinkPolarizationAngle = calculatePolarizationAngle(rxLongitude, rxLatitude, orbitPosition);
-  
-  // 接收站星地距离
-  const rxDeltaLonRad_dist = (rxLongitude - orbitPosition) * CONSTANTS.PI / 180;
-  const rxCosTerm_dist = Math.cos(rxLatitude * CONSTANTS.PI / 180) * Math.cos(rxDeltaLonRad_dist);
-  
-  // 使用余弦定理精确计算星地距离
-  const rxSlantRange = Math.sqrt(Math.pow(earthRadius, 2) + Math.pow(orbitRadius, 2) - 2 * earthRadius * orbitRadius * rxCosTerm_dist);
   
   // 下行自由空间损耗
   const downlinkFSL = physics.freeSpaceLoss(downlinkFrequency, rxSlantRange);
@@ -508,12 +451,14 @@ function performCalculations(satParams, inputs, captureInputs) {
   // 接收天线半功率波束宽度
   const theta3 = 70 * rxWavelength / rxAntennaDiameter;
 
-  const up = physics.propagation({
+  const up = physics.budgetPropagation({
+    rangeKm: slantRange, azimuth: azimuth,
     f: uplinkFrequency, el: elevation, lat: earthLat, lon: earthLon, hsKm: altitude,
     D: antennaDiameter, eta: antennaEfficiency, availability: uplinkAvailability,
     R001: rainRate, pol: uplinkPolarization, tau: inputs.uplinkTilt, satLon: orbitPosition
   });
-  const dn = physics.propagation({
+  const dn = physics.budgetPropagation({
+    rangeKm: rxSlantRange, azimuth: rxAzimuth,
     f: downlinkFrequency, el: rxElevation, lat: rxLatitude, lon: rxLongitude, hsKm: rxAltitude,
     D: rxAntennaDiameter, eta: rxAntennaEfficiency, availability: rxdownlinkAvailability,
     R001: rxRainRate, pol: downlinkPolarization, tau: inputs.downlinkTilt, satLon: orbitPosition
@@ -523,8 +468,19 @@ function performCalculations(satParams, inputs, captureInputs) {
     AS: uplinkScintillation, AT: uplinkTotalAttenuation, rain: { hR: uplinkRainHeight }, gas: uplinkGas } = up;
   const { AG: downlinkAtmosphericAttenuation, AC: downlinkCloudAttenuation, AR: downlinkRainAttenuation,
     AS: downlinkScintillation, AT: downlinkTotalAttenuation, rain: { hR: downlinkRainHeight }, gas: downlinkGas } = dn;
-  const uplinkRainXPD = up.XPD ?? Infinity;
-  const downlinkRainXPD = dn.XPD ?? Infinity;
+  const uplinkRainXPD = physics.budgetXpd(up,uplinkFrequency,uplinkPolarization,earthLat,earthLon);
+  const downlinkRainXPD = physics.budgetXpd(dn,downlinkFrequency,downlinkPolarization,rxLatitude,rxLongitude);
+  const sameSite = !!(up.s8 && dn.s8 || inputs.loopback === true) && earthLat === rxLatitude && (earthLon-rxLongitude)%360 === 0;
+  const conditional = sameSite ? Math.min(uplinkAvailability,rxdownlinkAvailability)
+    : uplinkAvailability * rxDownlinkAvailability;
+  // A synthetic clear-sky case has no annual outage probability.
+  const visibility = up.s8 && dn.s8 ? require('./ngsoElevStats.js').commonVisibility(
+    {lat:earthLat,lon:earthLon,el:up.s8.minElevDeg,hsKm:altitude},
+    {lat:rxLatitude,lon:rxLongitude,el:dn.s8.minElevDeg,hsKm:rxAltitude}, up.s8)
+    : up.s8?.visFrac ?? dn.s8?.visFrac ?? 1;
+  const systemAvailability = up.p && dn.p ? conditional * visibility : null;
+  results.visibilityFactor = visibility;
+  results.sameSitePropagation = sameSite;
   const uplinkFade = uplinkTotalAttenuation - up.noRain;
   const downlinkFade = downlinkTotalAttenuation - dn.noRain;
   const antennaNoiseTempAuto = inputs.rxAntennaNoiseTempMode === '自动' || inputs.rxAntennaNoiseTempMode === 'auto';
@@ -579,11 +535,12 @@ function performCalculations(satParams, inputs, captureInputs) {
   const adjDownlinkCT = 10 * Math.log10(transponderBandwidth * 1e6) + 
                         CONSTANTS.BOLTZMANN + adjDownlinkFactor;
   // 交叉极化隔离度：晴空设备 XPI 与降雨去极化 XPD（ITU-R P.618-14 §4.1）功率合成
-  const effectiveXpolDownlinkFactor = -10 * Math.log10(
+  const wetXpolDownlinkFactor = -10 * Math.log10(
     Math.pow(10, -xpolDownlinkFactor / 10) + Math.pow(10, -downlinkRainXPD / 10)
   );
-  const xpolDownlinkCT = 10 * Math.log10(transponderBandwidth * 1e6) + 
-                         CONSTANTS.BOLTZMANN + effectiveXpolDownlinkFactor;
+  const wetXpolDownlinkCT = 10 * Math.log10(transponderBandwidth * 1e6) +
+                         CONSTANTS.BOLTZMANN + wetXpolDownlinkFactor;
+  const dryXpolDownlinkCT = 10 * Math.log10(transponderBandwidth * 1e6) + CONSTANTS.BOLTZMANN + xpolDownlinkFactor;
   const xpdrIntermodCT = 10 * Math.log10(transponderBandwidth * 1e6) + 
                          CONSTANTS.BOLTZMANN + xpdrIntermodFactor;
   
@@ -603,7 +560,7 @@ function performCalculations(satParams, inputs, captureInputs) {
     Math.pow(10, -downlinkCT / 10) +
     Math.pow(10, -aciDownlinkCT / 10) +
     Math.pow(10, -adjDownlinkCT / 10) +
-    Math.pow(10, -xpolDownlinkCT / 10) +
+    Math.pow(10, -dryXpolDownlinkCT / 10) +
     Math.pow(10, -xpdrIntermodCT / 10)
   );
   const downlinkTotalCT = 10 * Math.log10(downlinkTotalCTLinear);
@@ -668,7 +625,7 @@ function performCalculations(satParams, inputs, captureInputs) {
     Math.pow(10, -(downlinkCT - downlinkFade - rainGtLoss) / 10) +
     Math.pow(10, -aciDownlinkCT / 10) +
     Math.pow(10, -adjDownlinkCT / 10) +
-    Math.pow(10, -xpolDownlinkCT / 10) +
+    Math.pow(10, -wetXpolDownlinkCT / 10) +
     Math.pow(10, -xpdrIntermodCT / 10)
   );
   const rainDownlinkTotalCT = 10 * Math.log10(rainDownlinkTotalCTLinear);
@@ -720,7 +677,7 @@ function performCalculations(satParams, inputs, captureInputs) {
     Math.pow(10, -downlinkCT / 10) +
     Math.pow(10, -aciDownlinkCT / 10) +
     Math.pow(10, -adjDownlinkCT / 10) +
-    Math.pow(10, -xpolDownlinkCT / 10) +
+    Math.pow(10, -dryXpolDownlinkCT / 10) +
     Math.pow(10, -xpdrIntermodCT / 10);
   const interferenceTerm = 10 * Math.log10(totalInterferenceLinear);
   
@@ -754,6 +711,12 @@ function performCalculations(satParams, inputs, captureInputs) {
   // 主导场景：上行降雨占主导时，下行按晴空（下行雨衰与 G/T 劣化不参与）；
   //          下行降雨占主导时，下行计入雨衰与 G/T 劣化，上行雨衰按实际值参与。
   const uplinkRainDominant = uplinkPowerRatio > downlinkPowerRatio;
+  const effectiveXpolDownlinkFactor = uplinkRainDominant ? xpolDownlinkFactor : wetXpolDownlinkFactor;
+  const xpolDownlinkCT = uplinkRainDominant ? dryXpolDownlinkCT : wetXpolDownlinkCT;
+  results.wetXpolDownlinkFactorResult = wetXpolDownlinkFactor;
+  results.appliedDownlinkRainXpd = uplinkRainDominant ? null : dn.XPD;
+  results.appliedUplinkXpdBound = up.xpdBoundP ? uplinkRainXPD : null;
+  results.appliedDownlinkXpdBound = dn.xpdBoundP && !uplinkRainDominant ? downlinkRainXPD : null;
 
   // 下行干扰损失（真实四路 ACI/ASI/XPI/IM 并联代价，按主导场景取口径）：
   //   上行主导（下行按晴空）= downlinkCT − downlinkTotalCT；
@@ -866,15 +829,15 @@ function performCalculations(satParams, inputs, captureInputs) {
   results.txAntennaGainResult = display('txAntennaGainResult', txAntennaGain, 2);  results.feederLossResult = display('feederLossResult', feederLoss, 2);
   results.slantRangeResult = display('slantRangeResult', slantRange, 2);
   results.uplinkFSLResult = display('uplinkFSLResult', uplinkFSL, 2);
-  results.uplinkRainAttenuation = display('uplinkRainAttenuation', uplinkRainAttenuation, 3);
+  results.uplinkRainAttenuation = display('uplinkRainAttenuation', !up.space && up.p > 5 ? null : up.s8?.ar ? up.s8.ar.value : uplinkRainAttenuation, 3);
   results.uplinkRainHeightResult = display('uplinkRainHeightResult', uplinkRainHeight, 3);
   // 上行降雨去极化 XPD (ITU-R P.618-14 §4.1)，无降雨时显示'-'
-  results.uplinkRainXPDResult = isFinite(uplinkRainXPD) ? uplinkRainXPD.toFixed(2 + FX) : '-';
+  results.uplinkRainXPDResult = Number.isFinite(up.XPD) ? up.XPD.toFixed(2 + FX) : '-';
   results.effectiveXpolUplinkFactorResult = display('effectiveXpolUplinkFactorResult', effectiveXpolUplinkFactor, 2);
   results.uplinkCloudAttenuation = display('uplinkCloudAttenuation', uplinkCloudAttenuation, 3);
   results.uplinkAtmosphericAttenuationResult = display('uplinkAtmosphericAttenuationResult', uplinkAtmosphericAttenuation, 3);
   results.uplinkAglResult = display('uplinkAglResult', uplinkGas.agl, 3);
-  results.uplinkScintillationResult = display('uplinkScintillationResult', uplinkScintillation, 3); // 上行闪烁衰减 AS(p) (dB)
+  results.uplinkScintillationResult = display('uplinkScintillationResult', uplinkScintillation, 3); // 总大气衰减合成所用的上行 AS（dB）
   results.uplinkTotalAttenuationResult = display('uplinkTotalAttenuationResult', uplinkTotalAttenuation, 3); // 上行总衰减 AT(p) ITU-R P.618-14 §2.5
   results.uplinkCN = display('uplinkCN', uplinkCN, 2);
   results.uplinkThermalCN = display('uplinkThermalCN', uplinkThermalCN, 2); // 上行热噪声 C/N
@@ -903,15 +866,15 @@ function performCalculations(satParams, inputs, captureInputs) {
   results.theta3 = display('theta3', theta3, 2);
   results.rxSlantRangeResult = display('rxSlantRangeResult', rxSlantRange, 2);
   results.downlinkFSLResult = display('downlinkFSLResult', downlinkFSL, 2);
-  results.downlinkRainAttenuationResult = display('downlinkRainAttenuationResult', downlinkRainAttenuation, 3);
+  results.downlinkRainAttenuationResult = display('downlinkRainAttenuationResult', !dn.space && dn.p > 5 ? null : dn.s8?.ar ? dn.s8.ar.value : downlinkRainAttenuation, 3);
   results.downlinkRainHeightResult = display('downlinkRainHeightResult', downlinkRainHeight, 3);
   // 下行降雨去极化 XPD (ITU-R P.618-14 §4.1)，无降雨时显示'-'
-  results.downlinkRainXPDResult = isFinite(downlinkRainXPD) ? downlinkRainXPD.toFixed(2 + FX) : '-';
+  results.downlinkRainXPDResult = Number.isFinite(dn.XPD) ? dn.XPD.toFixed(2 + FX) : '-';
   results.effectiveXpolDownlinkFactorResult = display('effectiveXpolDownlinkFactorResult', effectiveXpolDownlinkFactor, 2);
   results.downlinkCloudAttenuation = display('downlinkCloudAttenuation', downlinkCloudAttenuation, 3);
   results.downlinkAtmosphericAttenuationResult = display('downlinkAtmosphericAttenuationResult', downlinkAtmosphericAttenuation, 3);
   results.downlinkAglResult = display('downlinkAglResult', downlinkGas.agl, 3);
-  results.downlinkScintillationResult = display('downlinkScintillationResult', downlinkScintillation, 3); // 下行闪烁衰减 AS(p) (dB)
+  results.downlinkScintillationResult = display('downlinkScintillationResult', downlinkScintillation, 3); // 总大气衰减合成所用的下行 AS（dB）
   results.downlinkTotalAttenuationResult = display('downlinkTotalAttenuationResult', downlinkTotalAttenuation, 3); // 下行总衰减 AT(p) ITU-R P.618-14 §2.5
   results.downlinkCN = display('downlinkCN', downlinkCN, 2);
   results.downlinkThermalCN = display('downlinkThermalCN', downlinkThermalCN, 2); // 下行热噪声 C/N
@@ -926,6 +889,8 @@ function performCalculations(satParams, inputs, captureInputs) {
   results.ituPfdMarginResult = a21(art21Pfd.margin); // 余量 = 限值 − 自由空间到达 PFD（参考带宽内）
   results.ituPfdLimitPerM2 = a21(art21Pfd.limitCarrierBw); // 限值折算到载波占用带宽：限值 + 10·lg(max(B_occ,B_ref)/B_ref)
   results.ituPfdRefBandwidth = art21Pfd.refBwHz ? String(art21Pfd.refBwHz / 1000) : null; // 参考带宽（kHz）：4 / 1000 / 1500
+  results.ituPfdBandMarginResult = a21(art21Pfd.bandMargin);
+  results.ituPfdExceptionMarginResult = a21(art21Pfd.exceptionMargin);
   results.ituPfdRowResult = art21Pfd.rowId || ''; // 适用的 Table 21-4 行（art21Table214.json 的 id）
   results.ituPfdMissingResult = art21Pfd.missing.join(', '); // 判定 / 计算所缺参数
   // 噪声温度
@@ -1034,11 +999,11 @@ function performCalculations(satParams, inputs, captureInputs) {
   results.downlinkAvailabilityResult = display('downlinkAvailabilityResult', rxdownlinkAvailability, 5);
   results.systemAvailabilityResult = display('systemAvailabilityResult', systemAvailability, 5);
   // 预计中断时长（基于系统可用度，按年计算）
-  const systemUnavailability = (100 - systemAvailability) / 100;
+  const systemUnavailability = systemAvailability == null ? NaN : (100 - systemAvailability) / 100;
   const interruptionMinutes = systemUnavailability * 365.25 * 24 * 60;
   const interruptionHours = interruptionMinutes / 60;
-  results.interruptionMinutes = display('interruptionMinutes', interruptionMinutes, 2);
-  results.interruptionHours = display('interruptionHours', interruptionHours, 2);
+  results.interruptionMinutes = display('interruptionMinutes', interruptionMinutes, interruptionMinutes < 1 ? 5 : 2);
+  results.interruptionHours = display('interruptionHours', interruptionHours, interruptionHours < 0.1 ? 7 : 2);
   
   // C/T和C/N
   results.uplinkCTResult = display('uplinkCTResult', uplinkCT, 2);
@@ -1127,13 +1092,13 @@ function performCalculations(satParams, inputs, captureInputs) {
       ...inputs, infoRate, modulation, fec, rsCode, bandwidthFactor, ber: -berExponent,
       noiseRatioMode, ebno: inputNoiseRatio, margin, m,
       ...(snrChain ? { phy: snrChain.phy } : {}),
-      earthStationLocation, longitude: earthLon, latitude: earthLat, altitude: altitudeM,
+      earthStationLocation, longitude: earthLon, latitude: earthLat, altitude: altitudeInput,
       antennaDiameter, antennaEfficiency: antennaEfficiencyPct, feederLoss,
       uplinkPolarization: uplinkPolarizationDisplay, centerFrequency: uplinkFrequency,
       uplinkAvailability, rainRate, G_Ts, uplinkPowerControl, paBackoff,
       ...(upcRawValue === '自定义' ? { upcValue: upcMargin } : {}),
       uplinkOtherLoss: uplinkMiscLoss,
-      rxLongitude, rxLatitude, rxAltitude: rxAltitudeM,
+      rxLongitude, rxLatitude, rxAltitude: rxAltitudeInput,
       rxAntennaDiameter, rxAntennaEfficiency: rxAntennaEfficiencyPct, rxFeederLoss,
       downlinkPolarization: downlinkPolarizationDisplay, rxCenterFrequency: downlinkFrequency,
       rxDownlinkAvailability: rxDownlinkAvailabilityPct, rxRainRate, rxEIRP: EIRPs,
@@ -1179,36 +1144,8 @@ function performCalculations(satParams, inputs, captureInputs) {
  * @param {number} satLon - 卫星轨位经度（度）
  * @returns {object} 包含 azimuth（方位角）和 elevation（仰角）的对象
  */
-function calculateSatelliteAngle(userLat, userLon, satLon) {
-  const earthLatRad = userLat * CONSTANTS.PI / 180;
-
-  // 仰角计算（不取 |cos| —— cosψ<0.1513 时应返回负仰角表示卫星在地平线以下，
-  // 原 Math.abs 会把 |Δlon|>90° 的不可见卫星错报为正仰角；与文内雨衰路径同式一致）
-  const deltaLonRad_elev = (satLon - userLon) * CONSTANTS.PI / 180;
-  const cosTerm_elev = Math.cos(earthLatRad) * Math.cos(deltaLonRad_elev);
-  const elevationRad = Math.atan(
-    (cosTerm_elev - 0.15127) / Math.sqrt(1 - Math.pow(cosTerm_elev, 2))
-  );
-  const elevation = elevationRad * 180 / CONSTANTS.PI;
-  
-  // 方位角计算
-  let azimuth;
-  if (userLat > 0) {
-    const temp = Math.abs(Math.atan(
-      Math.tan((userLon - satLon) * CONSTANTS.PI / 180) / Math.sin(earthLatRad)
-    ) * 180 / CONSTANTS.PI);
-    azimuth = (satLon > userLon) ? 180 - temp : 180 + temp;
-  } else {
-    const temp = Math.abs(Math.atan(
-      Math.tan((userLon - satLon) * CONSTANTS.PI / 180) / Math.sin(earthLatRad)
-    ) * 180 / CONSTANTS.PI);
-    azimuth = (satLon > userLon) ? temp : 360 - temp;
-  }
-  
-  return {
-    azimuth: azimuth,
-    elevation: elevation
-  };
+function calculateSatelliteAngle(userLat, userLon, satLon, stationKm = 0) {
+  return require('./stationGeometry.js').geoLook(userLat,userLon,satLon,stationKm);
 }
 
 module.exports = {

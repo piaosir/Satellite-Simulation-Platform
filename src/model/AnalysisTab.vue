@@ -1,4 +1,5 @@
 <script setup>
+import WallTimeInput from '../components/WallTimeInput.vue'
 // 分析页（DESIGN2 §3「分析」、任务书 §6.4 / §6.5 / §6.7 / §6.8）：当前卫星 + 选中挂点，四项分析——
 // 本体遮挡掩模 · 万向节可达 · 太阳翼功率 · 星侧太阳侵入。时段缺省 = 当前时刻（主窗口时间轴上的场景时刻）起 24 h、步长 60 s；逐拍星位（satPos.posAt 唯一取位入口）
 // 与本体姿态（姿态律）四项共用一份（anaContext.series，按「星 · 姿态律 · 时段」缓存）。重活都分块跑（进度 + 取消），不卡界面。
@@ -11,7 +12,7 @@ import AnaGimbal from './ana/AnaGimbal.vue'
 import AnaPower from './ana/AnaPower.vue'
 import AnaSun from './ana/AnaSun.vue'
 import { createAnaContext, minuteNow } from './anaContext.js'
-import { inputText, parseInput, endFromHours, hoursFromEnd } from '../shared/timeWindowInput.js'
+import { inputText, endFromHours, hoursFromEnd } from '../shared/timeWindowInput.js'
 
 const wb = inject('wb')
 const sat = inject('sat')
@@ -23,10 +24,10 @@ const W = ana.win
 // 起点 / 终点：datetime-local（按显示时区解释；读写与半截年份判据见 shared/timeWindowInput.js）。
 // change 里只认合格的值、不回写框（Chromium 每改一段发一次 change，回写会打断逐段键入）；失焦时框回到实际生效的值
 const t0Text = computed(() => inputText(W.t0, W.tz))
-function setT0(v) { const t = parseInput(v, W.tz); if (!Number.isFinite(t)) return; W.t0 = t; ana.invalidate() }
+function setT0(t) { if (!Number.isFinite(t)) return; W.t0 = t; ana.invalidate() }
 // 终点 ⇄ 时长：终点按起点 + 时长显示；改终点＝改时长（须晚于起点、≤ 8760 h），改起点时长不变
 const t1Text = computed(() => inputText(endFromHours(W.t0, W.hours), W.tz))
-function setT1(v) { const h = hoursFromEnd(W.t0, parseInput(v, W.tz), 8760); if (Number.isFinite(h)) setHours(h) }
+function setT1(v) { const h = hoursFromEnd(W.t0, v, 8760); if (Number.isFinite(h)) setHours(h) }
 // 「设为当前时刻」= 主窗口时间轴上的此刻（场景时刻），与 3D 页同一条时间线
 function nowT0() { W.t0 = minuteNow(); ana.invalidate() }
 function setHours(v) { if (v > 0) { W.hours = v; ana.saveWin(); ana.invalidate() } }
@@ -51,7 +52,7 @@ onActivated(() => { if (!S.orbit && S.satKey) sat.ensureOrbit() })
       <div class="ana-win">
         <div class="srow">
           <label title="时段起点（按显示时区）">起点</label>
-          <input class="ci ana-t0" type="datetime-local" :value="t0Text" @change="setT0($event.target.value)" @blur="$event.target.value = t0Text" />
+          <WallTimeInput class="ci ana-t0" :tz="W.tz" step="60" :value="t0Text" @commit="setT0" />
           <button class="lb-mini lb-mini-ico" title="设为当前时刻" @click="nowT0"><Icon name="clock" :size="12" /></button>
           <div class="lbu-seg ana-tz">
             <button :class="{ on: W.tz === 'local' }" :aria-pressed="(W.tz === 'local') ? 'true' : 'false'" title="本机时区" @click="setTz('local')">本机</button>
@@ -60,7 +61,7 @@ onActivated(() => { if (!S.orbit && S.satKey) sat.ensureOrbit() })
         </div>
         <div class="srow">
           <label title="时段终点（按显示时区）；改终点＝改时长，改起点时长不变">终点</label>
-          <input class="ci ana-t0" type="datetime-local" :value="t1Text" @change="setT1($event.target.value)" @blur="$event.target.value = t1Text" />
+          <WallTimeInput class="ci ana-t0" :tz="W.tz" step="60" :value="t1Text" @commit="setT1" />
         </div>
         <div class="srow">
           <label>时长</label>

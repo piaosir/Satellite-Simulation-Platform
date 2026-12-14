@@ -421,7 +421,7 @@ t('⑦ 说明行：往返逐位；单位 / 全角 / 时区变体；非法值丢�
     assert.deepEqual(p, c, `往返：${note}`)
     for (const k of ['cruiseAltM', 'speedKmh', 't0Ms']) if (k in c) assert.ok(Object.is(p[k], c[k]), `${k} 逐位`)
   }
-  assert.equal(E.trajNoteOf(cases[0]), '飞行; 巡航高度=11277.6 m; 速度=851.3 km/h; 起始=2026-09-24T08:00:00.123Z; 模型=ent:a320neo; 图标=48 px')
+  assert.equal(E.trajNoteOf(cases[0]), '飞行; 巡航高度=11.2776 km; 速度=851.3 km/h; 起始=2026-09-24T08:00:00.123Z; 模型=ent:a320neo; 图标=48 px')
   // 航行航迹上的 cruiseAltM 不写；老对象 = '飞行' / '航行'
   assert.equal(E.trajNoteOf({ kind: 'sea', cruiseAltM: 9000, pts: [] }), '航行')
   assert.equal(E.trajNoteOf({ kind: 'flight', pts: [{ lat: 1, lon: 2 }] }), '飞行')

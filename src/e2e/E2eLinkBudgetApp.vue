@@ -1,17 +1,22 @@
 <script setup>
+import WallTimeInput from '../components/WallTimeInput.vue'
 // 端到端链路预算工作台（第四窗，多跳 / 混合转发）。
 //
 // 与前三窗的关系：三库（地球站 / 卫星 / 载波）与工作台范式照旧，独有的是「链」这个对象——
 // 一行 = 一条端到端链路 = 节点序列 + hop 序列。计算只有正向电平递推一种（引擎 utils/linkChain.js），
 // 因此功能区没有「计算方式」选择器：多跳下反算欠定，「该调哪个旋钮」由逐段余量排序（弱段高亮）承担。
 // 几何全部手填（斜距 / 星间距离），留空即该行报错——不按轨道高度兜底换算。
-import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import { stateInKm } from '../shared/altitudeUnits.js'
+import { ref, shallowRef, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { e2eReportTopology } from '../shared/lbReportTopology.js'
 import { askConfirm, confirmState } from '../shared/ui/useConfirm.js'   // 确认框（全平台一份）
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ActivationLock from '../components/ActivationLock.vue'
 import Icon from '../components/Icon.vue'
-import CityPicker from '../components/CityPicker.vue'   // 站名旁「典型城市…」：与三窗 / 性能指标表同一份选点对话框
+import CityPicker from '../components/CityPicker.vue'
+import MarkLegend from '../components/MarkLegend.vue'
+import { loadStationSources, stationSiteGroups } from '../shared/stationImport.js'
+import { createSiteLookup } from './e2eSites.js'
 import ConfigTree from '../components/ConfigTree.vue'
 import ConfigTreeMenu from '../components/ConfigTreeMenu.vue'
 import { useConfigTree } from '../shared/useConfigTree.js'
@@ -22,6 +27,7 @@ import LbVersionsDialog from '../components/LbVersionsDialog.vue'
 import LbShareDialog from '../components/LbShareDialog.vue'
 import { createE2eShareAdapter } from './e2eShare.js'
 import LbSection from '../components/LbSection.vue'
+import { createLibraryAdder } from '../shared/lbLibrary.js'
 import LbLibrary from '../components/LbLibrary.vue'
 import LbResourceIcon from '../components/LbResourceIcon.vue'
 import LbDispCtl from '../components/LbDispCtl.vue'
@@ -50,8 +56,8 @@ import E2eFields from './E2eFields.vue'
 import E2eSatPanel, { treeNodeOrbit, orbitToForm } from './E2eSatPanel.vue'   // 后两者：刷新卫星树时重解已选星（与面板选星同一份代码）
 import { loadSatTree } from '../ngso/satTree.js'
 import { loadCustomSats } from '../ngso/satSearchPool.js'   // 自定义星座星（现读，历元按当天场景历元规则解析）
-import { pickedTreeNode, scenarioEpochPatch, pinCircularEpoch } from '../shared/lbTreeOrbit.js'
-import { GEO_T0_MODES, normGeoT0Mode, normGeoT0ISO, geoT0State, resolveGeoT0ISO, sceneSecondISO, t0InputValue, parseT0Input } from '../shared/geoT0.js'   // 自动几何的搜索起点：时间轴 / 系统时钟 / 指定
+import { applyPfdOrbit, pickedTreeNode, scenarioEpochPatch, pinCircularEpoch } from '../shared/lbTreeOrbit.js'
+import { GEO_T0_MODES, normGeoT0Mode, normGeoT0ISO, geoT0State, resolveGeoT0ISO, sceneSecondISO, t0InputValue } from '../shared/geoT0.js'   // 自动几何的搜索起点：时间轴 / 系统时钟 / 指定
 import TzPicker from '../components/TzPicker.vue'
 import { tzTag, normTzMode } from '../shared/tz.js'
 import { fmtGeoSlot } from '../shared/orbitClass.js'   // 轨位 °E/°W 折算（西经不再写成负°E）
@@ -70,7 +76,7 @@ import { syncAutoNames, adoptAutoFlag, withAutoFlag, newCfgName, newFolderName, 
 import { byLang, isDefaultName } from '../shared/i18n/lang.js'   // 自动生成的名字是数据、呈现层翻不到，生成时就按平台语言出字
 import { cityName, citySubtitle } from '../shared/cityName.js'   // 城市名同理（英文界面报 Beijing，选中后写进站名的也是它）
 import { stableStringify } from '../shared/configDirty.js'
-import { slantWgs84Max } from '../shared/slantRange.js'
+import { slantWgs84Max, isSpaceTerminal } from '../shared/slantRange.js'
 import { pf } from '../shared/num.js'
 import { getLang, onLangChange } from '../shared/i18n/runtime.js'
 // 图上链路导入（星座 3D 主窗「链路」视图建的链 → 本窗一条条链，见下方 importChains）
@@ -132,11 +138,7 @@ const resolveSat = (id) => (id ? (satConfigs.find((c) => c.id === id) || satConf
 // 引用悬空（库条目被删）：解析回退到第一份，行上打标（不崩，行标错误见 rowRefWarn）
 const refDangling = (arr, id) => !!id && !arr.some((c) => c.id === id)
 
-const esOptions = computed(() => [{ value: '', label: '（默认）' }, ...esConfigs.map((c) => ({ value: c.id, label: c.name }))])
-const satOptions = computed(() => [{ value: '', label: '（默认）' }, ...satConfigs.map((c) => ({ value: c.id, label: c.name }))])
 
-function addEsConfig() { esConfigs.push(makeEsConfig()); syncAutoNames(esConfigs, 'es') }
-function addSatConfig() { satConfigs.push(makeSatConfig()); syncAutoNames(satConfigs, 'sat') }
 function dupCfg(arr, cfg, pre, seqBump, extra) {
   arr.push({ id: pre + seqBump(), name: cfg.nameAuto ? '' : copyNameOf(cfg.name), nameAuto: !!cfg.nameAuto, form: JSON.parse(JSON.stringify(cfg.form)), ...(extra || {}) })
 }
@@ -211,6 +213,10 @@ const LIB_TABS = [
 ]
 const libTab = ref('station')
 const selEsId = ref(''), selSatId = ref('')
+const addLibConfig = createLibraryAdder({
+  station: { items: esConfigs, create: makeEsConfig },
+  sat: { items: satConfigs, create: makeSatConfig }
+}, editInLibrary)
 function editInLibrary(kind, id) {
   showLibrary.value = true; libTab.value = kind
   if (kind === 'sat') selSatId.value = id || ''
@@ -225,7 +231,7 @@ const satOrbitBrief = (c) => {
   if (ns && ns.mode !== 'manual' && ns.orbit) return `NGSO ${ns.name || ''}`.trim()
   return `NGSO ${f.orbitAltitude || '—'} km/${f.orbitInclination || '—'}°`
 }
-const satSummary = (c) => [satOrbitBrief(c), c.form.frequencyBand, c.form.gt ? 'G/T ' + c.form.gt : '', c.form.eirpSat ? 'EIRPs ' + c.form.eirpSat : ''].filter(Boolean).join(' · ')
+const satSummary = (c) => [satOrbitBrief(c), c.form.gt ? 'G/T ' + c.form.gt : '', c.form.eirpSat ? 'EIRPs ' + c.form.eirpSat : ''].filter(Boolean).join(' · ')
 
 // ============ 链路（一行 = 一条端到端链路）============
 // 节点的出厂占位名（用户还没给这个站起名时叫的名字）。与库条目的兜底名同一性质：是界面语汇，
@@ -540,17 +546,23 @@ const selIntfFields = computed(() => {
   return [...SAT_INTF_UP_FIELDS, ...SAT_INTF_DN_FIELDS].filter((f) => keys.includes(f.key))
 })
 // ============ 站名 ＝ 选址 ============
-// 站名输入框本身就是城市搜索框（中文名 / 省份 / 拼音首字母 / 英文名 / 国家，含国际城市与航天地面站），
-// 选中一条即把城市名与站址经纬度一并写入。站名与站址本是一件事，不再分成「站名」+「选址」两个控件。
+// 站名输入框和选址对话框共用城市库与主窗地图站址。
 // ★ 回车只在【显式高亮了某一条】时才落值（cityAt 仅由 ↑↓ / 悬停设定，每次检索复位 -1）——
 //   否则用户敲完自定义站名顺手回车，就被下拉第一条把名字与经纬度一起改掉了。
 const NODE_ES_SITE_FIELDS = NODE_ES_FIELDS.filter((f) => f.key !== 'name')
 const cityOpen = ref(false)
-const cityHits = ref([])
+const cityHits = shallowRef([])
 const cityAt = ref(-1)
 const cityPopEl = ref(null)
-const cityDlg = ref(false)   // 「典型城市…」对话框（CityPicker 单选：点一行即把站名与站址写入当前节点）
-let cityTimer = null
+const cityDlg = ref(false)
+const mapGroups = shallowRef([])
+const siteTitle = byLang('选择站址', 'Select site')
+function openSitePicker() {
+  cityClose()
+  mapGroups.value = stationSiteGroups(loadStationSources())
+  cityDlg.value = true
+}
+let cityTimer = null, citySeq = 0
 // 检索走引擎 core.searchCities（与三窗、雨衰页同一套口径）；拿不到就退回本地城市表过滤
 function cityLocal(q) {
   const all = cities.value || []
@@ -559,11 +571,24 @@ function cityLocal(q) {
   return all.filter((c) => [c.name, c.en, c.country, c.countryEn, c.py].some((x) => String(x || '').toLowerCase().includes(s)))
 }
 async function cityQuery(kw) {
+  const seq = ++citySeq
   const q = String(kw || '').trim()
   let list = null
   if (api) { try { list = await api.linkBudget.searchCities(q) } catch (e) { list = null } }
+  if (seq !== citySeq || !cityOpen.value) return
   if (!Array.isArray(list)) list = cityLocal(q)
-  cityHits.value = list.slice(0, 60)
+  const key = q.toLowerCase()
+  const hits = []
+  if (key) {
+    for (const g of mapGroups.value) {
+      for (const item of g.items) {
+        if (item.name.toLowerCase().includes(key)) hits.push(item)
+        if (hits.length === 50) break
+      }
+      if (hits.length === 50) break
+    }
+  }
+  cityHits.value = hits.concat(list.slice(0, 60 - hits.length))
   cityAt.value = -1
   cityFlip()
 }
@@ -590,14 +615,26 @@ async function cityFlip() {
   cityUp.value = up
   cityMaxH.value = Math.max(96, Math.min(CITY_POP_H, (up ? above : below) - 8))
 }
-function cityFocus() { cityOpen.value = true; cityQuery('') }   // 聚焦先给默认城市序（＝原「选址」下拉那份）
+function cityFocus() {
+  mapGroups.value = stationSiteGroups(loadStationSources())
+  cityOpen.value = true
+  cityQuery('')
+}
 function cityInput() {
   cityOpen.value = true
+  citySeq++
+  cityAt.value = -1
+  cityHits.value = []
   if (cityTimer) clearTimeout(cityTimer)
   const kw = (selNode.value && selNode.value.name) || ''
   cityTimer = setTimeout(() => cityQuery(kw), 140)
 }
-function cityClose() { cityOpen.value = false; cityAt.value = -1; if (cityTimer) { clearTimeout(cityTimer); cityTimer = null } }
+function cityClose() {
+  citySeq++
+  cityOpen.value = false
+  cityAt.value = -1
+  clearTimeout(cityTimer)
+}
 function cityMove(d) {
   cityOpen.value = true
   const n = cityHits.value.length
@@ -606,7 +643,7 @@ function cityMove(d) {
   cityAt.value = (at + d + n) % n
 }
 function cityEnter(e) {
-  if (!cityOpen.value) return
+  if (!cityOpen.value || e.isComposing) return
   const c = cityAt.value >= 0 ? cityHits.value[cityAt.value] : null
   if (c) { e.preventDefault(); pickCity(c) } else cityClose()
 }
@@ -616,77 +653,27 @@ function pickCity(c) {
   nd.name = cityName(c)
   nd.longitude = String(c.lon != null ? c.lon : c.longitude)
   nd.latitude = String(c.lat != null ? c.lat : c.latitude)
-  cityClose(); markStale()   // 站址跟着城市走，降雨率/海拔由站址扫描接手（见下方 scanSites）
+  const keepAltitude = Number.isFinite(c.altM)
+  if (keepAltitude) nd.altitude = String(c.altM / 1000)
+  // 同坐标也可能从空中切回地面，显式选址要重新取值。
+  scanSite(nd, 'all', keepAltitude)
+  cityClose(); markStale()
 }
 // 下拉行右侧的站址读数：与单元格同一套记法（经度恒为 °E 轴，西经记负；纬度北正南负）
 const cityGeo = (c) => `${(+c.lon).toFixed(1)}°E ${(+c.lat).toFixed(1)}°N`
-const citySub = citySubtitle
+const citySub = c => c.legend ? [c.kind, c.sub].filter(Boolean).join(' · ') : citySubtitle(c)
 watch(cityAt, async (i) => {
   if (i < 0) return
   await nextTick()
   const el = cityPopEl.value && cityPopEl.value.children[i]
   if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' })
 })
-watch([() => sel.type, () => sel.index], () => cityClose())
+watch(selNode, () => { cityClose(); cityDlg.value = false })
+onBeforeUnmount(cityClose)
 
 // ============ 站址 → 降雨率 / 海拔（ITU 自动取值）============
-// 这两项由经纬度唯一确定：R0.01% 取 ITU-R P.837，海拔取 P.1511 地形高程——与三窗、雨衰页
-// 同一条 geoFill 通道。★ 变化锚定【经纬度这两个数】本身：只要它们变了（打字 / 选城市 / 粘贴 /
-// 新建节点），降雨率与海拔就跟着变，不必失焦、不看是谁改的。取回来的值仍可手改，手改后到下次
-// 动经纬度之前不再动它。取不到（数据未就绪 / 通道异常）保留原值，绝不写 0 兜底。
-// ★ 载入存盘场景只记指纹、不重取：用户存下来的手改值优先（与几何建议值 scanGeoSeeds 同一条口径）。
-const SITE_WAIT = 300        // 逐键敲的中间态（「1」「11」「116」…）收成一次：键还在敲就不打 IPC，停手即取
-const _siteFp = new Map()    // node._id → 上次排过取值的站址 'lon|lat'（坐标不成数时记空串）
-const _siteSeq = new Map()   // node._id → 请求序号：连改站址时只认最后一次回来的那份，防乱序
-const _sitePend = new Map()  // node._id → 待取的请求 { lat, lon, rain, alt, timer }
-// 排一次取值。★ 降雨率/海拔的快照在【发现站址变了】这一刻取，不在发请求那一刻：改完经纬度顺手
-// 去改海拔的，等值回来时现值已不等于快照 ⇒ 那一格不覆盖，手填照旧压过自动值。
-function scheduleSite(nd, lat, lon) {
-  const pend = _sitePend.get(nd._id) || { rain: nd.rainRate, alt: nd.altitude }
-  if (pend.timer) clearTimeout(pend.timer)
-  pend.lat = lat; pend.lon = lon
-  pend.timer = setTimeout(() => { _sitePend.delete(nd._id); fillSite(nd, pend) }, SITE_WAIT)
-  _sitePend.set(nd._id, pend)
-}
-async function fillSite(nd, pend) {
-  if (!api) return
-  const seq = (_siteSeq.get(nd._id) || 0) + 1
-  _siteSeq.set(nd._id, seq)
-  let g = null
-  try { g = await api.linkBudget.geoFill(pend.lat, pend.lon) } catch (e) { g = null }
-  if (!g || _siteSeq.get(nd._id) !== seq) return
-  if (g.rainRate != null && nd.rainRate === pend.rain) nd.rainRate = String(g.rainRate)
-  if (g.altitude != null && nd.altitude === pend.alt) nd.altitude = String(g.altitude)
-  // 站址取到的降雨率 / 海拔与手改一样随自动保存落盘（屏幕上是什么，盘上就是什么）。
-  // ★ 不在这里推进基线：自动保存下那等于把它标成已落盘，它就永远写不进去
-}
-// 全链扫描。mode：
-//   'live'  —— 站址与上次不同就重取（常态：打字 / 选城市 / 粘贴 / 新建或复制节点都走这条）；
-//   'prime' —— 只记指纹（载入存盘场景：存盘值优先）；
-//   'all'   —— 全部按站址重取（出厂默认场景：没有存盘值可优先）。
-function scanSites(mode) {
-  const seen = new Set()
-  for (const row of chains) {
-    for (const nd of row.nodes) {
-      if (nd.kind !== 'es') continue
-      seen.add(nd._id)
-      const prev = _siteFp.get(nd._id)
-      const lat = pf(nd.latitude), lon = pf(nd.longitude)
-      // 清空一格打算重敲的中途：坐标暂时不成数 ⇒ 不取值也不清值，等敲成数了这一轮自会跟上
-      if (!isFinite(lat) || !isFinite(lon)) { _siteFp.set(nd._id, ''); continue }
-      const fp = lon + '|' + lat
-      _siteFp.set(nd._id, fp)
-      if (mode === 'all' || (mode === 'live' && prev !== fp)) scheduleSite(nd, lat, lon)
-    }
-  }
-  for (const k of [..._siteFp.keys()]) {
-    if (seen.has(k)) continue
-    const p = _sitePend.get(k)
-    if (p && p.timer) clearTimeout(p.timer)      // 节点已删：在途的那次取值连带作废
-    _siteFp.delete(k); _siteSeq.delete(k); _sitePend.delete(k)
-  }
-}
-// 站址就是链上的数据：盯 chains 即可，与「谁改的、改完有没有失焦」无关
+const { scanSite, scanSites, flushSites, dispose: disposeSites } = createSiteLookup(chains, (lat, lon) => api?.linkBudget.geoFill(lat, lon))
+onBeforeUnmount(disposeSites)
 watch(chains, () => scanSites('live'), { deep: true })
 
 const nodeIsRelay = computed(() => !!(cur.value && selNode.value && selNode.value.kind === 'es' && sel.index > 0 && sel.index < cur.value.nodes.length - 1))
@@ -753,13 +740,11 @@ watch(geoT0Mode, (m) => { if (m === 'fixed' && !normGeoT0ISO(geoT0ISO.value)) ge
 const TZ_KEY = 'e2e/geo/tz'
 const tzMode = ref(normTzMode((() => { try { return localStorage.getItem(TZ_KEY) } catch (e) { return null } })(), 'utc'))
 watch(tzMode, (v) => { try { localStorage.setItem(TZ_KEY, String(v)) } catch (e) { /* ignore */ } })
-const t0Draft = ref(null)
-const t0Val = computed(() => (t0Draft.value != null ? t0Draft.value : t0InputValue(geoT0ISO.value, tzMode.value)))
+const t0Val = computed(() => t0InputValue(geoT0ISO.value, tzMode.value))
 const t0RefMs = computed(() => { const t = Date.parse(geoT0ISO.value); return Number.isFinite(t) ? t : Date.now() })
 const t0TzTag = computed(() => (tzMode.value === 'utc' ? 'UTCG' : tzTag(tzMode.value, t0RefMs.value)))
-function t0Commit() {
-  const typed = t0Draft.value; t0Draft.value = null
-  const iso = typed == null ? null : parseT0Input(typed, tzMode.value)
+function t0Commit(ms) {
+  const iso = new Date(ms).toISOString()
   if (iso) geoT0ISO.value = iso
 }
 // 卫星树（星座3D 页导入的星，作 NGSO 取星来源之一；窗口重获焦点时刷新）
@@ -781,26 +766,30 @@ function hopSeedInfo(row, i) {
   if (t === 'up' || t === 'down') {
     const es = t === 'up' ? a : b, satNode = t === 'up' ? b : a
     const spec = satOrbitOf(satNode)
-    const lat = pf(es.latitude), altM = pf(es.altitude) || 0
+    const lat = pf(es.latitude), stationKm = pf(es.altitude) || 0
     if (!spec || !isFinite(lat)) return null
     const empty = h.slantRange === '' || h.slantRange == null
     if (spec.type === 'snapshot') {
       const lon = pf(es.longitude)
       if (!isFinite(lon)) return null
-      const g = gsoLookAngles(lon, lat, altM / 1000, spec.lonDeg)
-      if (!g) return null                     // GSO 不可见：不动格子、不编数
+      const g = gsoLookAngles(lon, lat, stationKm, spec.lonDeg)
+      if (!g && !isSpaceTerminal(stationKm)) return null
       return {
-        fp: `gso|${spec.lonDeg}|${lon}|${lat}|${altM}`, empty,
-        apply: () => { h.slantRange = g.slantKm.toFixed(2); h.elevation = g.elevDeg.toFixed(2) }
+        fp: `gso|${spec.lonDeg}|${lon}|${lat}|${stationKm}`, empty,
+        apply: () => {
+          if (!g) { h.slantRange = ''; return }
+          h.slantRange = g.slantKm.toFixed(2)
+          h.elevation = g.elevDeg.toFixed(2)
+        }
       }
     }
     const altKm = orbitAltKmOf(spec), elev = pf(h.elevation)
     if (!(altKm > 0) || !isFinite(elev)) return null
-    const d = slantWgs84Max(lat, altM / 1000, elev, altKm)
-    if (!(d > 0)) return null
+    const d = slantWgs84Max(lat, stationKm, elev, altKm)
+    if (!(d > 0) && !isSpaceTerminal(stationKm)) return null
     return {
-      fp: `ngso|${altKm.toFixed(1)}|${elev}|${lat}|${altM}`, empty,
-      apply: () => { h.slantRange = d.toFixed(2) }
+      fp: `ngso|${altKm.toFixed(1)}|${elev}|${lat}|${stationKm}`, empty,
+      apply: () => { h.slantRange = d > 0 ? d.toFixed(2) : '' }
     }
   }
   if (t === 'isl' || t === 'laser') {
@@ -838,7 +827,7 @@ function scanGeoSeeds(prime) {
 }
 watch([chains, satConfigs, geoMode], () => scanGeoSeeds(false), { deep: true })
 const stationGeoOf = (nd, hop) => ({
-  lonDeg: pf(nd.longitude), latDeg: pf(nd.latitude), altKm: (pf(nd.altitude) || 0) / 1000,
+  lonDeg: pf(nd.longitude), latDeg: pf(nd.latitude), altKm: (pf(nd.altitude) || 0),
   minElevDeg: pf(hop.elevation) || 0, freqGHz: pf(hop.frequency) || 14
 })
 // 解一条链的全部跳几何，就地写进 chain（送算的那份纯数据）。失败即返回报因，绝不兜底编数。
@@ -865,8 +854,11 @@ async function solveChainGeometry(row, chain) {
       try { g = await api.linkBudget.ngsoGeometry({ orbit, tx: st, rx: st, t0ISO, horizonHours: geoHorizonHours.value }) } catch (e) { g = null }
       if (!g || !g.feasible) return { error: `第 ${i + 1} 跳几何无解：${(g && g.reason) || '求解失败'}` }
       const w = g.worst.up
-      chain.hops[i].slantRange = w.slantKm.toFixed(2)
-      chain.hops[i].elevation = w.elevDeg.toFixed(2)
+      // Keep full precision for limb clearance, FSL and propagation delay.
+      chain.hops[i].slantRange = w.slantKm
+      chain.hops[i].elevation = w.elevDeg
+      chain.hops[i].pathAzimuth = w.azDeg
+      if (t === 'down') applyPfdOrbit(chain.nodes[i], chain.hops[i], g.elements)
       // tISO / win：本跳几何取自的那一刻（典型时刻 t*）与本次搜索时窗，供几何结果追溯
       solved.push({ slantRange: w.slantKm.toFixed(2), elevation: w.elevDeg.toFixed(2), method: g.method || '', tISO: (g.search && g.search.typicalISO) || '', win: g.search ? { t0ISO: g.search.t0ISO, hours: g.search.horizonHours } : null })
     } else {
@@ -925,9 +917,11 @@ async function compute() {
   try {
     // 开算前先让已排队的「输入已变」监听跑完（点「计算」之前那一笔改动不算「期间」），再记输入代次
     await nextTick()
-    const gen0 = _inGen
     // 链快照：本批只算开算那一刻的这些链（逐链几何与引擎之间有多次 IPC 往返，期间增删链不许让遍历跳行 / 重行）
     const jobChains = chains.slice()
+    await flushSites()
+    await nextTick()
+    const gen0 = _inGen
     const chainOf = {}     // 送进引擎的那份链描述子（自动档已注入解出的几何），SLA 档位扫描要照它重跑
     // D6：逐链数值预校验（见 chainBadItems）——坏链不送引擎，该链结果清空并写明是哪一格；其余链照算
     const valItems = []
@@ -1287,7 +1281,7 @@ const slantToolAlt = computed(() => {
   }
   const d = pf(p.hop.slantRange), e = pf(p.hop.elevation)
   if (!(d > 0) || !isFinite(e)) return 1145
-  const lat = pf(p.es.latitude) || 0, alt = (pf(p.es.altitude) || 0) / 1000
+  const lat = pf(p.es.latitude) || 0, alt = (pf(p.es.altitude) || 0)
   // 由「绕站一圈最大斜距」单调递增反解轨道高度（二分，够工具初值用）
   let lo = 100, hi = 45000
   for (let k = 0; k < 60; k++) { const mid = (lo + hi) / 2; if (slantWgs84Max(lat, alt, e, mid) < d) lo = mid; else hi = mid }
@@ -1297,7 +1291,7 @@ function applySlantFill({ altKm, scope }) {
   const list = scope === 'row' ? [slantToolPair.value].filter(Boolean) : gsHops.value
   let n = 0
   for (const { hop, es } of list) {
-    const d = slantWgs84Max(pf(es.latitude) || 0, (pf(es.altitude) || 0) / 1000, pf(hop.elevation), altKm)
+    const d = slantWgs84Max(pf(es.latitude) || 0, (pf(es.altitude) || 0), pf(hop.elevation), altKm)
     if (d > 0) { hop.slantRange = d.toFixed(2); n++ }
   }
   slantToolOpen.value = false
@@ -1388,6 +1382,7 @@ function serializeState() { return Object.assign(serializeChainsState(chains, ge
 // 按引用认这一份：saveConfig 半路失败没走到 applyState 时，也不会误伤下一次真正的载入。
 let _blankSt = null
 function applyState(st) {
+  st = stateInKm(st)
   if (!st || !Array.isArray(st.chains) || !st.chains.length) return
   const fresh = st === _blankSt
   _blankSt = null
@@ -1725,8 +1720,6 @@ function chainFits(c) {
   }
   return true
 }
-// 航迹代表点带实际高度（altM）的站节点：海拔写它，站址取值只补降雨率、不按地形改写海拔（见 importChains 末尾的 _sitePend 预置）
-const ALT_KEEP = Object.freeze({})
 // 载荷 → 一条链（纯数据；ents[i] = 第 i 个节点所用的卫星库条目，站节点为 null）；fixAlt（可缺）收集带实际高度的站节点
 function chainFromPayload(c, ents, fixAlt) {
   const ps = c.nodes, last = ps.length - 1
@@ -1734,7 +1727,7 @@ function chainFromPayload(c, ents, fixAlt) {
     if (p.t === 'es') {
       const nd = newEsNode(String(p.name || '').trim() || nodeName(i === 0 ? 'tx' : i === last ? 'rx' : 'relay'))
       nd.longitude = String(p.lon); nd.latitude = String(p.lat)
-      if (Number.isFinite(p.altM)) { nd.altitude = String(Math.round(p.altM)); if (fixAlt) fixAlt.push(nd) }
+      if (Number.isFinite(p.altM)) { nd.altitude = String(p.altM / 1000); fixAlt?.add(nd._id) }
       nd.esId = esIdForSite(p)
       // 功放功率：站带了就写成节点级覆盖（库条目不动）；只在本站发出上行时有意义（链尾收信站不写）
       const w = Number(p.pwrW)
@@ -1830,16 +1823,15 @@ async function importChains(list, newConfig) {
   const lone = chains.length === 1 ? chains[0] : null
   let swap = newConfig
   if (lone && !newConfig) { try { swap = await isFactoryChain(lone) } catch (e) { swap = false } }
-  const fixAlt = []
+  const fixAlt = new Set()
   const rows = jobs.map(({ c, ents }) => chainFromPayload(c, ents, fixAlt))
   if (swap && chains.length === 1 && chains[0] === lone) {
     chains.splice(0, 1)
     delete results[lone._id]; delete errors[lone._id]; delete geoSolved[lone._id]
   }
-  // 带实际高度的站：先预置一份「海拔不认」的取值快照（ALT_KEEP 与任何现值都不等），scanSites 发现新站址时沿用它 → 只补降雨率
-  for (const nd of fixAlt) _sitePend.set(nd._id, { rain: nd.rainRate, alt: ALT_KEEP })
   const at = chains.length
   chains.push(...rows)
+  scanSites('live', fixAlt)
   syncChainNames()
   selectedRowIds.value = []
   curIdx.value = at; sel.type = 'node'; sel.index = 0
@@ -1944,7 +1936,7 @@ onMounted(async () => {
           <span class="lb-cfg-hd-t">资源库</span>
           <span class="lb-cfg-acts">
             <button class="lb-mini lb-mini-ico" title="新增配置"
-                    @click="libTab === 'station' ? addEsConfig() : addSatConfig()"><Icon name="plus" :size="12" /></button>
+                    @click="addLibConfig(libTab)"><Icon name="plus" :size="12" /></button>
             <button class="lb-mini lb-mini-ico" title="隐藏资源库" @click="showLibrary = false"><Icon name="x" :size="12" /></button>
           </span>
         </div>
@@ -1956,7 +1948,7 @@ onMounted(async () => {
         <div class="lb-libpane">
           <LbLibrary v-if="libTab === 'station'" v-model="selEsId" layout="column" :items="esConfigs" :summary="esSummary" name-placeholder="站型名称"
                      auto-tip="天线口径" :copy-targets="copyTargetsOf('es')" @copy-to="(c, ns) => copyLibTo('es', c, ns)"
-                     @add="addEsConfig" @duplicate="duplicateEsConfig" @remove="removeEsConfig" @toast="toast">
+                     @add="addLibConfig('station')" @duplicate="duplicateEsConfig" @remove="removeEsConfig" @toast="toast">
             <template #editor-actions="{ cfg }">
               <button class="lb-mini" title="创建此配置的副本" @click="duplicateEsConfig(cfg)"><Icon name="copy" :size="12" /> 创建副本</button>
               <button class="lb-mini" title="删除此配置" :disabled="esConfigs.length <= 1" @click="removeEsConfig(cfg)">删除</button>
@@ -1965,7 +1957,7 @@ onMounted(async () => {
           </LbLibrary>
           <LbLibrary v-else v-model="selSatId" layout="column" :items="satConfigs" :summary="satSummary" name-placeholder="卫星名（列表用）"
                      auto-tip="卫星名称" :copy-targets="copyTargetsOf('sat')" @copy-to="(c, ns) => copyLibTo('sat', c, ns)"
-                     @add="addSatConfig" @duplicate="duplicateSatConfig" @remove="removeSatConfig" @toast="toast">
+                     @add="addLibConfig('sat')" @duplicate="duplicateSatConfig" @remove="removeSatConfig" @toast="toast">
             <template #editor-actions="{ cfg }">
               <button class="lb-mini" title="创建此卫星的副本" @click="duplicateSatConfig(cfg)"><Icon name="copy" :size="12" /> 创建副本</button>
               <button class="lb-mini" title="删除此卫星" :disabled="satConfigs.length <= 1" @click="removeSatConfig(cfg)">删除</button>
@@ -2013,7 +2005,7 @@ onMounted(async () => {
                   <select v-model="geoT0Mode" style="width: 86px"><option v-for="m in GEO_T0_MODES" :key="m.v" :value="m.v">{{ m.l }}</option></select>
                 </label>
                 <div v-if="geoT0Mode === 'fixed'" class="lbr-row">
-                  <input type="datetime-local" step="1" class="lbr-dt" title="搜索时窗起点" :value="t0Val" @input="t0Draft = $event.target.value" @blur="t0Commit" @keyup.enter="t0Commit" />
+                  <WallTimeInput :tz="tzMode" step="1" class="lbr-dt" title="搜索时窗起点" :value="t0Val" @commit="t0Commit" />
                   <TzPicker v-model="tzMode" :ms="t0RefMs" class="lbr-tz" title="时刻的时标时区：本机 / UTC / UTC±N">{{ t0TzTag }}</TzPicker>
                 </div>
               </div>
@@ -2158,28 +2150,33 @@ onMounted(async () => {
                   <template v-if="selNode.kind === 'es'">
                     <div class="e2-ref">
                       <span class="e2-ref-l">地球站</span>
-                      <select v-model="selNode.esId" class="e2-sel wide"><option v-for="o in esOptions" :key="o.value" :value="o.value">{{ o.label }}</option></select>
+                      <select class="e2-sel wide" :value="resolveEs(selNode.esId)?.id" @change="selNode.esId = $event.target.value || addLibConfig('station')">
+                        <option value="">新增配置</option>
+                        <option v-for="o in esConfigs" :key="o.id" :value="o.id">{{ o.name }}</option>
+                      </select>
                       <button class="e2-edit" title="在资源库中编辑该站型" @click="editInLibrary('station', selNode.esId)"><Icon name="external-link" :size="12" /></button>
                     </div>
                     <div v-if="nodeIsRelay" class="e2-tagline">地面转接站</div>
                     <!-- 功放快调：段起点（发信站 / 转接站上行侧）才有电平意义；空＝跟随库，占位显示库值 -->
                     <E2eFields v-if="selSegIndex >= 0" :fields="NODE_ES_TX_FIELDS" :form="selNode" :base="selEsBase" />
-                    <!-- 站名 ＝ 选址：输入即搜城市（中文名 / 拼音 / 英文名 / 国家），选中把经纬度一并填上 -->
                     <div class="e2-ref">
-                      <span class="e2-ref-l" title="站名。输入城市名（中文 / 拼音首字母 / 英文 / 国家）即检索，选中后站址经纬度一并填入">站名</span>
+                      <label for="e2-site-name" class="e2-ref-l" :title="byLang('搜索城市或地图站址', 'Search cities or map sites')">站名</label>
                       <div class="e2-city">
                         <div class="e2-city-row">
-                          <input v-model="selNode.name" class="e2-in wide" data-i18n-skip
+                          <input id="e2-site-name" v-model="selNode.name" class="e2-in wide" data-i18n-skip autocomplete="off"
                                  @focus="cityFocus" @input="cityInput" @blur="cityClose"
                                  @keydown.down.prevent="cityMove(1)" @keydown.up.prevent="cityMove(-1)"
                                  @keydown.enter="cityEnter" @keydown.esc="cityClose" />
-                          <button class="e2-cityb" title="典型城市…" @click="cityDlg = true"><Icon name="map-pin" :size="12" /></button>
+                          <button type="button" class="e2-cityb" :title="siteTitle" aria-haspopup="dialog" @click="openSitePicker">
+                            <Icon name="map-pin" :size="12" />{{ byLang('选址', 'Site') }}
+                          </button>
                         </div>
                         <div v-if="cityOpen && cityHits.length" ref="cityPopEl" class="e2-city-pop"
                              :class="{ up: cityUp }" :style="{ maxHeight: cityMaxH + 'px' }">
-                          <button v-for="(c, ci) in cityHits" :key="c.name" class="e2-city-i" :class="{ on: ci === cityAt }" :aria-pressed="(ci === cityAt) ? 'true' : 'false'"
+                          <button v-for="(c, ci) in cityHits" :key="c.legend ? c.id : 'city:' + ci" class="e2-city-i" :class="{ on: ci === cityAt }" :aria-pressed="(ci === cityAt) ? 'true' : 'false'"
                                   data-i18n-skip @mousedown.prevent="pickCity(c)" @mouseenter="cityAt = ci">
-                            <span class="e2-city-n">{{ cityName(c) }}</span>
+                            <MarkLegend v-if="c.legend" :size="14" v-bind="c.legend" />
+                            <span class="e2-city-n" :title="cityName(c)">{{ cityName(c) }}</span>
                             <span class="e2-city-x">{{ citySub(c) }}</span>
                             <span class="e2-city-g">{{ cityGeo(c) }}</span>
                           </button>
@@ -2192,7 +2189,10 @@ onMounted(async () => {
                   <template v-else>
                     <div class="e2-ref">
                       <span class="e2-ref-l">卫星</span>
-                      <select v-model="selNode.satId" class="e2-sel wide"><option v-for="o in satOptions" :key="o.value" :value="o.value">{{ o.label }}</option></select>
+                      <select class="e2-sel wide" :value="resolveSat(selNode.satId)?.id" @change="selNode.satId = $event.target.value || addLibConfig('sat')">
+                        <option value="">新增配置</option>
+                        <option v-for="o in satConfigs" :key="o.id" :value="o.id">{{ o.name }}</option>
+                      </select>
                       <button class="e2-edit" title="在资源库中编辑该卫星" @click="editInLibrary('sat', selNode.satId)"><Icon name="external-link" :size="12" /></button>
                     </div>
                     <div class="e2-ref">
@@ -2245,7 +2245,7 @@ onMounted(async () => {
     <LbSlantTool :open="slantToolOpen" :alt-km="slantToolAlt"
                  :elev-deg="slantToolPair ? slantToolPair.hop.elevation : 25"
                  :lat-deg="slantToolPair ? slantToolPair.es.latitude : (cur && cur.nodes[0] ? cur.nodes[0].latitude : 0)"
-                 :sta-alt-m="slantToolPair ? slantToolPair.es.altitude : (cur && cur.nodes[0] ? cur.nodes[0].altitude : 0)"
+                 :sta-alt-km="slantToolPair ? slantToolPair.es.altitude : (cur && cur.nodes[0] ? cur.nodes[0].altitude : 0)"
                  :row-count="gsHops.length" :has-row="!!slantToolPair" side-label="星地跳"
                  @fill="applySlantFill" @close="slantToolOpen = false" />
     <LbIslRangeTool :open="islToolOpen" :sats="islToolSats" :src-a="islToolSrc.a" :src-b="islToolSrc.b"
@@ -2262,8 +2262,11 @@ onMounted(async () => {
       @close="slaOpen = false" @pick="slaIdx = $event" @adopt="slaSetAdopt" @include="slaSetInclude"
       @param="slaSetParam" @toggle-all="slaToggleAll" :sla-count="slaCount" @clear="slaClear" @export="openSlaReportDialog" />
 
-    <!-- 典型城市…（站名旁的按钮）：CityPicker 单选，点一行即把站名与站址一并写入当前节点 -->
-    <CityPicker v-if="cityDlg" single @add="pickCity($event[0])" @close="cityDlg = false" />
+    <CityPicker v-if="cityDlg" single site-mode :title="siteTitle"
+                :extra="[{ label: '地图', labelEn: 'Map', groups: mapGroups }]"
+                @add="pickCity($event[0])" @close="cityDlg = false">
+      <template #symbol="{ item }"><MarkLegend v-if="item.legend" :size="16" v-bind="item.legend" /></template>
+    </CityPicker>
     <!-- 导入链路（链路列表的按钮）：星座 3D 主窗建的图上链路，勾选后经 onLinkImport 排进上下文队列 -->
     <LinkImportDialog v-if="linkImpOpen" kind="e2e" @import="onLinkImport" @close="linkImpOpen = false" />
 
@@ -2392,7 +2395,8 @@ html[data-theme='dark'] .lb-shell { --up: #4a8fc9; --dn: #d2792f; }
 /* 站名 ＝ 选址：输入框就是搜索框，命中项浮在其下（检索结果是数据，不占常驻版面） */
 .e2-city { position: relative; flex: 1; min-width: 0; }
 .e2-city-row { display: flex; align-items: stretch; gap: 4px; }
-.e2-cityb { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; padding: 0; cursor: pointer; color: var(--text-faint); background: transparent; border: 1px solid transparent; border-radius: var(--r-ctl, 2px); }
+.e2-city-row .e2-in { flex: 1; min-width: 0; }
+.e2-cityb { flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 0 5px; font-size: var(--fs-2); cursor: pointer; color: var(--text-muted); background: var(--field-bg); border: 1px solid var(--field-border); border-radius: var(--r-ctl, 2px); }
 .e2-cityb:hover { color: var(--accent); background: var(--field-bg); border-color: var(--field-border-hover); }
 .e2-city-pop {
   position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 2px);
@@ -2402,13 +2406,13 @@ html[data-theme='dark'] .lb-shell { --up: #4a8fc9; --dn: #d2792f; }
 }
 .e2-city-pop.up { top: auto; bottom: calc(100% + 2px); }
 .e2-city-i {
-  display: flex; align-items: baseline; gap: 6px; width: 100%; padding: 2px 5px; cursor: pointer; text-align: left;
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 5px; cursor: pointer; text-align: left;
   color: var(--text); background: transparent; border: 0; border-radius: var(--r-ctl, 2px);
 }
 /* 选项拾取器（spec P3 第二类）：光标项是机位色淡罩 + 原字色，不是命令菜单那种实底——
    与右键菜单分得开；次级字（省份 / 经纬度）保持各自的退档色 */
 .e2-city-i.on { background: color-mix(in srgb, var(--accent-ui) 16%, var(--bg)); color: var(--text); }
-.e2-city-n { flex: none; font-size: var(--fs-3); }
+.e2-city-n { min-width: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-3); }
 .e2-city-x { flex: 1; min-width: 0; font-size: var(--fs-2); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .e2-city-g { flex: none; font-size: var(--fs-2); color: var(--text-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* 行首标签列：四字标签（业务速率 / 入段体制 / 解调实现…）在 42px 下会折行，给到 60px 并钉住不换行。

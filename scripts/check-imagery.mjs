@@ -1,9 +1,9 @@
 // 打包前自检：安装包里必须真的带上影像瓦片离线包。运行：node scripts/check-imagery.mjs
 //
 // 为什么需要这个脚本 —— 它拦的是与「分享凭证漏带」同一类的事故：
-//   resources/imagery 是百 MB 级的生成物（出厂 L0–L6 = 4273 片 / 100 MB），.gitignore 排除、asar 里
+//   resources/imagery 是百 MB 级的生成物（出厂 L0–L7 = 17073 片），.gitignore 排除、asar 里
 //   也显式排除，靠 build.extraResources
-//   原样拷进 resources/imagery。而 2026-09 起【出厂默认底图】就是这个瓦片档（viz/imagery.js 的
+//   拷进 resources/imagery 后再转码。而 2026-09 起【出厂默认底图】就是这个瓦片档（viz/imagery.js 的
 //   DEFAULT_IMAGERY = 'bmTiles'）。渲染端缺片时会自愈式回退到矢量底图 —— 好事，但也正因为如此，
 //   漏带这个包【不会报错、不会黑屏】：所有用户的「高精」档静默变成矢量底图，谁也不会来报。
 //   而开发机上目录一直在，永远复现不出来。
@@ -50,17 +50,18 @@ try { meta = JSON.parse(readFileSync(metaPath, 'utf8')) } catch (e) { die([`meta
 const maxZ = Number(meta.maxZoom)
 if (!Number.isInteger(maxZ) || maxZ < 0 || maxZ > 11) die([`meta.json 的 maxZoom 不合法：${meta.maxZoom}`])
 
-// 逐级点数：只数目录项，不打开文件（4273 片，毫秒级）
+// 逐级点数：只数目录项，不打开文件（同时核对行列坐标）
 const bad = []
 let total = 0
 for (let z = 0; z <= maxZ; z++) {
   const want = rows(z) * cols(z)
   let got = 0
   const zDir = join(setDir, String(z))
-  if (existsSync(zDir)) {
-    for (const r of readdirSync(zDir)) {
-      try { got += readdirSync(join(zDir, r)).filter((f) => f.toLowerCase().endsWith('.jpg')).length } catch { /* 非目录：跳过 */ }
-    }
+  for (let r = 0; r < rows(z); r++) {
+    const rowDir = join(zDir, String(r))
+    if (!existsSync(rowDir)) continue
+    const names = new Set(readdirSync(rowDir))
+    for (let c = 0; c < cols(z); c++) if (names.has(c + '.jpg')) got++
   }
   total += got
   if (got !== want) bad.push(`L${z}: ${got} / ${want} 片`)

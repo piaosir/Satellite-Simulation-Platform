@@ -10,7 +10,10 @@
 //   ④ 存档只存来源档位不存波束成员 —— 名单是时刻的函数，存下来跟下次打开的时刻对不上；
 //   ⑥ 一根天线一张表，名单/档位/时窗设置逐表独立 —— 在 A 表加的星不许出现在 B 表里
 //      （表要先 setActiveKey 绑到一根天线才收得下目标星，没绑＝没开表）。
-import { useSatPerfTable } from '../../../src/viz/grd/useSatPerfTable.js'
+import { ref } from 'vue'
+import { SAT_COL_DEFS, useSatPerfTable } from '../../../src/viz/grd/useSatPerfTable.js'
+import { PERF_COL_DEFS } from '../../../src/viz/grd/usePerfTable.js'
+import { usePerfColumns } from '../../../src/viz/grd/perfColumns.js'
 
 let pass = 0, fail = 0
 function ok(name, cond, extra) {
@@ -18,6 +21,25 @@ function ok(name, cond, extra) {
   cond ? pass++ : fail++
 }
 const names = (arr) => arr.map((p) => p.name).join(',')
+
+// 两种目标的共用字段应保留相同的物理量与单位。星端角度的显示精度各自保留。
+{
+  const shared = SAT_COL_DEFS.filter(c => PERF_COL_DEFS.some(g => g.key === c.key))
+  ok('对星与对地性能表的同名字段使用一致的表头和单位', shared.length >= 15 && shared.every(c =>
+    PERF_COL_DEFS.some(g => g.key === c.key && g.label === c.label && g.unit === c.unit)))
+  for (const [name, defs] of [['对地', PERF_COL_DEFS], ['对星', SAT_COL_DEFS]]) {
+    const ctx = ref({ pol: 'RSS' })
+    const opts = ref({ sameAsAnt: true, pol: 'P1/P2', cols: { dir: true } })
+    const { cols, thresholdLabel } = usePerfColumns(defs, opts, ctx)
+    const labels = () => [cols.value[0].label, thresholdLabel.value].join('/')
+    ok(name + '合成极化使用方向性门限', labels() === '方向性系数/方向性门限')
+    ctx.value.pol = 'P2/P1'
+    ok(name + '表头和门限跟随天线极化', labels() === '极化比/极化比门限')
+    opts.value.sameAsAnt = false
+    ctx.value.pol = 'P1'
+    ok(name + '独立极化设置优先于天线设置', labels() === '极化比/极化比门限')
+  }
+}
 
 // ==================== ① 切来源＝换名单 ====================
 {

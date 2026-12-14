@@ -60,7 +60,7 @@ const EN = {
   '导入 Excel': 'Import Excel',
   '选择输出目录': 'Choose Output Folder',
   '选择 mask 出包目录': 'Choose Mask Output Folder',
-  '导入 Polygon（GXT / KML，可多选）': 'Import Coordination Polygons (GXT / KML, multiple)',
+  '导入多边形（GXT / KML，可多选）': 'Import Polygons (GXT / KML, multiple)',
   '保存空间态势报告': 'Save Space Situational Awareness Report',
   '保存 SLA 报告': 'Save SLA Report',
   '保存容量报告': 'Save Capacity Report',

@@ -82,25 +82,18 @@ export function schemeOf(orbitType, regenMode) {
 export const schemeName = (scheme, lang) => (lang === 'en' ? scheme.labelEn : scheme.label)
 export const schemeSub = (scheme, lang) => (lang === 'en' ? scheme.subLabelEn : scheme.subLabel)
 
-// 默认报告名：正式技术文档的取名法「对象 + 范围 + 文档类型」，
-// 即「<卫星> 卫星 <频段> 频段链路预算报告」。封面上它是唯一的一行主标题，故必须自己说全，
-// 不靠副标题补充（用户 2026-08-02 定：一个醒目的主标题即可）。
-// 端到端链没有「那颗卫星」也没有「那个频段」——一条链跨着几颗星、上下行各一个频段，
-// 拿其中任何一个来取名都是以偏概全。故本体制的默认名不带对象与范围，只说文档类型。
-export function reportTitle(satName, band, lang, orbitType) {
-  if (orbitType === 'E2E') return lang === 'en' ? 'End-to-End Link Budget Report' : '端到端链路预算报告'
+// 预算、SLA、容量报告共用同一前缀。保留原调用签名，自动标题不再取频段。
+export function reportSubject(satName, lang) {
   const sat = String(satName || '').trim()
-  const bd = String(band || '').trim()
-  if (lang === 'en') {
-    const head = [sat && sat + ' Satellite', bd && bd + '-Band'].filter(Boolean).join(' ')
-    return (head ? head + ' ' : 'Satellite ') + 'Link Budget Report'
-  }
-  // 中文不在「频段」与「链路预算报告」之间断词——那是一个完整的名词短语
-  const head = [sat && sat + ' 卫星', bd && bd + ' 频段'].filter(Boolean).join(' ')
-  return (head || '卫星') + '链路预算报告'
+  return (sat ? sat + ' ' : '') + (lang === 'en' ? 'Satellite ' : '卫星')
 }
 
-// 默认元信息：能自动填的一律自动填（报告名随卫星与频段走、日期取今天），用户只需要补编号与单位。
+export function reportTitle(satName, _band, lang, orbitType) {
+  if (orbitType === 'E2E') return lang === 'en' ? 'End-to-End Link Budget Report' : '端到端链路预算报告'
+  return reportSubject(satName, lang) + (lang === 'en' ? 'Link Budget Report' : '链路预算报告')
+}
+
+// 默认元信息：能自动填的一律自动填（报告名随卫星走、日期取今天），用户只需要补编号与单位。
 // logo：{ dataUrl, w, h } —— 用户上传的台标，贴在三份文件的右上角。矢量图（SVG）在上传时
 // 就已在渲染端栅格化成 PNG（Excel 与 Word 的图都只吃位图），故这里一律是 PNG 的 data URL。
 // ★ 编制单位一律留空由用户填——软件不替任何人预设单位名。
@@ -116,10 +109,17 @@ export function defaultDocInfo(scheme, satName, lang, band) {
 }
 
 // —— 报告名称的「钉住」（导出对话框按窗口存一份；全报告与 SLA 报告各存各的，规则相同）——
-// 报告名称走自动命名的规矩（同资源库条目名）：没改过就随当前卫星 / 频段 / 体制 / 语言重算，改过就钉住。
-// ★ 钉住的名字只对「它替换掉的那个自动名」有效：自动名变了（换了卫星 / 频段 / 语言）就回到新的自动名——
-//   否则 A 星改过一次名，切到 B 星导出时文件名已是 B 星，封面、Excel 首行、PDF 书签却仍印 A 星的名字。
-//   各自动名下的钉住名分开记，切回 A 星，A 星那个名字还在。
+// 旧版用含频段的标题作存储键。沿用键以保留同星不同频段分别设置的手动标题。
+export function reportTitlePinKey(autoTitle, satName, band, lang) {
+  const bd = String(band || '').trim()
+  const prefix = reportSubject(satName, lang)
+  if (!bd || !autoTitle.startsWith(prefix)) return autoTitle
+  const sat = String(satName || '').trim()
+  const head = sat ? prefix : ''
+  const scope = lang === 'en' ? bd + '-Band ' : (sat ? ' ' : '') + bd + ' 频段'
+  return head + scope + autoTitle.slice(prefix.length)
+}
+
 // stored：本地存的 { title, titleDefault, pins }；老版本只存了一对 { title, titleDefault }，当作只钉了一条读进来。
 const TITLE_PIN_MAX = 32
 function titlePins(stored) {
@@ -136,16 +136,16 @@ function titlePins(stored) {
   return pins
 }
 // 打开对话框时显示的名称：当前自动名名下钉过就用钉住的，否则就是自动名
-export function resolveReportTitle(stored, autoTitle) {
-  return titlePins(stored)[autoTitle] || autoTitle
+export function resolveReportTitle(stored, autoTitle, key = autoTitle) {
+  return titlePins(stored)[key] || autoTitle
 }
 // 存盘：这次的名称记到当前自动名名下（与自动名相同或留空＝没钉，删掉这一条），只留最近 TITLE_PIN_MAX 条。
 // title / titleDefault 两键照旧写——老版本读这份存档时行为与从前一样。
-export function pinReportTitle(stored, autoTitle, title) {
+export function pinReportTitle(stored, autoTitle, title, key = autoTitle) {
   const pins = titlePins(stored)
   const t = String(title == null ? '' : title)
-  delete pins[autoTitle]
-  if (t.trim() && t.trim() !== autoTitle) pins[autoTitle] = t
+  delete pins[key]
+  if (t.trim() && t.trim() !== autoTitle) pins[key] = t
   const keys = Object.keys(pins)
   for (let i = 0; i < keys.length - TITLE_PIN_MAX; i++) delete pins[keys[i]]
   return { title: t, titleDefault: autoTitle, pins }
@@ -240,6 +240,10 @@ export function buildInputDigest(groups, params, lang) {
     if (!grp || grp.key === 'station') continue      // 地球站库随两端站块一起出
     const title = t(grp.title || '')
     const rows = digestRows(grp.fields, params, grp.key === 'downlink' ? 'rx' : 'tx', t)
+    // 工作频段由上下行中心频率确定，报告保留引擎实际使用的频段。
+    if (grp.key === 'sat' && params?.satParams?.frequencyBand && !grp.fields.some(f => f.key === 'frequencyBand')) {
+      rows.splice(1, 0, { label: t('工作频段'), value: params.satParams.frequencyBand, unit: '' })
+    }
     if (grp.key === 'uplink') push(grp.key, title, rows.concat(digestRows(bySide('tx'), params, 'tx', t)))
     else if (grp.key === 'downlink') push(grp.key, title, rows.concat(digestRows(bySide('rx'), params, 'rx', t)))
     else push(grp.key, title, rows)
@@ -337,6 +341,7 @@ export const LB_REPORT_EN = {
   '地球站位置': 'Earth station location', '经度': 'Longitude', '纬度': 'Latitude', '海拔高度': 'Height above mean sea level',
   '卫星接收 G/T': 'Satellite receive G/T', '降雨率 R₀.₀₁': 'Rain rate R₀.₀₁', '年可用度': 'Annual availability',
   '卫星饱和 EIRP': 'Saturated satellite EIRP', '下行载波 EIRP': 'Downlink carrier EIRP',
+  '当日或之前': 'On or before', '之后': 'After', '未知': 'Unknown',
   '轨道高度': 'Orbit Altitude', '轨道倾角': 'Inclination', '最小工作仰角': 'Minimum operating elevation',
   '卫星编号': 'NORAD ID', '轨道根数': 'Orbital elements',
   '否': 'No', '是': 'Yes', '自定义': 'Custom', '自动': 'Auto',
@@ -403,7 +408,7 @@ export const reportT = (lang) => (s) => translate(s, lang)
 // 只写引擎真正做了的事：没实现的不写、没核实的不写（宁可少一条，不可多一条错的）。
 // used = 本份报告各链路实际用到的载波体制与终端类型（usedStandards(links)，决定 ② 里列哪几份体制标准与 P.2041）；
 // 缺省按改前口径（DVB-S2/S2X 与 3GPP 两族照列，RCS2 与机载不列）。
-export function methodology(scheme, lang, used) {
+export function methodology(scheme, lang, used, rainTail = false) {
   const en = lang === 'en'
   const e2e = scheme.orbitType === 'E2E'
   // ★ ngso 只管「引擎是否走 §8 仰角统计 + SGP4 站星最差工况」——端到端不在其中：
@@ -420,6 +425,8 @@ export function methodology(scheme, lang, used) {
   // ① 计算链路与口径
   const basis = []
   const put = (zh, ezh) => basis.push({ title: en ? ezh[0] : zh[0], text: en ? ezh[1] : zh[1] })
+  if (rainTail) put(['雨衰外推', '当单条路径或仰角箱的超越概率低于 0.001% 时，雨衰采用 Weibull 尾部估算，超出 ITU-R P.618-14 预测范围。闪烁及启用雨致 XPD 时的倾角离散度和冰晶修正系数取 0.001% 边界值。'],
+    ['Rain extrapolation', 'For paths or elevation bins below 0.001% exceedance, rain attenuation is a Weibull tail estimate outside ITU-R P.618-14. Scintillation and, where enabled, the rain XPD canting and ice coefficients use the 0.001% boundary.'])
 
   // 端到端是另一套算法（正向电平递推 + 再生节点切段），三窗那两句（弯管合成 / 再生单段）
   // 都不是它做的事，故整条另写——方法学章节只许写引擎真正做了的。
@@ -457,22 +464,22 @@ export function methodology(scheme, lang, used) {
 
   put(['干扰合成',
     '干扰按功率与热噪声一并合成为 C/(N+I)：计入邻道干扰 C/ACI、邻星干扰 C/ASI、交叉极化干扰 C/XPI、'
-    + '发射机高功放互调 C/IM 与转发器互调 C/IM 各项，各项以其载干比的功率倒数求和后与 C/N 合成。各项取值为工程给定的系统级参数。'],
+    + '发射机高功放互调 C/IM 与转发器互调 C/IM 各项，各项以其载干比的功率倒数求和后与 C/N 合成。设备隔离度为工程输入。启用雨致 XPD 时，按当前降雨工况合成交叉极化干扰。标准档之间的概率点采用不大于目标超越率的最近公式档作为工程估计。'],
   ['Interference aggregation',
     'Interference is aggregated with thermal noise into C/(N+I): adjacent-channel (C/ACI), adjacent-satellite (C/ASI), '
     + 'cross-polarisation (C/XPI), HPA intermodulation and transponder intermodulation contributions are summed as reciprocal '
-    + 'carrier-to-interference power ratios and then combined with C/N. Each ratio is a system-level input value.'])
+    + 'carrier-to-interference power ratios and then combined with C/N. Equipment isolation is an input. When enabled, rain XPD is applied to the rainy path. Probabilities between tabulated levels use the nearest lower exceedance percentage as an engineering estimate.'])
 
   put(['噪声温度合成',
     '接收系统噪声温度由天线噪声温度、接收机等效输入噪声温度与馈线损耗折算合成。天线噪声温度可取手工给定值（视为晴空值），也可按 ITU-R P.618-14 §3 '
-    + '式(69) 由路径气体衰减求取天空噪温，并叠加工程假设的 25 K 地面拾取噪声；介质平均辐射温度按式(70) 取 T_mr = 37.34 + 0.81·T_s'
-    + '（T_s 为站址地面温度）。降雨工况下气体、云、雨三项衰减先合成再代入式(69)，相对晴空的天空噪声温度增量（不含闪烁） '
+    + '式(69) 由路径气体衰减求取天空噪温，并叠加工程假设的 25 K 地面拾取噪声；晴天和多云时的介质平均辐射温度按式(70) 取 T_mr = 37.34 + 0.81·T_s'
+    + '（T_s 为站址地面温度）。降雨时缺少当地辐射温度资料，采用 275 K。气体、云、雨三项衰减先合成再代入式(69)，相对晴空的天空噪声温度增量（不含闪烁） '
     + '经馈线折算入系统噪声温度，由此修正接收系统 G/T。'],
   ['Noise temperature budget',
     'System noise temperature is composed of antenna noise, receiver noise and the feeder-loss referral. Antenna noise is either '
     + 'entered manually (taken as the clear-sky value) or derived from the path gaseous attenuation per ITU-R P.618-14 §3 eq. (69), with a '
-    + '25 K engineering allowance for ground pickup added; the mean radiating temperature follows eq. (70), T_mr = 37.34 + 0.81·T_s (T_s: surface '
-    + 'temperature at the site). Under rain, the gaseous, cloud and rain attenuations are combined before entering eq. (69); the resulting '
+    + '25 K engineering allowance for ground pickup added; the clear or cloudy mean radiating temperature follows eq. (70), T_mr = 37.34 + 0.81·T_s (T_s: surface '
+    + 'temperature at the site). In rain, 275 K is used without local radiometric data. Gaseous, cloud and rain attenuations are combined before entering eq. (69); the resulting '
     + 'increment relative to clear sky excludes scintillation. It is referred through the feeder to the receiver input '
     + 'to correct the receiving system G/T.'])
 
@@ -497,32 +504,32 @@ export function methodology(scheme, lang, used) {
     put(['几何与轨道',
       '逐跳几何有两档口径，由用户在功能区选定，报告写的是本次计算实际所用的那一档：'
       + '手动档由各跳直接给定斜距与对卫星仰角（星间跳给星间距离）；自动最差档按各跳卫星自身的轨道解最差工况——'
-      + '静止轨道按定点经度与站址经纬度的闭式球面解算，非静止轨道由 NORAD 两行根数 / OMM 经 SGP4/SDP4 传播至 TEME 惯性系、'
+      + '静止轨道按定点经度与站址经纬度、海拔在 WGS-84 椭球上解算，非静止轨道由 NORAD 两行根数 / OMM 经 SGP4/SDP4 传播至 TEME 惯性系、'
       + '取满足最低工作仰角的最大斜距，星间跳在地心固连系（ECEF）内取给定时窗内的最大互视距离。'
       + '站址一律取 WGS84 椭球坐标；斜距工具按「绕站一圈」求 WGS84 椭球上的最大值。'],
     ['Geometry and orbits',
       'Per-hop geometry follows one of two conventions selected by the user; this report states the one actually used for this '
       + 'computation. In manual mode the slant range and elevation of each hop (or the range of each inter-satellite hop) are '
       + 'entered directly. In automatic worst-case mode each hop is solved from the orbit of its own satellite: geostationary '
-      + 'geometry in closed form on the sphere from the orbital longitude and site coordinates; non-geostationary orbits '
+      + 'geometry on WGS-84 from orbital longitude, site coordinates and station height; non-geostationary orbits '
       + 'propagated from NORAD two-line elements / OMM by SGP4/SDP4 into the TEME inertial frame, taking the maximum slant '
       + 'range that still satisfies the minimum operating elevation; inter-satellite hops taken as the maximum mutually visible '
       + 'range within the given horizon in the Earth-fixed (ECEF) frame. Facility positions always use WGS84 ellipsoidal '
       + 'coordinates, and the slant-range tool takes the maximum over a full revolution about the site on the WGS84 ellipsoid.'])
   } else {
     put(['可用度与统计口径',
-      '传播余量按年时间百分比统计：给定链路可用度对应的超越时间百分比即雨衰预测的输入。上行与下行各自独立统计，'
+      '传播余量按年时间百分比统计：给定链路可用度对应的超越时间百分比即雨衰预测的输入。晴空工况不推算年停时，'
     + '系统可用度由两段联合给出。降雨率取 ITU-R P.837-8 的 0.01% 超越降雨率（可按站址自动取值或手工指定）。'
     + (ngso ? '非地球静止卫星轨道链路采用长期统计模式时，按 ITU-R P.618-14 §8 将工作仰角区间分箱，'
-      + '按各区间的工作时间占比加权计算总大气衰减超越概率。' : '')],
+      + '雨衰与总大气衰减分别按可见时间加权。单星年度可用度计入可见时间占比，同站上下行取较低值。' : '')],
     ['Availability and statistical basis',
       'Propagation margins are stated as annual time percentages: the exceedance percentage corresponding to the required link '
-    + 'availability is the input to the rain-attenuation prediction. Uplink and downlink are treated independently and the system '
+    + 'availability is the input to the rain-attenuation prediction. Clear sky implies no annual estimate. System '
     + 'availability follows from the two hops jointly. Rain rate is the 0.01 % exceedance value of ITU-R P.837-8 (taken automatically '
     + 'from the site coordinates or entered manually).'
-    + (ngso ? ' For long-term non-GSO statistics, ITU-R P.618-14 §8 weights the exceedance probability of total atmospheric '
+    + (ngso ? ' For long-term non-GSO statistics, ITU-R P.618-14 §8 weights the exceedance probabilities of rain and total atmospheric '
       + 'attenuation in each elevation interval by the fraction of operating time '
-      + 'in that interval.' : '')])
+      + 'in that interval. Single-satellite service includes visibility and uses the lower availability for co-located paths.' : '')])
 
     // 站星与星间两句按报告里真有的模块各出各的：上行/下行有站星几何，星间微波/激光有两星几何，同装时两句都出
     put(['几何与轨道',
@@ -530,7 +537,7 @@ export function methodology(scheme, lang, used) {
         ? '轨道由 NORAD 两行根数 / OMM 经 SGP4/SDP4 传播至 TEME 惯性系，站址取 WGS84 椭球坐标；'
         + (ground ? '站星几何取满足最低工作仰角的最差工况（最大斜距）。' : '')
         + (isl ? '星间几何在地心固连系（ECEF）内解算，互视判据为视线段最近地心距不小于地球半径加大气余量。' : '')
-      : '静止轨道几何按定点轨道经度与站址经纬度的闭式球面解算，取斜距、仰角与方位角；单程时延由斜距与光速给出。'],
+      : '静止轨道几何由定点经度和站址经纬度、海拔按 WGS-84 椭球解算，取斜距、仰角与方位角；单程时延由斜距与光速给出。'],
     ['Geometry and orbits',
       ngso
         ? 'Orbits are propagated from NORAD two-line elements / OMM by SGP4/SDP4 into the TEME inertial frame; facility positions use '
@@ -538,7 +545,7 @@ export function methodology(scheme, lang, used) {
         + (ground ? 'Station–satellite geometry is taken at the worst case (maximum slant range) satisfying the minimum operating elevation. ' : '')
         + (isl ? 'Inter-satellite geometry is solved in the Earth-fixed (ECEF) frame; mutual visibility '
           + 'requires the minimum geocentric distance of the line-of-sight segment to be no less than the Earth radius plus an atmospheric margin.' : '')
-      : 'Geostationary geometry is solved in closed form on the sphere from the orbital longitude and the site coordinates, giving slant '
+      : 'Geostationary geometry is calculated on WGS-84 from the orbital longitude, site coordinates and station height, giving slant '
         + 'range, elevation and azimuth; the one-way delay follows from slant range and the speed of light.'])
   }
 
@@ -561,7 +568,7 @@ export function methodology(scheme, lang, used) {
       + '载波按均匀谱折算到 RR Art.21 Table 21-4 该行的参考带宽内（占用带宽窄于参考带宽时整个载波计入），与同一参考带宽内的限值相减得余量。'
       + '限值按下行中心频率、到达角（收信站仰角）、轨道类别与收信站所在 ITU 区域（RR No.5.3–5.9）查 RR 2024 版 Table 21-4；'
       + '非静止轨道的 X（No.21.16.6）、Y（No.21.16.15）按星座颗数、可见颗数与同频同时发射颗数取值，缺这些参数时不给限值。'
-      + 'RR 在该频段对该业务与轨道没有限值时不给限值与余量。评估点只取收信站一点。'],
+      + 'RR 在该频段对该业务与轨道没有限值时不给限值与余量。固定卫星业务另核算单载波落入 18.6–18.8 GHz 的功率，按 No.21.16.2 比较整带限值。放宽 3 dB 仅适用于不足 5% 的时间。评估点只取收信站一点。'],
     ['Power flux-density at the Earth’s surface',
       'Two downlink PFD quantities are given. "PFD at Rx Side" is the operating-point value (whole carrier, including gaseous, cloud, '
       + 'rain and other losses, consistent line by line with the downlink power cascade). "Free-Space PFD (Ref. Bandwidth)" follows '
@@ -572,7 +579,7 @@ export function methodology(scheme, lang, used) {
       + 'orbit class and the ITU Region of the receive station (RR Nos. 5.3–5.9); for non-GSO systems X (No. 21.16.6) and Y '
       + '(No. 21.16.15) depend on the number of satellites, the number visible and the number transmitting co-frequency, and no limit '
       + 'is given without them. Where the RR sets no limit for the band, service and orbit, neither limit nor margin is given. '
-      + 'The receive station is the only point evaluated.'])
+      + 'For FSS, No. 21.16.2 is checked separately for the carrier power inside 18.6–18.8 GHz. The 3 dB exception applies for less than 5% of the time. The receive station is the only point evaluated.'])
   }
 
   put(['数值口径',
@@ -595,8 +602,8 @@ export function methodology(scheme, lang, used) {
     { name: G('真空光速', 'Speed of light in vacuum'), symbol: 'c', value: '299 792.458', unit: 'km/s', src: 'SI' },
     { name: G('地球赤道半径', 'Earth equatorial radius'), symbol: 'Re', value: '6 378.137', unit: 'km', src: 'WGS 84' },
     { name: G('地心引力常数', 'Earth gravitational constant'), symbol: 'μ', value: '398 600.4418', unit: 'km³/s²', src: 'WGS 84 / EGM' },
-    { name: G('介质平均辐射温度', 'Mean radiating temperature of the medium'), symbol: 'T_mr', value: '37.34 + 0.81·T_s', unit: 'K', src: G('ITU-R P.618-14 式(70)', 'ITU-R P.618-14 eq. (70)') },
-    { name: G('地面旁瓣拾取噪温', 'Ground sidelobe pickup noise temperature'), symbol: 'T_gnd', value: '25', unit: 'K', src: G('ITU-R P.618-14 §3（自动天线噪声温度）', 'ITU-R P.618-14 §3 (automatic antenna noise)') },
+    { name: G('介质平均辐射温度', 'Mean radiating temperature of the medium'), symbol: 'T_mr', value: G('晴/云 37.34 + 0.81·T_s，雨 275', 'Clear/cloudy 37.34 + 0.81·T_s, rain 275'), unit: 'K', src: 'ITU-R P.618-14 §3' },
+    { name: G('地面旁瓣拾取噪温', 'Ground sidelobe pickup noise temperature'), symbol: 'T_gnd', value: '25', unit: 'K', src: G('地面拾取工程估值', 'Ground pickup estimate') },
     { name: G('参考噪声温度', 'Reference noise temperature'), symbol: 'T₀', value: '290', unit: 'K', src: G('噪声系数折算基准', 'Noise-figure conversion reference') }
   ]
   return { basis, refGroups, constants }
@@ -742,7 +749,8 @@ export function buildReportModel(o) {
     }),
     calc: Object.assign({ satelliteName, frequencyBand }, calc),
     links,
-    method: methodology(scheme, lang, usedStandards(links))
+    method: methodology(scheme, lang, usedStandards(links), links.some(l =>
+      l?.data?.uplinkRainExtrapolated || l?.data?.downlinkRainExtrapolated || l?.data?.hops?.some(h => h.propagation?.extrapolated)))
   }
 }
 

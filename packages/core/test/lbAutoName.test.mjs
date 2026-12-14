@@ -38,11 +38,26 @@ ok('载波 锚点缺失/非法 → 退回信息速率', carrierAutoName({ ...CAR
 // 锚点用用户填的原值：infoRate 只存 3 位小数，沿链反推回去会掉精度（填 5000 kcps 反推成 4999.999）
 ok('载波 锚点照用户原值', anchoredRate({ ...CAR, infoRate: '3455.882', rateAnchor: 'chip', rateAnchorValue: 5000 }).value === 5000)
 ok('载波 原值缺失 → 退回按链反推', Math.abs(anchoredRate({ ...CAR, infoRate: '3455.882', rateAnchor: 'chip', rateAnchorValue: null }).value - 5000) > 1e-6)
-// 卫星：GSO = 星名 · 频段 · 轨位（°E/°W 折算，2026-08-17 起）；NGSO/再生式（有 ngsoSat）= 只报星名
-ok('卫星 GSO = 星名 · 频段 · 轨位', satAutoName({ form: { satelliteName: 'APSTAR-6D', frequencyBand: 'Ku', orbitPosition: '134' } }) === 'APSTAR-6D · Ku · 134.0°E',
+// 卫星：GSO = 星名 · 轨位（°E/°W 折算，2026-08-17 起）；NGSO/再生式（有 ngsoSat）= 只报星名
+ok('卫星 GSO = 星名 · 轨位', satAutoName({ form: { satelliteName: 'APSTAR-6D', frequencyBand: 'Ku', orbitPosition: '134' } }) === 'APSTAR-6D · 134.0°E',
   satAutoName({ form: { satelliteName: 'APSTAR-6D', frequencyBand: 'Ku', orbitPosition: '134' } }))
-ok('卫星 GSO 西经轨位报 °W（不再是负°E）', satAutoName({ form: { satelliteName: 'AMAZONAS-3', frequencyBand: 'Ku', orbitPosition: '-61' } }) === 'AMAZONAS-3 · Ku · 61.0°W',
+ok('卫星 GSO 西经轨位报 °W（不再是负°E）', satAutoName({ form: { satelliteName: 'AMAZONAS-3', frequencyBand: 'Ku', orbitPosition: '-61' } }) === 'AMAZONAS-3 · 61.0°W',
   satAutoName({ form: { satelliteName: 'AMAZONAS-3', frequencyBand: 'Ku', orbitPosition: '-61' } }))
+{
+  const form = { satelliteName: 'CS6D', orbitPosition: '-61', centerFrequency: '14.25', frequencyBand: 'Ku' }
+  const old = { name: 'CS6D · Ku · 61.0°W', form }
+  const sats = [
+    { ...old, nameAuto: adoptAutoFlag('sat', old) },
+    { ...old, nameAuto: false },
+    { form: { ...form, frequencyBand: 'Ka', centerFrequency: '29.5' }, nameAuto: true }
+  ]
+  syncAutoNames(sats, 'sat')
+  ok('自动名去掉频段，保留手动名', sats[0].name === 'CS6D · 61.0°W' && sats[1].name === old.name)
+  ok('不同频段的同名卫星按原规则加序号', sats[2].name === 'CS6D · 61.0°W 2')
+  form.centerFrequency = '6.15'
+  syncAutoNames(sats, 'sat')
+  ok('改频率不再影响卫星自动名', sats[0].name === 'CS6D · 61.0°W')
+}
 const NGSO_SAT = { form: { satelliteName: 'X', frequencyBand: 'Ka', orbitAltitude: '1000', orbitInclination: '89' }, ngsoSat: { mode: 'manual', orbit: null } }
 ok('卫星 NGSO/再生式 只报星名（频段与轨道不进名字）', satAutoName(NGSO_SAT) === 'X', satAutoName(NGSO_SAT))
 ok('卫星 NGSO 选星后也只报星名',

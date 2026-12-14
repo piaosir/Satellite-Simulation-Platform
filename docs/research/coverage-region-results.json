@@ -1,0 +1,35 @@
+[
+  {
+    "count": 1,
+    "points": 134712,
+    "km2": 97190744.45380737,
+    "series": 1,
+    "ms": 205,
+    "ticks": 21,
+    "maxGapMs": 11,
+    "arraysMiB": 6.7,
+    "peakWorkingSetMiB": 143.3
+  },
+  {
+    "count": 10,
+    "points": 134712,
+    "km2": 97190744.45380737,
+    "series": 1,
+    "ms": 451,
+    "ticks": 45,
+    "maxGapMs": 11.8,
+    "arraysMiB": 8.2,
+    "peakWorkingSetMiB": 161.6
+  },
+  {
+    "count": 100,
+    "points": 134712,
+    "km2": 97190744.45380737,
+    "series": 1,
+    "ms": 2721,
+    "ticks": 272,
+    "maxGapMs": 11.7,
+    "arraysMiB": 8.2,
+    "peakWorkingSetMiB": 198.6
+  }
+]

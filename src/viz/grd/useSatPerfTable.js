@@ -28,56 +28,51 @@
 //   对外的 rows / win / winInfo … 仍是「当前 activeKey 那张表」的视图（旧调用点与单测不用改），
 //   宿主按窗口逐 key 读 session(key)。
 import { ref, reactive, computed } from 'vue'
+import { sourceSatellite, antennaName, satelliteAngles, performanceMetrics, visiblePerfColumns } from './perfColumns.js'
 import sat from '../constellation/satellite.js'
-import { posAt } from '../constellation/satPos.js'   // 取位的唯一入口（对星覆盖不收星历点序列，见 satcovReject）
+import { posAt } from '../constellation/satPos.js'
 import { sampleBeamAtEcef, sampleBeamAtParam, invGridDir, perturbSpacecraft, antennaBasis, axialRatioDb, beamBasisFrom, boreSettingsAtPos, azElGround, pointRevOf, refinedPeakDb as covRefinedPeakDb } from './coverage.js'
 import { losBlocked } from './shellProj.js'
-import { perfXpolDb } from './usePerfTable.js'   // Xpol C/I 与对地表同一口径（极化内核，E-03）
+import { perfXpolDb, scalarPattern } from './usePerfTable.js'   // Xpol C/I 与对地表同一口径（极化内核，E-03）
 import { scanWindows, summarize } from './satcovScan.js'
 import { A } from '../wgs84.js'
 
 const R2D = 180 / Math.PI
-// 目标星上限：点选式下正常远不会碰到，留作「加入波束内的星」批量捞取时的兜底。
-// 超出即截断，并在读数行明写截了多少 —— 静默截断会让人以为「就这么多星」。
-const MAX_TARGETS = 500
+
+function resultSummary(count, result, ms) {
+  return `目标 ${count} 颗 · 有效取值 ${result.inBeam} 颗 · 地球遮挡 ${result.occluded} 颗 · ${result.out.length} 行 · ${ms} ms`
+}
 
 let _tid = 1
 const newTid = () => 'tg' + Date.now().toString(36) + (_tid++)
 
 const COL_DEFS = [
-  { key: 'no', label: 'No.', w: 44, num: true, fix: 0 },
-  { key: 'satName', label: '源卫星', w: 96 },
-  { key: 'antName', label: '天线', w: 100 },
+  { key: 'no', label: '序号', w: 44, num: true, fix: 0 },
+  sourceSatellite,
+  antennaName,
   { key: 'tgtName', label: '目标卫星', w: 128 },
   { key: 'noradId', label: 'NORAD', w: 68, num: true, fix: 0 },
   { key: 'group', label: '分组', w: 88 },
-  { key: 'tgtAlt', label: '高度', w: 78, num: true, fix: 1, unit: 'km', tip: '目标卫星大地高（WGS84 椭球面以上）' },
-  { key: 'shell', label: '壳层', w: 84, tip: '按地心半径就近归入的轨道壳层；未建对应壳层显示 —' },
+  { key: 'tgtAlt', label: '目标高度', w: 98, num: true, fix: 1, unit: 'km', tip: '目标卫星相对 WGS 84 参考椭球面的大地高' },
+  { key: 'shell', label: '轨道壳层', w: 106, tip: '按地心距离匹配最近的壳层，距离差须小于该壳层半径的 5%' },
   { key: 'tgtLon', label: '星下点经度', w: 92, num: true, fix: 2, unit: '°E' },
   { key: 'tgtLat', label: '星下点纬度', w: 92, num: true, fix: 2, unit: '°N' },
-  { key: 'state', label: '状态', w: 66, tip: '空=正常取到值；域外=该方向不在方向图网格内；背面=在视轴背后；遮挡=星-星视线被地球挡住。非空即取不到值，性能列一律留空' },
-  { key: 'beamNo', label: '波束号', w: 56, num: true, fix: 0, tip: '取到最大方向性的那个波束' },
-  { key: 'beamName', label: '波束', w: 110, tip: '取到最大方向性的那个波束' },
-  { key: 'scAz', label: 'S/C Az', w: 66, num: true, fix: 3, unit: '°', tip: '源星天底系下、指向该目标卫星的方位角（星下点方向为 0）' },
-  { key: 'scEl', label: 'S/C El', w: 66, num: true, fix: 3, unit: '°', tip: '源星天底系下、指向该目标卫星的俯仰角（星下点方向为 0）' },
-  { key: 'offAxis', label: '离轴角', w: 70, num: true, fix: 3, unit: '°', tip: '目标方向与波束 boresight 的夹角' },
+  { key: 'state', label: '无数据原因', w: 138, tip: '仅在星间视线受阻或方向图无法取值时显示原因' },
+  { key: 'beamNo', label: '波束号', w: 56, num: true, fix: 0, tip: '在所选波束中，取目标方向上方向性系数或极化比最大的波束' },
+  { key: 'beamName', label: '波束名称', w: 110, tip: '在所选波束中，取目标方向上方向性系数或极化比最大的波束' },
+  ...satelliteAngles(3),
+  { key: 'offAxis', label: '离轴角', w: 70, num: true, fix: 3, unit: '°', tip: '目标卫星方向与天线视轴（Boresight）之间的夹角' },
   { key: 'u', label: 'u', w: 62, num: true, fix: 4 },
   { key: 'v', label: 'v', w: 62, num: true, fix: 4 },
-  { key: 'slant', label: '斜距', w: 88, num: true, fix: 1, unit: 'km' },
-  { key: 'dir', label: 'Dir', w: 74, num: true, fix: 2, unit: 'dB' },
-  { key: 'param', label: 'Parameter', w: 84, num: true, fix: 2, unit: 'dB' },
-  { key: 'minPt', label: 'Min Pointing', w: 92, num: true, fix: 2, unit: 'dB' },
-  { key: 'maxPt', label: 'Max Pointing', w: 92, num: true, fix: 2, unit: 'dB' },
-  { key: 'xpol', label: 'Xpol C/I', w: 92, num: true, fix: 2, unit: 'dB' },
-  { key: 'slope', label: 'Slope', w: 86, num: true, fix: 2, unit: 'dB/°' },
-  { key: 'ar', label: 'AR', w: 70, num: true, fix: 2, unit: 'dB' }
+  { key: 'slant', label: '星间斜距', w: 110, num: true, fix: 1, unit: 'km' },
+  ...performanceMetrics
 ]
 const COL_GROUPS = [
   { title: '标识', keys: ['satName', 'antName', 'tgtName', 'noradId', 'group'] },
-  { title: '目标', keys: ['tgtAlt', 'shell', 'tgtLon', 'tgtLat', 'state'] },
+  { title: '目标卫星', keys: ['tgtAlt', 'shell', 'tgtLon', 'tgtLat', 'state'] },
   { title: '波束', keys: ['beamNo', 'beamName'] },
   { title: '几何', keys: ['scAz', 'scEl', 'offAxis', 'u', 'v', 'slant'] },
-  { title: '性能', keys: ['dir', 'param', 'minPt', 'maxPt', 'xpol', 'slope', 'ar'] }
+  { title: '性能', keys: performanceMetrics.map(c => c.key) }
 ]
 // 扫描的角步进 = 2 × 网格步距。网格步距是方向图自身的分辨率，比它还细的结构本就不存在，2 格＝任何一个
 // 特征至少被采到 2 次。原先给了粗/标准/精细三档，实测差别只在耗时（见 satcovScan 测试③），故钉死在标准档。
@@ -111,7 +106,7 @@ export const SAT_COL_DEFS = COL_DEFS
 export const SAT_COL_GROUPS = COL_GROUPS
 export const satDefaultOpts = defaultOpts
 export const fillSatOpts = fillOpts
-export const satVisibleColumns = (o) => COL_DEFS.filter((c) => o && o.cols && o.cols[c.key])
+export const satVisibleColumns = (o) => visiblePerfColumns(COL_DEFS, o)
 export const SAT_WIN_DEFAULT = { on: false, startMs: null, durH: 24, cursorMs: null, busy: false, progress: 0, msg: '' }
 
 // 时段扫描的【指向】指纹：扫描按开扫那一刻的 ctx.settings / ctx.meta 定基底（boreSettingsAtPos 再按各时刻星位推），
@@ -178,7 +173,7 @@ export function perfGeomOf(ctx, times, env = {}) {
   const srcMetaAt = srcRec
     ? (tMs) => {
       const d = new Date(tMs + (srcRec._cc ? ccOff : 0))
-      const pv = posAt(srcRec, d)
+      const pv = posAt(srcRec, d, 0)
       if (!pv || !pv.position) return null
       const g = pvGeo(pv, sat.gstime(d))
       return { satLon: g.lon, satLat: g.lat, satAlt: g.alt }
@@ -186,7 +181,7 @@ export function perfGeomOf(ctx, times, env = {}) {
     : () => baseMeta
   const geoAt = (rec, tMs) => {
     const d = new Date(tMs)
-    const pv = posAt(rec, d)
+    const pv = posAt(rec, d, 0)
     if (!pv || !pv.position) return null
     const gm = sat.gstime(d), e = sat.eciToEcf(pv.position, gm), g = pvGeo(pv, gm)
     return { P: [e.x, e.y, e.z], lon: g.lon, lat: g.lat, alt: g.alt }
@@ -194,7 +189,7 @@ export function perfGeomOf(ctx, times, env = {}) {
   const ecefAt = (rec, tMs) => { const r = geoAt(rec, tMs); return r ? r.P : null }
   const boreRec = env.boreRec || null
   const needBore = st0.boreType === 'sat' || st0.boreType === 'satoff'
-  const boreAt = (tMs) => (boreRec ? ecefAt(boreRec.rec, tMs + (boreRec._cc ? ccOff : 0)) : null)
+  const boreAt = (tMs) => (boreRec ? ecefAt(boreRec, tMs + (boreRec._cc ? ccOff : 0)) : null)
   // 姿态 + 挂点：挂点轴随时刻由宿主给（与实时路 hooks.getAttAxes 同一口径，只是时刻由扫描定）；缺钩子 / 解不到 → 退天底
   const needAtt = st0.boreType === 'att'
   const attFn = needAtt && typeof env.attAt === 'function' ? env.attAt : null
@@ -309,7 +304,7 @@ export function useSatPerfTable() {
   const activePicks = computed(() => activePicksOf(activeKey.value))
 
   const pickedNames = computed(() => picks.value.map((p) => p.name))
-  const hasPickIn = (list, name, noradId) => list.some((p) => (noradId && p.noradId === noradId) || p.name === name)
+  const hasPickIn = (list, name, noradId) => list.some((p) => noradId && p.noradId ? String(p.noradId) === String(noradId) : p.name === name)
   const hasPick = (name, noradId) => hasPickIn(picks.value, name, noradId)
   function addTarget(e, key) {
     const k = key || activeKey.value
@@ -318,15 +313,22 @@ export function useSatPerfTable() {
     picksByAnt.value = { ...picksByAnt.value, [k]: [...picksOf(k), { id: newTid(), name: e.name, noradId: e.noradId || null, group: e.group || '' }] }
     return true
   }
-  // 批量加入（「加入波束内的星」）：返回真正新增的数量；超上限即截断，由调用方在读数行说明
+  // 批量加入（「加入波束内的星」）：返回真正新增的数量
   function addTargets(list, key) {
     const k = key || activeKey.value
     if (!k) return 0
     let n = 0
     const next = picksOf(k).slice()
+    const ids = new Set(), names = new Set(), unnamedIds = new Set()
+    function remember(p) {
+      names.add(p.name)
+      if (p.noradId) ids.add(String(p.noradId))
+      else unnamedIds.add(p.name)
+    }
+    next.forEach(remember)
     for (const e of (list || [])) {
-      if (next.length >= MAX_TARGETS) break
-      if (!e || !e.name || next.some((p) => (e.noradId && p.noradId === e.noradId) || p.name === e.name)) continue
+      if (!e || !e.name || (e.noradId ? ids.has(String(e.noradId)) || unnamedIds.has(e.name) : names.has(e.name))) continue
+      remember(e)
       next.push({ id: newTid(), name: e.name, noradId: e.noradId || null, group: e.group || '' }); n++
     }
     if (n) picksByAnt.value = { ...picksByAnt.value, [k]: next }
@@ -432,10 +434,11 @@ export function useSatPerfTable() {
     }
     const hasBounds = !noWin && gx0 <= gx1 && gy0 <= gy1
     // 域的角半径（外接圆）：时段扫描在域外按「离域还有多远」放大步长，宁可估大（只是慢一点，不会漏）
-    const domRadDeg = hasBounds
+    const uv = igrid === 1
+    const domRadDeg = uv ? 90 : hasBounds
       ? Math.min(170, Math.hypot(Math.max(Math.abs(gx0), Math.abs(gx1)), Math.max(Math.abs(gy0), Math.abs(gy1))) + 2)
       : 170
-    const gridCell = Number.isFinite(cell) ? cell : 0.1
+    const gridCell = Number.isFinite(cell) ? cell * (uv ? 180 / Math.PI : 1) : 0.1
 
     // 目标点 → 天线系方向余弦 + 网格坐标 + 斜距（一次算完，多波束共用）
     function aim(basis, P) {
@@ -473,7 +476,7 @@ export function useSatPerfTable() {
     // 这些量是两颗星的真实几何关系，与看不看得见无关。返回瞄准量供后续取值，算不出方向即 null。
     function fillGeom(row, basis, P, meta, want) {
       const am = aim(basis, P)
-      if (!am) { row.state = '背面'; return null }
+      if (!am) { row.state = '目标方向无效'; return null }
       row.offAxis = Math.acos(Math.max(-1, Math.min(1, am.c))) * R2D
       row.slant = am.rs
       row.u = am.a; row.v = am.b
@@ -490,15 +493,17 @@ export function useSatPerfTable() {
     }
     // 某时刻、某目标星的完整指标（几何 + 方向图取值）。填进 row，返回胜出波束；取不到值即 null。
     function fillRow(row, basis, P, meta, want) {
+      parOpts.hNadir = meta?.satAlt ?? ctx.meta?.satAlt
       const am = fillGeom(row, basis, P, meta, want)
       if (!am) return null
-      if (!inDomain(am.xy)) { row.state = am.xy ? '域外' : '背面'; return null }
+      if (!inDomain(am.xy)) { row.state = am.xy ? '超出方向图范围' : '超出天线前半球'; return null }
       const w = sampleMax(am.xy, am.rs, false)
-      if (!w) { row.state = '域外'; return null }
+      if (!w) { row.state = '无有效波束数据'; return null }
       const beam = w.bm.beam
       row.beamNo = w.bm.seq || w.bm.bi + 1; row.beamName = w.bm.name
       row.dir = w.db
-      const d2 = (want('ar') || want('xpol')) ? sampleBeamAtEcef(beam, ctx.igrid, basis, P, { pol: 'RSS', gainOffset: 0, pathLoss: 'none', wantComp: true }) : null
+      const scalar = scalarPattern(ctx.meta, beam)
+      const d2 = !scalar && (want('ar') || want('xpol')) ? sampleBeamAtEcef(beam, ctx.igrid, basis, P, { pol: 'RSS', gainOffset: 0, pathLoss: 'none', wantComp: true }) : null
       if (want('ar')) row.ar = (d2 && d2.comp) ? axialRatioDb(d2.comp, icomp) : null
       const wantPt = want('minPt') || want('maxPt')
       const p = (want('param') || wantPt) ? sampleBeamAtParam(beam, am.xy, am.rs, parOpts) : null
@@ -506,7 +511,7 @@ export function useSatPerfTable() {
       if (param != null && rel) { const pk = refinedPeakDb(beam, polD); if (pk != null) param -= pk }
       row.param = param
       if (wantPt) { const pt = pointMinMax(beam, ctx.igrid, basis, P, parOpts, param, o.pointAz / 2, o.pointEl / 2, o.pointYaw / 2); row.minPt = pt.min; row.maxPt = pt.max }
-      if (want('xpol')) {
+      if (!scalar && want('xpol')) {
         // 与对地表同一口径（usePerfTable.perfXpolDb → polKernel）：共极化按峰值判定、线极化 τ 旋转、共极化 / 交叉极化取向
         if (d2 && d2.comp) row.xpol = perfXpolDb(beam, ctx.igrid, icomp, d2, null, o)
         else {
@@ -549,7 +554,7 @@ export function useSatPerfTable() {
         beamNo: null, beamName: '', u: null, v: null,
         dir: null, param: null, minPt: null, maxPt: null, xpol: null, slope: null, ar: null, state: ''
       }
-      if (blocked) { calc.fillGeom(base, basis, P, meta, want); base.state = '遮挡' }
+      if (blocked) { calc.fillGeom(base, basis, P, meta, want); base.state = '地球遮挡' }
       else if (calc.fillRow(base, basis, P, meta, want)) inBeam++
       // 「仅照到的星」：没取到值的（域外/背面/遮挡）与低于阈值的一并不列 —— 勾了这一项就是只要能用的那些。
       // ★ null 要显式挡掉：`null >= 门限` 会被数值化成 `0 >= 门限`，门限一为负就把无值行全放过去了。
@@ -588,12 +593,12 @@ export function useSatPerfTable() {
     const basis = ctx.basis, meta = ctx.meta
 
     const all = targets || []
-    const use = all.length > MAX_TARGETS ? all.slice(0, MAX_TARGETS) : all
+    const use = all
     // 此刻的目标星位置：真实星按 now、合成/自定义星按 ccNow（双历元）
     const posOf = (e) => {
       const t = e._cc ? times.ccNow : times.now
       const gm = e._cc ? times.ccGmst : times.gmst
-      const pv = posAt(e, t)
+      const pv = posAt(e, t, 0)
       if (!pv || !pv.position) return null
       const ecf = sat.eciToEcf(pv.position, gm), g = geoOf(pv, gm)
       return { P: [ecf.x, ecf.y, ecf.z], lon: g.lon, lat: g.lat, alt: g.alt }
@@ -602,8 +607,7 @@ export function useSatPerfTable() {
     s.rows.value = r.out
     s.ctxInfo.value = { satName: ctx.satName, antName: ctx.antName, beams: ctx.beams.length }
     const ms = Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - t0)
-    s.note.value = `${all.length} 目标 · ${r.inBeam} 落入方向图 · ${r.occluded} 被遮挡 · ${r.out.length} 行 · ${ms} ms`
-      + (all.length > MAX_TARGETS ? ` · 已截断至前 ${MAX_TARGETS} 个` : '')
+    s.note.value = resultSummary(all.length, r, ms)
   }
 
   // ==================== 时间窗口：可见时段扫描 + 时窗游标 ====================
@@ -712,7 +716,7 @@ export function useSatPerfTable() {
     const angStep = Math.max(0.01, Math.min(1, ANG_STEP_CELLS * calc.gridCell))
     const geom = makeGeom(ctx, times, env)
 
-    const use = all.length > MAX_TARGETS ? all.slice(0, MAX_TARGETS) : all
+    const use = all
     const bands = []
     let samples = 0, nWin = 0, budgetHit = false, minStepHit = false, lastYield = t0
     for (let i = 0; i < use.length; i++) {
@@ -723,7 +727,7 @@ export function useSatPerfTable() {
       const evalAt = (tMs) => {
         const m = geom.srcMetaAt(tMs); if (!m) return null
         const basis = geom.basisAt(tMs, m)
-        const P = geom.ecefAt(e.rec, tMs + tOff); if (!P) return null
+        const P = geom.ecefAt(e, tMs + tOff); if (!P) return null
         const am = calc.aim(basis, P); if (!am) return null
         let val = null, inDom = false
         if (calc.inDomain(am.xy)) {
@@ -756,15 +760,14 @@ export function useSatPerfTable() {
     s.winInfo.value = {
       t0Ms, t1Ms, angStep, bands,
       nTarget: use.length, nWin, nLit: bands.filter((x) => x.nWin > 0).length,
-      samples, ms, budgetHit, minStepHit, truncated: all.length > MAX_TARGETS
+      samples, ms, budgetHit, minStepHit, truncated: false
     }
     s.winEnv = { ctx, anRev: anRev0, o, shells, hExKm, targets: use, geom, t0Ms, t1Ms }
     s.win.busy = false; s.win.progress = 1; s.winFp.value = winSig(key); s.winPt = pt0
     s.win.msg = ''
     // 读数分两份：瞬时表随手重算会覆盖 note，扫描结果的读数得单独存，否则一刷新就没了
-    s.winNote.value = `${use.length} 目标 · ${s.winInfo.value.nLit} 有窗口 · ${nWin} 个时段 · 取值 ${samples.toLocaleString('en-US')} 次 · ${ms} ms`
-      + (budgetHit ? ' · 已达取值预算（可能漏窗）' : '') + (minStepHit ? ' · 已到步长下限（可能漏窗）' : '')
-      + (all.length > MAX_TARGETS ? ` · 已截断至前 ${MAX_TARGETS} 个` : '')
+    s.winNote.value = `采样 ${samples.toLocaleString('en-US')} 次 · ${ms} ms`
+      + (budgetHit ? ' · 达到采样次数上限，可能遗漏短时段' : '') + (minStepHit ? ' · 达到最小采样步长，可能遗漏短时段' : '')
     // 游标落在最早的那次窗口峰值上（没有窗口就落时窗起点）——一扫完表里就是「第一次照到时最好的那一刻」
     const firstPeak = bands.reduce((a, b) => (b.segs.length && (a == null || b.segs[0].peakMs < a) ? b.segs[0].peakMs : a), null)
     seekCursor(firstPeak == null ? t0Ms : firstPeak, key)
@@ -798,16 +801,16 @@ export function useSatPerfTable() {
     const o = opts || (optsByAnt.value[k] ? optsByAnt.value[k] : env.o)
     const t1 = (typeof performance !== 'undefined' ? performance.now() : 0)
     const m = geom.srcMetaAt(t)
-    if (!m) { s.rows.value = []; s.note.value = '源星星历在该时刻无解'; s.stampMs.value = t; return }
+    if (!m) { s.rows.value = []; s.note.value = '当前时刻无法计算源卫星位置'; s.stampMs.value = t; return }
     const calc = perfCalc(ctx, o, shells, hExKm)
     const want = (kk) => o.cols[kk]
     const basis = geom.basisAt(t, m)
-    const posOf = (e) => geom.geoAt(e.rec, t + (e._cc ? geom.ccOff : 0))
+    const posOf = (e) => geom.geoAt(e, t + (e._cc ? geom.ccOff : 0))
     const r = buildRows(ctx, o, calc, want, basis, m, targets, posOf, hExKm)
     s.rows.value = r.out
     s.stampMs.value = t
     const ms = Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - t1)
-    s.note.value = `${targets.length} 目标 · ${r.inBeam} 落入方向图 · ${r.occluded} 被遮挡 · ${r.out.length} 行 · ${ms} ms`
+    s.note.value = resultSummary(targets.length, r, ms)
   }
   // 清表（不动 ctxInfo/扫描结果）：切到「时间窗口」却还没扫过时用 —— 留着上一档那一刻的数会被当成时窗里的数
   function clearRows(key) { const s = sess(key || activeKey.value); s.rows.value = []; s.note.value = ''; s.stampMs.value = null }

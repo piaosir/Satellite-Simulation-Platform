@@ -1204,11 +1204,10 @@ export function createSpaceFx(renderer, earthScene, nightDark) {
 // 设置口径（地图设置 · 宇宙空间）：出厂值、取值范围与存档迁移 —— 页面与单测共用这一份
 // ======================================================================================
 /** 出厂值：总开关另存（出厂关）；打开总开关即得完整效果（晨昏线以外各项都勾）。
- *  地球影像 = 原「影像底图」并进来（2026-09-24 用户定）：档位 / 亮度仍存在页面的 imagery.k / bright，这里只管勾不勾。
  *  shadeColor / shadeOpacity：晨昏线自带的夜区阴影（硬边、整个夜半球一个不透明度，v1.4.13「夜区遮罩」的出厂值）——
  *  只在晨昏效果【不勾】时画；晨昏效果勾着时夜区由它接管（柔和过渡带），不叠两层。强度 0 = 只剩线 */
 export const SPACE_DEF = Object.freeze({
-  stars: true, starGain: 1, planets: true, atmo: true, atmoGain: 1, sun: true, sunGlare: 1, moon: true, moonScale: MOON_SCALE_DEF, img: true,
+  stars: true, starGain: 1, planets: true, atmo: true, atmoGain: 1, sun: true, sunGlare: 1, moon: true, moonScale: MOON_SCALE_DEF,
   night: true, nightColor: '#030814', nightOpacity: 0.72, line: false, lineColor: '#ffd27a', lineWidth: 1.2, lineOpacity: 0.75,
   shadeColor: '#0a1120', shadeOpacity: 0.42
 })
@@ -1226,16 +1225,14 @@ function pickSpace(out, src, pairs) {
   }
   return out
 }
-/**
- * 存档 → { on, space }；存档里压根没有这一节 → null（调用方保持当前值 = 出厂值）。
- *   新存档：spaceOn + space，逐字段合并（缺的 / 类型不对的保留出厂值，数值夹进滑块范围）。
- *   老存档（v1.4.13 及以前：晨昏线四个字段 termOn / termNight / termLine / termStyle，影像底图 imagery.on 另算）——
- *   原样还原老画面，别让老用户一升级就突变：
- *     termOn=true 或 imagery.on=true → 总开关开，星空 / 行星 / 大气辉光 / 太阳 / 月球 / 晨昏效果【不勾】，地球影像 = 旧 imagery.on；
- *       termOn=true 时晨昏线勾上：旧「夜区遮罩」→ 晨昏线的夜区阴影（同是硬边，颜色 / 透明度照搬），旧「分界线」→ 线（颜色 / 线粗 / 透明度照搬）；
- *       旧版只开了其中一样的，另一样的强度 / 透明度置 0（缺省两样都开）；
- *     termOn=false（且影像底图没开）→ 总开关关，子项按新出厂值（打开总开关即得完整效果）。
- */
+// 历史版本把影像勾选存入 space.img，并受 spaceOn 总开关控制。
+// 现在只认独立快照。新旧同在时，取旧版当时实际显示的状态。
+export function savedImageryOn(s) {
+  if (typeof s?.space?.img === 'boolean') return s.spaceOn === true && s.space.img
+  return s?.imagery?.on === true
+}
+
+// termOn 为独立晨昏线的旧存档，恢复线条和硬边阴影，不联动其它特效。
 export function spaceFromSaved(s) {
   if (!s || typeof s !== 'object') return null
   const out = { ...SPACE_DEF }
@@ -1243,10 +1240,9 @@ export function spaceFromSaved(s) {
     return { on: s.spaceOn === true, space: pickSpace(out, s.space, Object.keys(SPACE_DEF).map((k) => [k, k])) }
   }
   const term = s.termOn === true
-  const img = !!(s.imagery && typeof s.imagery === 'object' && s.imagery.on === true)
-  if (term || img) {
+  if (term) {
     const shade = term && s.termNight !== false, line = term && s.termLine !== false
-    Object.assign(out, { stars: false, planets: false, atmo: false, sun: false, moon: false, img, night: false, line: shade || line })
+    Object.assign(out, { stars: false, planets: false, atmo: false, sun: false, moon: false, night: false, line: shade || line })
     if (term && s.termStyle && typeof s.termStyle === 'object') {
       pickSpace(out, s.termStyle, [['shadeColor', 'nightColor'], ['shadeOpacity', 'nightOpacity'], ['lineColor', 'lineColor'], ['lineWidth', 'lineWidth'], ['lineOpacity', 'lineOpacity']])
     }
@@ -1254,6 +1250,6 @@ export function spaceFromSaved(s) {
     if (term && !line) out.lineOpacity = 0
     return { on: true, space: out }
   }
-  if (s.termOn === false || (s.imagery && typeof s.imagery === 'object')) return { on: false, space: out }
+  if (s.termOn === false) return { on: false, space: out }
   return null
 }

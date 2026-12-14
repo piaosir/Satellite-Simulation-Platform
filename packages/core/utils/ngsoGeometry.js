@@ -20,6 +20,7 @@
 //   多普勒（选星）取 t* 该刻 |range-rate|（含地球自转）；无 t0ISO 时锚星历元(可复现)。
 
 const sat = require('../vendor/satellite.js');
+const { isSpaceTerminal, spaceSegment, spacePathError, segmentRadiusSquared, ATM_TOP_KM } = require('./stationGeometry.js');
 const orbitPos = require('./orbitPos.js');
 const ephemInterp = require('./ephemInterp.js');
 const { findWindows } = require('./eventWindows.js');   // 只剩星间互视（ISL）在用；单站访问窗口已改走唯一访问引擎
@@ -149,7 +150,9 @@ function propagateAt(satrec, date) {
 
 // 站址观测点（弧度）——同一个站在扫描循环里每样本都要用，值恒定，故可一次算好复用。
 function obsOf(station) {
-  return { longitude: station.lonDeg * DEG, latitude: station.latDeg * DEG, height: Number(station.altKm) || 0 };
+  const obs = { longitude: (Number(station.lonDeg) || 0) * DEG, latitude: (Number(station.latDeg) || 0) * DEG, height: Number(station.altKm) || 0 };
+  if (isSpaceTerminal(obs.height)) obs.spaceEcf = geodeticToEcef(station.lonDeg, station.latDeg, obs.height);
+  return obs;
 }
 
 // 已有「卫星 ECEF + 站址观测点」时的视角换算。卫星 ECEF 只与时刻有关、与站无关，
@@ -157,10 +160,17 @@ function obsOf(station) {
 function lookAnglesFromEcf(ecf, obs) {
   const la = sat.ecfToLookAngles(obs, ecf);
   return {
+    ...(obs.spaceEcf ? { path: spaceSegment(obs.spaceEcf, ecf) } : {}),
     elevDeg: la.elevation * RAD,
     azDeg: ((la.azimuth * RAD) % 360 + 360) % 360,
     slantKm: la.rangeSat
   };
+}
+
+// A space terminal has no terrestrial horizon mask. Use both endpoints
+// of the ray; an unobstructed lower spacecraft can be at -90 degrees.
+function inView(look, threshold) {
+  return look.path ? look.path === 'space' : look.elevDeg >= threshold - 1e-6;
 }
 
 function lookAnglesFromPv(pv, station, date) {
@@ -305,6 +315,7 @@ function closedFormWorstSlant(altKm, minElevDeg, stationRadiusKm) {
   const e = Math.max(0, Math.min(90, Number(minElevDeg) || 0)) * DEG;
   const r = RE_KM + h;
   const Rs = Number(stationRadiusKm) > 0 ? Number(stationRadiusKm) : RE_KM;
+  if (!(r > Rs)) return null;
   const ce = Math.cos(e), se = Math.sin(e);
   return Math.sqrt(r * r - Rs * Rs * ce * ce) - Rs * se;
 }
@@ -357,11 +368,7 @@ function solveStaticGeometry(opts) {
   const txMin = Number(tx.minElevDeg) || 0, rxMin = Number(rx.minElevDeg) || 0;
   const lonDeg = Number(s.lonDeg) || 0, latDeg = Number(s.latDeg) || 0, altKm = Math.max(0, Number(s.altKm) || 0);
   const satEcef = geodeticToEcef(lonDeg, latDeg, altKm);
-  const look = (st) => {
-    const obs = { longitude: (Number(st.lonDeg) || 0) * DEG, latitude: (Number(st.latDeg) || 0) * DEG, height: Number(st.altKm) || 0 };
-    const la = sat.ecfToLookAngles(obs, satEcef);
-    return { elevDeg: la.elevation * RAD, slantKm: la.rangeSat };
-  };
+  const look = st => lookAnglesFromEcf(satEcef, obsOf(st));
   const up = look(tx), dn = look(rx);
   const r = RE_KM + altKm, nRadS = Math.sqrt(MU / (r * r * r));
   const elements = {
@@ -370,7 +377,9 @@ function solveStaticGeometry(opts) {
     apogeeAltKm: altKm, perigeeAltKm: altKm, epochJd: null, satnum: s.noradId || null
   };
   const method = '静态几何';
-  if (up.elevDeg < txMin - 1e-6 || dn.elevDeg < rxMin - 1e-6) {
+  const pathError = spacePathError(up.path) || spacePathError(dn.path);
+  if (pathError) return { feasible: false, method, reason: pathError, elements };
+  if (!inView(up, txMin) || !inView(dn, rxMin)) {
     return { feasible: false, method, reason: `所选卫星（星下点 ${lonDeg.toFixed(1)}°E）对两站中至少一站低于最低仰角（上行 ${up.elevDeg.toFixed(1)}° / 下行 ${dn.elevDeg.toFixed(1)}°）`, elements };
   }
   const visU = visMetricsFor(r, txMin, Math.abs(latDeg), r);
@@ -380,8 +389,8 @@ function solveStaticGeometry(opts) {
     // 静止/快照星的星下点恒定 → 天线增益采样即用此固定位置（与静态几何同刻，无时变）。
     subSat: { lonDeg, latDeg, altKm },
     worst: {
-      up: { elevDeg: up.elevDeg, slantKm: up.slantKm, altKm, ...visU },
-      dn: { elevDeg: dn.elevDeg, slantKm: dn.slantKm, altKm, ...visD },
+      up: { ...up, altKm, ...visU },
+      dn: { ...dn, altKm, ...visD },
       speedInertialKmS: nRadS * r, speedGroundRelKmS: 0,
       maxDopplerUpHz: 0, maxDopplerDnHz: 0,
       oneWayDelayMs: (up.slantKm + dn.slantKm) / C_KM_S * 1000
@@ -397,6 +406,15 @@ function solveStaticGeometry(opts) {
 function closedFormWorst(altKm, inclDeg, tx, rx, elements, opts) {
   const h = Math.max(0, Number(altKm) || 0);
   if (!(h > 0)) return { feasible: false, method: '闭式球面', reason: '轨道高度无效（需 > 0 km）', elements };
+  // A ground-station minimum elevation does not specify a point on a
+  // lower orbit. Use the same representative orbit as the ISL solver.
+  if ([tx, rx].some(st => isSpaceTerminal(Number(st.altKm)))) {
+    const spec = { ...opts?.orbit, type: 'circular', altKm: h, inclDeg };
+    const virtual = _islNode(spec, opts?.t0ISO);
+    if (virtual.reason) return { feasible: false, reason: virtual.reason, elements };
+    const result = coupledTypicalMoment(virtual.node.satrec, tx, rx, opts || {});
+    return { ...result, representative: true };
+  }
   const a = RE_KM + h;
   const stn = (st) => {
     const minEl = Math.max(0, Number(st.minElevDeg) || 0);
@@ -404,7 +422,8 @@ function closedFormWorst(altKm, inclDeg, tx, rx, elements, opts) {
     const Rs = stationGeoRadiusKm(st.latDeg, st.altKm);
     // 有站址纬度时判可见（|lat| 超覆盖带则永不可见）；无纬度（旧手动调用）则不设限
     const maxEl = (st.latDeg != null && st.latDeg !== '') ? maxElevForCircular(st.latDeg, inclDeg, h, Rs) : 90;
-    return { minEl, maxEl, feasible: maxEl >= minEl - 1e-6, slantKm: closedFormWorstSlant(h, minEl, Rs) };
+    const slantKm = closedFormWorstSlant(h, minEl, Rs);
+    return { minEl, maxEl, feasible: slantKm > 0 && maxEl >= minEl - 1e-6, slantKm };
   };
   const up = stn(tx), dn = stn(rx);
   if (!up.feasible || !dn.feasible) {
@@ -467,7 +486,6 @@ function coupledTypicalMoment(satrec, tx, rx, opts) {
   // 站址 ECEF（求 range-rate 用，含地球自转），一次算好复用
   const txEcf = geodeticToEcef(tx.lonDeg, tx.latDeg, tx.altKm);
   const rxEcf = geodeticToEcef(rx.lonDeg, rx.latDeg, rx.altKm);
-  const EPS = 1e-6;
   const txObs = obsOf(tx), rxObs = obsOf(rx);   // 站址观测点恒定，循环外一次算好
   // —— 逐样本的「与站无关」部分：传播 + GMST + 卫星 ECEF ——
   // 同一时刻两站算的是同一个 gstime(d) 和同一个 eciToEcf(pv.position, gmst)，从前各算两遍；
@@ -496,7 +514,8 @@ function coupledTypicalMoment(satrec, tx, rx, opts) {
   };
   // 代价：两站同时可见时 = 两站仰角超出各自最低仰角之和（越小越贴近双站最低仰角）；否则 +∞（不可用）
   const costOf = (s) => {
-    if (!s || s.u.elevDeg < txMin - EPS || s.v.elevDeg < rxMin - EPS) return Infinity;
+    if (!s || !inView(s.u, txMin) || !inView(s.v, rxMin)) return Infinity;
+    if (txObs.spaceEcf || rxObs.spaceEcf) return -(s.u.slantKm + s.v.slantKm);
     return (s.u.elevDeg - txMin) + (s.v.elevDeg - rxMin);
   };
 
@@ -509,8 +528,8 @@ function coupledTypicalMoment(satrec, tx, rx, opts) {
     const c = costOf(s);
     if (c < bestCost) { bestCost = c; best = s; }
     if (s) {
-      if (s.u.elevDeg >= txMin - EPS) { const rr = Math.abs(rangeRateKmS(s.pv, txEcf, s.d, s)); if (rr > maxRRUp) maxRRUp = rr; }
-      if (s.v.elevDeg >= rxMin - EPS) { const rr = Math.abs(rangeRateKmS(s.pv, rxEcf, s.d, s)); if (rr > maxRRDn) maxRRDn = rr; }
+      if (inView(s.u, txMin)) { const rr = Math.abs(rangeRateKmS(s.pv, txEcf, s.d, s)); if (rr > maxRRUp) maxRRUp = rr; }
+      if (inView(s.v, rxMin)) { const rr = Math.abs(rangeRateKmS(s.pv, rxEcf, s.d, s)); if (rr > maxRRDn) maxRRDn = rr; }
     }
   }
   if (!best) {
@@ -529,7 +548,7 @@ function coupledTypicalMoment(satrec, tx, rx, opts) {
   // 再二分细化边界到 ~0.5s。供几何卡展示「发/收两站同时满足最低仰角的时段范围」。
   const bothVisible = (tms) => {
     const s = sampleAt(tms);
-    return !!(s && s.u.elevDeg >= txMin - EPS && s.v.elevDeg >= rxMin - EPS);
+    return !!(s && inView(s.u, txMin) && inView(s.v, rxMin));
   };
   // 二分：inMs（窗内可见）↔ outMs（窗外不可见）之间逼近跌破边界
   const refineEdge = (inMs, outMs) => {
@@ -559,7 +578,7 @@ function coupledTypicalMoment(satrec, tx, rx, opts) {
   const dopDnHz = maxRRDn / C_KM_S * (rxFreq * 1e9);
   const snapshotAt = (tms) => {
     const s = sampleAt(tms);
-    if (!s || s.u.elevDeg < txMin - EPS || s.v.elevDeg < rxMin - EPS) return null;
+    if (!s || !inView(s.u, txMin) || !inView(s.v, rxMin)) return null;
     const sp = subPoint(satrec, s.d);
     const altKm = sp ? sp.altKm : stat.apogeeAltKm;
     const rKm = RE_KM + altKm;
@@ -572,8 +591,8 @@ function coupledTypicalMoment(satrec, tx, rx, opts) {
       // 使导入的卫星 EIRP/G·T 与本候选斜距/FSL/C·N 取自同一物理瞬间。
       subSat: sp ? { lonDeg: sp.lonDeg, latDeg: sp.latDeg, altKm: sp.altKm } : null,
       worst: {
-        up: { elevDeg: s.u.elevDeg, slantKm: s.u.slantKm, altKm, ...visU },
-        dn: { elevDeg: s.v.elevDeg, slantKm: s.v.slantKm, altKm, ...visD },
+        up: { ...s.u, altKm, ...visU },
+        dn: { ...s.v, altKm, ...visD },
         speedInertialKmS: vel.speedInertial, speedGroundRelKmS: vel.speedGroundRel,
         maxDopplerUpHz: dopUpHz, maxDopplerDnHz: dopDnHz,
         oneWayDelayMs: (s.u.slantKm + s.v.slantKm) / C_KM_S * 1000
@@ -689,12 +708,38 @@ function solveMutualWorstCaseBatch(opts) {
 // 得示意过境（节律/时长真实，绝对时刻因 RAAN/MA/历元取默认而仅供示意，representative=true）；
 // 静止/快照星（snapshot）→ 可见则整时窗为一个常驻窗口。
 // opts = { orbit, station:{lonDeg,latDeg,altKm,minElevDeg,freqGHz}, t0ISO?, horizonHours? }
+// Visibility for an elevated endpoint is limited by the atmospheric limb.
+// Work in the same Earth-fixed frame as the geometry used in the budget.
+function spaceAccessWindows(spec, origin) {
+  const { stateAt, periodMin, spans, t0, t1 } = spec;
+  const ranges = spans || [[t0, t1]];
+  const state = {};
+  const sample = (ms, s) => {
+    if (!stateAt(ms, state)) return false;
+    s.g[0] = segmentRadiusSquared(origin, state, ATM_TOP_KM) - 1 + 1e-12;
+    s.gd[0] = NaN;
+    s.sf[0] = 0;
+    return true;
+  };
+  // Clearance defines visibility, but its maximum is not necessarily peak elevation.
+  const visible = ranges.flatMap(([start, end]) =>
+    access.scanWindows(sample, start, end, { stepMinMs: access.baseStepMs(periodMin) }).windows
+      .map(w => [w.start, w.end]));
+  const acc = access.elevWindows({ ...spec, spans: visible, thrDeg: -90 });
+  for (const w of acc.windows) {
+    w.truncStart = ranges.some(([a]) => a === w.startMs);
+    w.truncEnd = ranges.some(([, b]) => b === w.endMs);
+  }
+  return acc;
+}
+
 function solveAccessWindows(opts) {
   opts = opts || {};
   const o = opts.orbit || {};
   const st = opts.station || {};
   const minEl = Math.max(0, Number(st.minElevDeg) || 0);
   const station = { lonDeg: Number(st.lonDeg) || 0, latDeg: Number(st.latDeg) || 0, altKm: Number(st.altKm) || 0 };
+  const observer = obsOf(station);
   const horizonHours = Number(opts.horizonHours) > 0 ? Number(opts.horizonHours) : 24;
 
   if (o.type === 'unresolved') return { feasible: false, reason: o.reason || '所选卫星轨道未能解析，无法确定其几何', windows: [] };
@@ -702,11 +747,13 @@ function solveAccessWindows(opts) {
   // 快照/静止星：仰角恒定 → 可见则整时窗为一个常驻窗口
   if (o.type === 'snapshot') {
     const satEcef = geodeticToEcef(Number(o.lonDeg) || 0, Number(o.latDeg) || 0, Math.max(0, Number(o.altKm) || 0));
-    const obs = { longitude: station.lonDeg * DEG, latitude: station.latDeg * DEG, height: station.altKm };
-    const la = sat.ecfToLookAngles(obs, satEcef);
+    const la = sat.ecfToLookAngles(observer, satEcef);
     const el = la.elevation * RAD;
     const t0 = opts.t0ISO ? new Date(opts.t0ISO) : new Date();
-    if (el < minEl - 1e-6) return { feasible: false, method: '静态几何', reason: `星下点(${Number(o.lonDeg).toFixed(1)}°E) 对该站仰角 ${el.toFixed(1)}° < 最低 ${minEl}°`, windows: [] };
+    if (observer.spaceEcf) {
+      const reason = spacePathError(spaceSegment(observer.spaceEcf, satEcef));
+      if (reason) return { feasible: false, method: '静态几何', reason, windows: [] };
+    } else if (el < minEl - 1e-6) return { feasible: false, method: '静态几何', reason: `星下点(${Number(o.lonDeg).toFixed(1)}°E) 对该站仰角 ${el.toFixed(1)}° < 最低 ${minEl}°`, windows: [] };
     return {
       feasible: true, method: '静态几何', persistent: true,
       windows: [{ startISO: t0.toISOString(), endISO: new Date(t0.getTime() + horizonHours * 3600000).toISOString(), durationMin: horizonHours * 60, peakElevDeg: el, peakISO: t0.toISOString(), peakSlantKm: la.rangeSat, maxSlantKm: la.rangeSat, clipped: true }],
@@ -751,10 +798,11 @@ function solveAccessWindows(opts) {
   const ovl = accessOverlays;
   if (ovl) for (const tab of ovl) vSat = Math.max(vSat, access.satSpeedBound(tab));
   // 周期估不出（星历表凑不出两次升交点）时按绕地最小周期算 —— 粗步 Δ 对周期单调增，取下界即最细
-  const acc = access.elevWindows({
+  const spec = {
     stateAt, obs: [access.observerOf(station.latDeg, station.lonDeg, station.altKm)], thrDeg: minEl,
     t0: clip.startMs, t1: clip.endMs, periodMin: stat.periodMin > 0 ? stat.periodMin : MIN_ORBIT_PERIOD_MIN, vSat, spans
-  });
+  };
+  const acc = observer.spaceEcf ? spaceAccessWindows(spec, observer.spaceEcf) : access.elevWindows(spec);
   const windows = acc.windows.map((w) => {
     const peakLa = lookAngles(satrec, station, new Date(w.peakMs));
     const startLa = lookAngles(satrec, station, new Date(w.startMs));
@@ -774,7 +822,7 @@ function solveAccessWindows(opts) {
   const totalDurationMin = windows.reduce((s, w) => s + w.durationMin, 0);
   return {
     feasible: windows.length > 0, method, representative,
-    reason: windows.length ? '' : `搜索时窗 ${horizonHours}h 内该站对卫星始终低于最低仰角 ${minEl}°（|纬度| 可能超出轨道覆盖带，或需增大搜索时窗）`,
+    reason: windows.length ? '' : observer.spaceEcf ? '搜索时窗内无空间互视链路' : `搜索时窗 ${horizonHours}h 内该站对卫星始终低于最低仰角 ${minEl}°（|纬度| 可能超出轨道覆盖带，或需增大搜索时窗）`,
     windows, totalWindows: windows.length, totalDurationMin,
     elements: stat,
     search: { t0ISO: t0.toISOString(), horizonHours, minElevDeg: minEl, representative }

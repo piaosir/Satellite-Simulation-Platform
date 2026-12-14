@@ -237,7 +237,9 @@ export function useBeamMapDisplay(deps = {}) {
     if (!f || items.value.find((i) => i.folder === f)) return
     if (!idxOf(f)) return
     const saved = trash[f]; delete trash[f]
-    items.value.push(saved ? { id: newId(), folder: f, type: saved.type, band: saved.band, batches: saved.batches } : { id: newId(), folder: f, type: 'EIRP', band: 'all', batches: [newBatch()] })
+    const beams = idxOf(f).beams
+    const type = beams.length && beams.every(b => b.type === 'dB') ? 'dB' : 'EIRP'
+    items.value.push(saved ? { id: newId(), folder: f, type: saved.type, band: saved.band, batches: saved.batches } : { id: newId(), folder: f, type, band: 'all', batches: [newBatch()] })
     redraw()
   }
   function removeSat(it) {

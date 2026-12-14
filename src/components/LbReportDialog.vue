@@ -9,7 +9,7 @@
 import { reactive, ref, computed, watch, onBeforeUnmount } from 'vue'
 import Icon from './Icon.vue'
 import AppDialog from './AppDialog.vue'
-import { DOC_FIELDS, defaultDocInfo, schemeOf, schemeName, schemeSub, translate, resolveReportTitle, pinReportTitle } from '../shared/lbReport.js'
+import { DOC_FIELDS, defaultDocInfo, schemeOf, schemeName, schemeSub, translate, reportTitlePinKey, resolveReportTitle, pinReportTitle } from '../shared/lbReport.js'
 import { slaReportTitle } from '../shared/lbSlaReport.js'
 import { capReportTitle } from '../shared/lbCapReport.js'
 import { reportClassification } from '../shared/lbReportDiagnostics.js'
@@ -34,7 +34,7 @@ const props = defineProps({
   // 分节读数 [{ key, label, count }]：装了哪些模块、各几条链路（再生式多模块时给；其余窗口不传）
   sections: { type: Array, default: null },
   satName: { type: String, default: '' },
-  // 频段：只用来拼默认报告名（「CS10R 卫星 Ku 频段链路预算报告」）
+  // 频段仅用于查找对应的手动标题。
   band: { type: String, default: '' },
   linkCount: { type: Number, default: 0 },
   // 图表区当前是否显示：关着的时候图取不到（组件根本没挂），据此提示并默认不勾「含图」
@@ -78,6 +78,8 @@ const fontOpts = ref({ latin: [], cjk: [] })   // 打开时再列（要探一遍
 
 const doc = reactive(defaultDocInfo(scheme.value, props.satName, props.lang, props.band))
 const opt = reactive({ xlsx: true, docx: true, pdf: true, figures: true, sla: true })
+
+const pinKey = (lang = exportLang.value) => reportTitlePinKey(defTitle(lang), props.satName, props.band, lang)
 
 // —— 左侧 logo ——
 // Excel 每张工作表左上、Word/PDF 左侧页眉。选图 → PNG dataURL 的
@@ -133,7 +135,7 @@ function loadSaved() {
   // （见 lbReport.resolveReportTitle）。
   let ttl = null
   try { ttl = JSON.parse(localStorage.getItem(TITLE_KEY.value) || 'null') } catch (e) { ttl = null }
-  doc.title = resolveReportTitle(ttl, base.title)
+  doc.title = resolveReportTitle(ttl, base.title, pinKey())
   // 输出选项只记用户自己勾的值：图表区关着 / 一条 SLA 条款都没有时，界面上那一项被动置灰（figOn / slaCount），
   // 但不改写这里的值——否则关一次图表区导一份报告，此后「含图」就一直是空的
   try {
@@ -155,7 +157,7 @@ function persist() {
     localStorage.setItem(KEY.value, JSON.stringify(Object.assign({}, doc, { logo: null, title: undefined })))
     let ttl = null
     try { ttl = JSON.parse(localStorage.getItem(TITLE_KEY.value) || 'null') } catch (e) { ttl = null }
-    localStorage.setItem(TITLE_KEY.value, JSON.stringify(pinReportTitle(ttl, defTitle(), doc.title)))
+    localStorage.setItem(TITLE_KEY.value, JSON.stringify(pinReportTitle(ttl, defTitle(), doc.title, pinKey())))
     localStorage.setItem(OPT_KEY.value, JSON.stringify({ lang: exportLang.value, xlsx: opt.xlsx, docx: opt.docx, pdf: opt.pdf, figures: opt.figures, sla: opt.sla }))
     localStorage.setItem(FONT_KEY.value, JSON.stringify(normReportFontSel(font)))
   } catch (e) { /* 存不下不影响导出 */ }
@@ -175,9 +177,9 @@ function changeExportLang() {
   // 语言切换前保存当前标题的定制值，再恢复目标语言自己的标题。
   let stored = null
   try { stored = JSON.parse(localStorage.getItem(TITLE_KEY.value) || 'null') } catch (e) { /* default */ }
-  stored = pinReportTitle(stored, defTitle(titleLang), doc.title)
+  stored = pinReportTitle(stored, defTitle(titleLang), doc.title, pinKey(titleLang))
   try { localStorage.setItem(TITLE_KEY.value, JSON.stringify(stored)) } catch (e) { /* in-memory export still works */ }
-  doc.title = resolveReportTitle(stored, defTitle())
+  doc.title = resolveReportTitle(stored, defTitle(), pinKey())
   doc.classification = reportClassification(doc.classification, exportLang.value)
   titleLang = exportLang.value
 }

@@ -6,10 +6,10 @@
 // ★ datetime-local 每改一段就发一次 change（Chromium），年份敲到一半是 0002 / 0020 / 0202：4 位年 < 1000 一律不认 ——
 //   否则 Date.UTC / new Date(y, …) 会把 0–99 年当成 19xx，半截输入就被记成一个百年前的时刻（3D 页树星历元输入踩过）。
 // 纯 ESM、不依赖 Vue：node 可直接测（packages/core/test/timeWindowInput.test.mjs）。
-import { tzParts, tzToMs } from './tz.js'
+import { tzParts, wallCandidates } from './tz.js'
 
 export const MIN_INPUT_YEAR = 1000
-const RE_DT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/
+const RE_DT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/
 const p2 = (n) => String(n).padStart(2, '0')
 
 /** ms → 该时区档位的 datetime-local 值（到分）；无效给空串 */
@@ -19,11 +19,14 @@ export function inputText(ms, tzMode = 'local') {
   return `${String(q.y).padStart(4, '0')}-${p2(q.mo)}-${p2(q.d)}T${p2(q.h)}:${p2(q.mi)}`
 }
 /** datetime-local 值（该时区档位的墙钟）→ ms；格式不对 / 年份 < 1000 / 读不出 → NaN */
+export function inputCandidates(v, tzMode = 'local') {
+  const m = RE_DT.exec(String(v ?? '').trim())
+  if (!m || +m[1] < MIN_INPUT_YEAR) return []
+  return wallCandidates(tzMode, +m[1], +m[2], +m[3], +m[4], +m[5], +(m[6] || 0), +((m[7] || '').padEnd(3, '0')))
+}
 export function parseInput(v, tzMode = 'local') {
-  const m = RE_DT.exec(String(v == null ? '' : v).trim())
-  if (!m || +m[1] < MIN_INPUT_YEAR) return NaN
-  const t = tzToMs(tzMode, +m[1], +m[2], +m[3], +m[4], +m[5], m[6] ? +m[6] : 0)
-  return Number.isFinite(t) ? t : NaN
+  const times = inputCandidates(v, tzMode)
+  return times.length === 1 ? times[0] : NaN
 }
 /** 结束时刻 = 起始 + 时长（h）；无效 NaN */
 export function endFromHours(t0, hours) {

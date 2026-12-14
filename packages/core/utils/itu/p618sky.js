@@ -50,9 +50,11 @@ function skyNoise(q) {
   const g = Math.max(0, Number(q.A_G) || 0);
   const c = Math.max(0, Number(q.A_C) || 0);
   const r = Math.max(0, Number(q.A_R) || 0);
-  const Tmr = Number.isFinite(q.Tmr) ? q.Tmr : meanRadiatingTemp(q.Ts);
-  const clear = skyNoiseTemp(g, Tmr);
-  const cloudy = skyNoiseTemp(g + c, Tmr);
+  // P.618 §3 (70) 只适用于晴天、云天。雨天无当地辐射温度时采用 275 K。
+  const dryTmr = Number.isFinite(q.Tmr) ? q.Tmr : meanRadiatingTemp(q.Ts);
+  const Tmr = r > 0 && !Number.isFinite(q.Tmr) ? T_MR_DEFAULT : dryTmr;
+  const clear = skyNoiseTemp(g, dryTmr);
+  const cloudy = skyNoiseTemp(g + c, dryTmr);
   const total = skyNoiseTemp(g + c + r, Tmr);
   return { Tmr, clear, cloudy, total, cloud: cloudy - clear, rain: total - cloudy, precip: total - clear };
 }

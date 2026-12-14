@@ -213,12 +213,15 @@ function buildUpHopParams(chain, es, sat, hop, carrier) {
   lp.centerFrequency = hop.frequency;
   lp.uplinkPolarization = hop.polarization || 'V';
   lp.uplinkTilt = hop.tilt;
+  lp.pathAzimuth = lp.rxPathAzimuth = hop.pathAzimuth;
+  if (sat.orbitClass === 'GSO') lp.uplinkSatLon = num(sat.orbitLongitude ?? sat.orbitPosition);
   lp.distanceMode = 'slantRange';
   lp.slantRange = hop.slantRange;
   lp.minElevation = hop.elevation;
   lp.earthStationLocation = es.name || '';
   lp.longitude = es.longitude;
   lp.latitude = es.latitude;
+  lp.altitudeUnit = chain.altitudeUnit;
   lp.altitude = es.altitude;
   lp.rainRate = es.rainRate;
   lp.uplinkAvailability = es.availability;
@@ -249,14 +252,20 @@ function buildDnHopParams(chain, sat, es, hop, carrier) {
   Object.assign(lp, UP_LINK_DEFAULTS, DL_LINK_DEFAULTS);
   // 下行真参数
   lp.rxCenterFrequency = hop.frequency;
+  sp.orbitInclination = sat.orbitInclination;
+  lp.art21Orbit = sat.orbitClass;
+  lp.art21ApogeeKm = hop.art21ApogeeKm;
   lp.downlinkPolarization = hop.polarization || 'H';
   lp.downlinkTilt = hop.tilt;
+  lp.pathAzimuth = lp.rxPathAzimuth = hop.pathAzimuth;
+  if (sat.orbitClass === 'GSO') lp.downlinkSatLon = num(sat.orbitLongitude ?? sat.orbitPosition);
   lp.rxDistanceMode = 'slantRange';
   lp.rxSlantRange = hop.slantRange;
   lp.rxMinElevation = hop.elevation;
   lp.rxEarthStationLocation = es.name || '';
   lp.rxLongitude = es.longitude;
   lp.rxLatitude = es.latitude;
+  lp.altitudeUnit = chain.altitudeUnit;
   lp.rxAltitude = es.altitude;
   lp.rxRainRate = es.rainRate;
   lp.rxDownlinkAvailability = es.availability;
@@ -793,6 +802,10 @@ function computeLinkChain(chain) {
   // 系统可用度 = 各星地跳站址可用度 × 各星间跳指定可用度（独立假设；旧数据星间默认 100%）
   let availPct = null;
   for (const rec of hops) {
+    if ((rec.type === 'up' || rec.type === 'down') && rec.availability === 100) {
+      availPct = null;
+      break;
+    }
     if (rec.availability === null || rec.availability === undefined) continue;
     availPct = (availPct === null) ? rec.availability : (availPct * rec.availability / 100);
   }
@@ -812,6 +825,7 @@ function computeLinkChain(chain) {
   delayMs += procMs;
 
   // ============ 出参（字符串，toFixed 口径与现有引擎一致）============
+  const shortOutage = availPct > 99.999 && availPct < 100;
   const data = {
     linkType: 'chain',
     nodeCount: N,
@@ -826,8 +840,8 @@ function computeLinkChain(chain) {
     e2eDelayResult: fx(delayMs, 3),
     procDelayResult: fx(procMs, 3),
     propDelayResult: fx(delayMs - procMs, 3),
-    interruptionMinutes: availPct === null ? '' : fx((100 - availPct) / 100 * 365.25 * 24 * 60, 2),
-    interruptionHours: availPct === null ? '' : fx((100 - availPct) / 100 * 365.25 * 24, 2),
+    interruptionMinutes: availPct === null ? '' : fx((100 - availPct) / 100 * 365.25 * 24 * 60, shortOutage ? 5 : 2),
+    interruptionHours: availPct === null ? '' : fx((100 - availPct) / 100 * 365.25 * 24, shortOutage ? 7 : 2),
     // 载波体制回显（首段体制，取自其射频 hop 的引擎出参；逐段体制另见 carriers[]）
     RXnoiseBW: fx(noiseBWdB, 2),
     // 端到端 BER（各段设计值之和；比特透传，误码不可恢复）
@@ -885,6 +899,7 @@ function computeLinkChain(chain) {
       fslResult: fx(r.fsl, 2),
       ...(r.type === 'up' || r.type === 'down' ? { propagation: {
         AO: r.oxygen, AW: r.water, AG: r.atm, AC: r.cloud, AR: r.rain, AS: r.scint,
+        tau:r.tau, XPD:r.rainXPD, xpdStatus:r.xpdStatus, xpdBoundP:r.xpdBoundP, extrapolated:r.extrapolated,
         AT: r.totalAtten, totalPathLoss: r.fsl + r.totalAtten + r.misc
       } } : {}),
       oxygenResult: fx(r.oxygen, 4), waterResult: fx(r.water, 4),
@@ -1112,13 +1127,14 @@ function probeUpHop(chain, es, sat, hop, carrier) {
     fsl: numOr(d.uplinkFSLResult, 0),
     oxygen: d.uplinkOxygenAttenuationResult, water: d.uplinkWaterVapourAttenuationResult,
     atm: numOr(d.uplinkAtmosphericAttenuationResult, 0),
-    rain: numOr(d.uplinkRainAttenuation, 0),
+    rain: num(d.uplinkRainAttenuation),
     cloud: numOr(d.uplinkCloudAttenuation, 0),
     misc: numOr(d.uplinkMiscLossResult, 0),
     gtSat: numOr(d.satelliteGTResult, 0),
     gtDeg: 0,
     effXpol: num(d.effectiveXpolUplinkFactorResult),
-    rainXPD: num(d.uplinkRainXPDResult),
+    rainXPD: num(d.uplinkRainXPDResult), tau:num(d.uplinkTiltResult),
+    xpdStatus:d.uplinkRainXpdStatus, xpdBoundP:num(d.uplinkXpdBoundPResult), extrapolated:d.uplinkRainExtrapolated,
     totalAtten: num(d.uplinkTotalAttenuationResult),
     scint: num(d.uplinkScintillationResult),
     availability: num(d.uplinkAvailabilityResult),
@@ -1141,7 +1157,7 @@ function probeDnHop(chain, sat, es, hop, carrier) {
     fsl: numOr(d.downlinkFSLResult, 0),
     oxygen: d.downlinkOxygenAttenuationResult, water: d.downlinkWaterVapourAttenuationResult,
     atm: numOr(d.downlinkAtmosphericAttenuationResult, 0),
-    rain: numOr(d.downlinkRainAttenuationResult, 0),
+    rain: num(d.downlinkRainAttenuationResult),
     cloud: numOr(d.downlinkCloudAttenuation, 0),
     misc: numOr(d.downlinkMiscLossResult, 0),
     gt: numOr(d.gOverTeResult, 0),
@@ -1158,7 +1174,8 @@ function probeDnHop(chain, sat, es, hop, carrier) {
     rainNoiseTemp: num(d.rainNoiseTempResult),
     cloudNoiseTemp: num(d.cloudNoiseTempResult),
     effXpol: num(d.effectiveXpolDownlinkFactorResult),
-    rainXPD: num(d.downlinkRainXPDResult),
+    rainXPD: num(d.downlinkRainXPDResult), tau:num(d.downlinkTiltResult),
+    xpdStatus:d.downlinkRainXpdStatus, xpdBoundP:num(d.downlinkXpdBoundPResult), extrapolated:d.downlinkRainExtrapolated,
     totalAtten: num(d.downlinkTotalAttenuationResult),
     scint: num(d.downlinkScintillationResult),
     availability: num(d.downlinkAvailabilityResult),

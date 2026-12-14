@@ -1,0 +1,7 @@
+stk.v.8.0
+BEGIN IntervalList
+DateUnitAbrv UTCG
+BEGIN Intervals
+"18 Aug 2026 23:59:57.000" "19 Aug 2026 00:01:10.155"
+END Intervals
+END IntervalList

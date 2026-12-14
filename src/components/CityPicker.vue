@@ -2,7 +2,7 @@
 // 选点对话框 —— 对齐 SATSOFT「Add Cities from Database」：左栏选国家 / 省份，右栏列该组全部条目，勾选后一次加入。
 // 一份组件三处用：性能指标表 / 气象指标表的「典型城市」（GroundPerfWin / MetTableWin），
 // 链路预算三窗 + 雨衰页 StationGrid 的「导入站址」（附加「标记」分区：点标记 / 地球站 / 航迹），
-// 端到端窗口站名旁的「典型城市…」（single：点一行即选定并关闭）。
+// 端到端窗口站名旁的「选择站址」（地图分组置顶，单选后关闭）。
 // 城市库全量分层：中国按省份、国际按国家（core.listCitiesGrouped，经 window.api.linkBudget.cityGroups）。
 // 搜索框走 core.searchCities（城市名 / 省份 / 拼音首字母 / 英文名 / 国家名），结果跨组列出并标出所属组；
 // 宿主附加分区的条目在本地按名字过滤，与城市命中并列。
@@ -27,6 +27,7 @@ const props = defineProps({
   // 城市库之外的附加分区，排在「中国 / 国际」之后：
   //   [{ label, labelEn, groups: [{ id, name, nameEn, items: [{ id, name, lon, lat, sub? }] }] }]
   extra: { type: Array, default: () => [] },
+  siteMode: Boolean,
   // 单选：无勾选框，点一行即 add([条目]) 并 close
   single: { type: Boolean, default: false },
   // 页脚附加读数（宿主的运行时数据，如「本次已加 N 行」）
@@ -60,7 +61,7 @@ const extraGroups = computed(() => {
   const out = []
   props.extra.forEach((s, si) => (s.groups || []).forEach((g) => {
     const items = (g.items || []).filter((it) => Number.isFinite(Number(it.lon)) && Number.isFinite(Number(it.lat)))
-    if (items.length) out.push({ id: 'x' + si + ':' + g.id, sec: 'x' + si, name: g.name, nameEn: g.nameEn || g.name, items })
+    if (items.length || props.siteMode) out.push({ id: 'x' + si + ':' + g.id, sec: 'x' + si, name: g.name, nameEn: g.nameEn || g.name, items })
   }))
   return out
 })
@@ -70,13 +71,14 @@ const groupById = computed(() => new Map(allGroups.value.map((g) => [g.id, g])))
 const sections = computed(() => {
   const out = []
   const cn = cityGroups.value.filter((g) => g.sec === 'cn'), intl = cityGroups.value.filter((g) => g.sec === 'intl')
-  if (cn.length) out.push({ key: 'cn', label: '中国', labelEn: 'China', groups: cn })
-  if (intl.length) out.push({ key: 'intl', label: '国际', labelEn: 'International', groups: intl })
+  const cities = []
+  if (cn.length) cities.push({ key: 'cn', label: '中国', labelEn: 'China', groups: cn })
+  if (intl.length) cities.push({ key: 'intl', label: '国际', labelEn: 'International', groups: intl })
   props.extra.forEach((s, si) => {
     const gs = extraGroups.value.filter((g) => g.sec === 'x' + si)
     if (gs.length) out.push({ key: 'x' + si, label: s.label, labelEn: s.labelEn || s.label, groups: gs })
   })
-  return out
+  return props.siteMode ? [...out, ...cities] : [...cities, ...out]
 })
 // 组内条目归一：{ id, name, sub, lon, lat, src, gid }。城市名按界面语言取（cityName 不是响应式的，换语言重算一遍）
 const langTick = ref(0)
@@ -113,11 +115,12 @@ function localCityHits(s) {
 }
 watch(q, (v) => {
   clearTimeout(timer)
+  const mine = ++seq
+  cityHits.value = []
   const s = String(v || '').trim()
-  if (!s) { cityHits.value = []; busy.value = false; seq++; return }
+  if (!s) { busy.value = false; return }
   busy.value = true
   timer = setTimeout(async () => {
-    const mine = ++seq
     let r = null
     try { r = api && api.searchCities ? await api.searchCities(s) : null } catch { r = null }
     if (mine !== seq) return
@@ -139,7 +142,9 @@ const extraHits = computed(() => {
 
 // ===== 右栏：当前组（或搜索结果）的条目，多选 =====
 const rows = computed(() => {
-  const src = searching.value ? [...cityHits.value, ...extraHits.value] : (groupItems.value.get(cur.value) || [])
+  const src = searching.value
+    ? (props.siteMode ? [...extraHits.value, ...cityHits.value] : [...cityHits.value, ...extraHits.value])
+    : (groupItems.value.get(cur.value) || [])
   return src.map((it, i) => ({ ...it, seq: i + 1, had: !!props.has(it.lon, it.lat), grp: searching.value ? groupLabel(groupById.value.get(it.gid)) : '' }))
 })
 const sel = ref(new Set())       // 跨组保留的勾选集（条目 id）
@@ -206,14 +211,16 @@ function onSearchKey(e) {
   if (searching.value) { const r = rows.value.find((x) => !x.had || props.dup); if (r) addOne(r) }
 }
 // 外壳是 AppDialog（Esc 关且判输入法组字、点遮罩不关、打开聚焦搜索框）；常压在别的对话框之上开，z 取 pop 档
-const fx = (v) => Number(v).toFixed(2)
+const fx = (v) => Number(v).toFixed(props.siteMode ? 4 : 2)
+const siteCount = n => byLang(n + ' 个站址', n + (n === 1 ? ' site' : ' sites'))
 </script>
 
 <template>
   <AppDialog :title="title" :width="width" flush layer="pop" initial-focus=".cpk-q" @close="emit('close')">
       <template v-if="$slots.head" #head><span class="cpk-head"><slot name="head" /></span></template>
       <div class="cpk-body">
-        <input ref="inputEl" class="cpk-q search-field" v-model="q" placeholder="搜索：城市名 / 省份 / 拼音首字母 / 英文名 / 国家" @keydown="onSearchKey" />
+        <input ref="inputEl" class="cpk-q search-field" v-model="q"
+               :placeholder="siteMode ? byLang('搜索城市、标记、地球站、航迹或多边形', 'Search cities, points, stations, tracks or polygons') : '搜索：城市名 / 省份 / 拼音首字母 / 英文名 / 国家'" @keydown="onSearchKey" />
         <slot name="bar" />
         <div class="cpk-panes">
           <!-- 左：分区 → 国家 / 省份 / 宿主组 -->
@@ -231,9 +238,9 @@ const fx = (v) => Number(v).toFixed(2)
           <!-- 右：该组（或搜索结果）的条目，多选 -->
           <div class="cpk-right">
             <div class="cpk-rh">
-              <span v-if="searching" class="cpk-rt">{{ busy ? '搜索中…' : `命中 ${rows.length} 座` }}</span>
+              <span v-if="searching" class="cpk-rt">{{ busy ? '搜索中…' : siteMode ? byLang('搜索结果', 'Search results') : `命中 ${rows.length} 座` }}</span>
               <span v-else-if="curGroup" class="cpk-rt" data-i18n-skip>{{ groupLabel(curGroup) }}</span>
-              <span class="cpk-cnt">{{ rows.length }} 座</span>
+              <span class="cpk-cnt">{{ siteMode ? siteCount(rows.length) : rows.length + ' 座' }}</span>
             </div>
             <div ref="listEl" class="cpk-list" :class="{ painting: L.painting.value, single }" tabindex="0"
                  :title="single ? '点一行即选定 · ↑↓ 移动 · Enter 选定' : tableCities ? '点一行翻勾选 · 按住拖＝刷选一片 · Shift 点＝连选一段 · Ctrl+A 全选' : '点一行翻勾选 · 按住拖＝刷选一片 · Shift 点＝连选一段 · Ctrl+A 全选 · 双击＝直接加入该城市'" @keydown="onListKey">
@@ -246,13 +253,15 @@ const fx = (v) => Number(v).toFixed(2)
                    @mousedown="onRowDown($event, i)" @click="onRowClick(r)" @dblclick="!single && addOne(r)">
                 <input v-if="!single" type="checkbox" :checked="L.isOn(r.id)" :disabled="r.had && !dup" />
                 <span class="cpk-seq">{{ r.seq }}</span>
+                <slot name="symbol" :item="r.src" />
                 <span class="cpk-nm" :title="r.name" data-i18n-skip>{{ r.name }}<em v-if="r.sub" class="cpk-sub">{{ r.sub }}</em></span>
                 <span v-if="r.grp" class="cpk-tag" data-i18n-skip>{{ r.grp }}</span>
                 <span class="cpk-ll" data-i18n-skip>{{ fx(r.lon) }}, {{ fx(r.lat) }}</span>
                 <slot name="row" :item="r.src" :row="r" />
                 <span v-if="r.had" class="cpk-had">已添加</span>
               </div>
-              <div v-if="!rows.length" class="cpk-empty">{{ searching ? (busy ? '搜索中…' : '无匹配城市。') : (loading ? '加载中…' : '该组暂无城市。') }}</div>
+              <div v-if="!rows.length && siteMode" class="cpk-empty">{{ busy || loading ? '加载中…' : searching ? byLang('无匹配站址。', 'No matching sites.') : byLang('暂无站址。', 'No sites.') }}</div>
+              <div v-else-if="!rows.length" class="cpk-empty">{{ searching ? (busy ? '搜索中…' : '无匹配城市。') : (loading ? '加载中…' : '该组暂无城市。') }}</div>
             </div>
           </div>
         </div>
@@ -263,7 +272,7 @@ const fx = (v) => Number(v).toFixed(2)
           <div v-if="selCount"><b>{{ byLang('本次已选', 'Selected') }}</b><span data-i18n-skip>{{ selectedItems.map(it => it.name).join(byLang('、', ', ')) }}</span></div>
         </div>
         <span class="adlg-ft-l">
-          <span class="cpk-cnt">{{ single ? `${total} 座` : `${total} 座 · 已选 ${selCount} 座` }}</span>
+          <span class="cpk-cnt">{{ siteMode ? siteCount(total) : single ? `${total} 座` : `${total} 座 · 已选 ${selCount} 座` }}</span>
           <span v-if="note" class="cpk-cnt cpk-note">{{ note }}</span>
         </span>
         <button v-if="!single && !tableCities" type="button" class="btn" :disabled="!selCount" title="把勾选的城市加入列表（跨组的勾选一并加入）" @click="addSelected">添加所选<template v-if="selCount">（{{ selCount }}）</template></button>

@@ -1,6 +1,7 @@
 // 标记批量表格（Excel 模块）数据模型：点标记 / 地球站 / 航迹航点三套可编辑网格的增删改 + 批量粘贴 + 撤销重做。
 // 与「链路预算性能表」同款交互内核（useGridSelect），此处只提供数据侧 CRUD/解析——渲染/命中/键盘交给 useGridSelect。
 // 三套数据仍是页面里的 points / stations / trajectories 三个 ref（本模块受注入的引用，改后调 sync 落盘+推图）。
+import { metreHeader, kmToMetres } from '../../shared/altitudeUnits.js'
 import { ref } from 'vue'
 import { sheetToRecords, sheetToTsv, safeSheetName } from '../../shared/gridXlsx.js'
 import { lonLatPasteKeys } from '../../shared/pasteLonLat.js'
@@ -53,7 +54,7 @@ function parseWpLines(text, newId, opt = {}) {
     const s = line.trim(); if (!s) continue
     const c = splitCells(s); if (c.length < 2) continue
     const h = headerMap(c)
-    if (h) { head = h; continue }
+    if (h) { head = h; head.inMetres = metreHeader(c[h.altM]); continue }
     let lon, lat, alt = null, tt = null
     if (head) {
       lon = num(c[head.lon]); lat = num(c[head.lat])
@@ -67,7 +68,7 @@ function parseWpLines(text, newId, opt = {}) {
     } else { lon = num(c[c.length - 2]); lat = num(c[c.length - 1]) }
     if (lon == null || lat == null) continue
     const p = { id: newId(), lat, lon }
-    const a = num(alt)
+    const a = head?.inMetres ? num(alt) : kmToMetres(num(alt))
     if (okWpAlt(a)) p.altM = a
     if (tt != null && String(tt).trim() !== '' && typeof opt.parseTime === 'function') {
       const ms = opt.parseTime(String(tt), prevMs)
@@ -82,7 +83,7 @@ function parseWpLines(text, newId, opt = {}) {
 // 航迹工作表的坐标列（必有）；高度 / 时间是可选列（TRAJ_SHEET_OPT_COLS）。导出时另带四列推算读数，导入时忽略
 export const TRAJ_SHEET_COLS = [{ key: 'lon', label: '经度' }, { key: 'lat', label: '纬度' }]
 export const TRAJ_SHEET_OPT_COLS = [
-  { key: 'altM', label: '高度', unit: 'm', alias: ['alt', 'altitude'] },
+  { key: 'altM', label: '高度', unit: 'km', alias: ['alt', 'altitude'] },
   { key: 'tMs', label: '时间', alias: ['时刻', 'time'] }
 ]
 // 说明行里的钉点清单（本平台导出时写：定时 = 时刻是用户定的航点、定高 = 高度是用户定的航点，按【坐标有效的航点】从 1 数）。
@@ -183,7 +184,7 @@ export function trajsFromSheets(sheets, opts = {}) {
         if (lon == null || lat == null) continue
         j++
         const p = { id: mkId(), lat, lon }
-        const a = num(rec.altM)
+        const a = kmToMetres(num(rec.altM))
         if (okWpAlt(a) && (!pinA || pinA.includes(j))) p.altM = a
         if (parseTime && rec.tMs != null && String(rec.tMs).trim() !== '') {
           const ms = parseTime(String(rec.tMs), prevMs)
@@ -376,7 +377,7 @@ export function useMarkerTable({ points, stations, trajectories, newId, sync, pa
     const blank = val == null || String(val).trim() === ''
     if (key === 'altM') {
       if (blank) { delete p.altM; return }
-      const a = num(val)
+      const a = kmToMetres(num(val))
       if (okWpAlt(a)) p.altM = a
       return
     }

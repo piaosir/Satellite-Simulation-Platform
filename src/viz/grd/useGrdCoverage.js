@@ -4,6 +4,9 @@
 import { ref, reactive, watch, nextTick } from 'vue'
 import { reportError } from '../../shared/reportError.js'
 import { errText } from '../../shared/errText.js'
+import { useContourSchemes } from './useContourSchemes.js'
+import { createCoverageCapture } from './captureAntennas.js'
+import { generatorOf, defaultGenerator } from './contourScheme.js'
 import { parseGrd } from './parse.js'
 import { sniffPatternFormat, foreignPatternToGrd } from './patFormats.js'
 import { numericLabelGroup } from './contourLabels.js'
@@ -137,7 +140,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     fill: false, alpha: 0.78, line: true, lineWidth: 1.6, lineStyle: 'solid', lineAlpha: 1,   // 默认不填充（多天线/多星叠加时按需逐个开启）；alpha 只管填充，lineAlpha 只管等值线
     // ctype（SATSOFT Contour Type）：rel 相对峰值 | relInput 相对输入值(refDb) | abs 绝对。
     // labelAbs：相对档时数值标签印【绝对 dB】（SATSOFT 的 relative dB w/ absolute levels 两档）。
-    ctype: 'abs', refDb: 0, labelAbs: false, levels: defaultLevels(),
+    ctype: 'abs', refDb: 0, labelAbs: false, levels: defaultLevels(), generator: defaultGenerator({ ctype: 'abs' }),
     pol: 'RSS', gainOffset: 0, pathLoss: 'none', whitDens: 1,   // whitDens：Whittaker 插值密度，1 = 关（见 whittaker.js）
     boreType: 'azel', boreLon: null, boreLat: 0, boreAz: 0, boreEl: 0, yaw: 0,
     boreSat: null, boreSatName: '',   // 对星指向（boreType='sat'/'satoff'）的目标星身份 + 显示名
@@ -570,9 +573,9 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
       beamsToPlot: [0], beamNames: {}, levels: defaultLevels(peakDb) }
   }
   // 老存档缺 boreMount / boreManual（二期之前的 cfg）：按 PA 直赋会装成 undefined，这里就地补成空串 / 'azel'
-  function applySettings(cfg) { if (!cfg) return; for (const k of PA) s[k] = cfg[k]; if (typeof s.boreMount !== 'string') s.boreMount = ''; if (!s.boreManual || s.boreManual === 'att') s.boreManual = 'azel'; if (!Number.isFinite(s.lineAlpha)) s.lineAlpha = 1; if (!s.lineStyle) s.lineStyle = 'solid'; if (!Number.isFinite(s.refDb)) s.refDb = 0; s.labelAbs = !!s.labelAbs; s.whitDens = clampDensity(s.whitDens); s.levels = copyLevels(cfg.levels || defaultLevels()); s.beamsToPlot = (cfg.beamsToPlot || []).slice(); s.beamNames = { ...(cfg.beamNames || {}) } }
+  function applySettings(cfg) { if (!cfg) return; s.generator = generatorOf(cfg, antMeta()?.peakDb); for (const k of PA) s[k] = cfg[k]; if (typeof s.boreMount !== 'string') s.boreMount = ''; if (!s.boreManual || s.boreManual === 'att') s.boreManual = 'azel'; if (!Number.isFinite(s.lineAlpha)) s.lineAlpha = 1; if (!s.lineStyle) s.lineStyle = 'solid'; if (!Number.isFinite(s.refDb)) s.refDb = 0; s.labelAbs = !!s.labelAbs; s.whitDens = clampDensity(s.whitDens); s.levels = copyLevels(cfg.levels || defaultLevels()); s.beamsToPlot = (cfg.beamsToPlot || []).slice(); s.beamNames = { ...(cfg.beamNames || {}) } }
   // 设置序列化（深拷贝 levels/beamsToPlot/beamNames/keptSets），供 getState 回存每个天线
-  function serializeCfg(st) { return { ...st, levels: copyLevels(st.levels || []), beamsToPlot: (st.beamsToPlot || [0]).slice(), beamNames: { ...(st.beamNames || {}) }, keptSets: Array.isArray(st.keptSets) ? st.keptSets.slice() : null } }
+  function serializeCfg(st) { return { ...st, ...(st.generator && { generator: { ...st.generator } }), levels: copyLevels(st.levels || []), beamsToPlot: (st.beamsToPlot || [0]).slice(), beamNames: { ...(st.beamNames || {}) }, keptSets: Array.isArray(st.keptSets) ? st.keptSets.slice() : null } }
   // 把存档 cfg 合到该天线一份完整 settings（缺省字段以 meta 默认补齐）
   function mergeCfg(meta, cfg) {
     return { ...defaultSettings(meta.satLon, meta.satLat || 0, meta.peakDb), ...cfg,
@@ -583,67 +586,47 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
   // 载入时按存档的「保留波束」裁剪 c.beams（波束删除功能持久化）：keptSets = 存活波束在【原始 GRD set 顺序】
   // 里的下标（升序）。此刻 c.beams 是刚从原始 GRD 全量重建（原始 set 顺序），据此过滤即还原删除后的紧凑波束
   // 数组；之后 beamsToPlot/beamNames 都以紧凑下标存取，与裁剪结果一一对应。单波束/无删除记录不动。
-  function applyKeptSets(c) {
+  function applyKeptSets(c, updateTree = true) {
     const keep = c.settings && c.settings.keptSets
     if (!Array.isArray(keep) || !keep.length) return       // 无删除记录：全量保留
     if (keep.length >= (c.beams || []).length) return       // 无需裁剪（已全量或数不符，兜底不动）
     const kept = keep.map((i) => c.beams[i]).filter(Boolean)
     if (!kept.length || kept.length === c.beams.length) return
-    c.beams = kept
-    c.meta.beams = kept.length
-    const best = kept.reduce((a, b) => (b.peakDb > a.peakDb ? b : a), kept[0])
-    c.meta.peakDb = best.peakDb; if (best.peak) c.meta.peak = best.peak
-    const node = sats.value.find((x) => x.folder === c.meta.folder)
-    const a = node && node.antennas.find((x) => x.name === c.meta.name)
-    if (a) { a.beams = kept.length; a.peakDb = best.peakDb; if (best.peak) a.peak = best.peak }
-    beamsRev.value++   // 若该天线正被面板展示，波束列表随裁剪即时刷新
+    replaceBeams(c, kept, updateTree)
+  }
+  function replaceBeams(c, beams, updateTree = true) {
+    const a = updateTree && findAnt(keyOf(c.meta.folder, c.meta.name))?.a
+    // 仅在原文件未落盘且没有解析记录时保留内存原场。正常导入的大文件删束后仍可释放数组。
+    if (a && !a.file && !c.rec && beams.length < c.beams.length) c.originalBeams ??= c.beams
+    c.beams = beams
+    const best = beams.reduce((a, b) => b.peakDb > a.peakDb ? b : a)
+    const stats = { beams: beams.length, peakDb: best.peakDb, peak: best.peak }
+    Object.assign(c.meta, stats)
+    if (!updateTree) return
+    if (a) Object.assign(a, stats)
+    beamsRev.value++
   }
   // 天线一经加载即套用其待恢复设置（若有），并移出 pending（此后由 cache 接管、getState 从 cache 取最新）
+  function restoreConfig(c, cfg, ops, key) {
+    if (cfg) {
+      c.settings = mergeCfg(c.meta, cfg)
+      applyKeptSets(c, !!key)
+      const nb = (c.beams || []).length
+      c.settings.beamsToPlot = (c.settings.beamsToPlot || []).filter((i) => i < nb)
+    }
+    schemes.replay(c.settings, ops, key)
+  }
   function applyPendingCfg(key) {
-    const cfg = pendingCfgs.get(key); if (!cfg) return
     const c = cache.get(key); if (!c || !c.meta) return
-    c.settings = mergeCfg(c.meta, cfg)
-    applyKeptSets(c)   // 先按存档「保留波束」裁剪 c.beams，再据裁剪后的波束数做越界保护
-    const nb = (c.beams || []).length
-    c.settings.beamsToPlot = (c.settings.beamsToPlot || []).filter((i) => i < nb)   // 波束数变化越界保护
+    restoreConfig(c, pendingCfgs.get(key), schemes.getDeferred(key), key)
     pendingCfgs.delete(key)
   }
   let _muteSync = false
-  // ---- 等值线方案（SATSOFT Apply to Antennas / Save to File / Load from File）----
-  // 方案 = 一根天线里【与指向、与选波束无关】的那部分设置 + 三类标签的全局显示设置。
-  // 不含 beamsToPlot 与任何指向字段：换一根天线用的是同一套档位与样式，选哪些波束、指哪儿各归各的。
-  const SCHEME_KEYS = ['ctype', 'refDb', 'labelAbs', 'pol', 'gainOffset', 'pathLoss', 'whitDens', 'fill', 'line', 'lineWidth', 'lineStyle', 'lineAlpha', 'alpha']
-  const SCHEME_DISP = ['showVal', 'valSize', 'valColor', 'labelMode', 'labelGap', 'labelWithName', 'fontBold', 'showName', 'nameSize', 'nameColor', 'showPeak', 'peakSize', 'peakColor']
-  function schemeOf() {
-    const o = { kind: 'satsim.grd.contours', v: 1, levels: copyLevels(s.levels), disp: {} }
-    for (const k of SCHEME_KEYS) o[k] = s[k]
-    for (const k of SCHEME_DISP) o.disp[k] = s[k]
-    return o
-  }
-  // 载入方案：缺的键保持现状（老方案文件照样能用）
-  function applyScheme(o) {
-    if (!o || typeof o !== 'object') return false
-    for (const k of SCHEME_KEYS) if (o[k] !== undefined && o[k] !== null) s[k] = o[k]
-    if (Array.isArray(o.levels) && o.levels.length) s.levels = copyLevels(o.levels)
-    if (o.disp) for (const k of SCHEME_DISP) if (o.disp[k] != null) s[k] = o.disp[k]
-    persistActive(); recompute()
-    return true
-  }
-  // 当前方案套到其它天线：已加载的写 cache.settings，未加载的写 pending 存档；返回套中的天线数
-  function applySchemeTo(keys) {
-    const o = schemeOf()
-    let n = 0
-    for (const key of (keys || [])) {
-      if (key === active.value) continue
-      const c = cache.get(key)
-      const cfg = (c && c.settings) || pendingCfgs.get(key)
-      if (!cfg) continue
-      for (const k of SCHEME_KEYS) cfg[k] = o[k]
-      cfg.levels = copyLevels(o.levels)
-      n++
-    }
-    if (n) recompute()
-    return n
+  function activeSettings(key, cfg) {
+    if (key !== active.value) return cfg
+    const value = { ...cfg }
+    for (const k of PA) value[k] = s[k]
+    return serializeCfg({ ...value, generator: s.generator, levels: s.levels, beamsToPlot: s.beamsToPlot, beamNames: s.beamNames })
   }
   // 全部天线（含未加载）：[{ key, sat, ant }]，供「应用到其它天线」的勾选列表
   function antList() {
@@ -667,6 +650,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     for (const k of POINT_KEYS) if (!Object.is(c.settings[k], s[k])) { ptMoved = true; break }
     for (const k of PA) c.settings[k] = s[k]
     if (ptMoved) bumpPointRev(c.settings)
+    c.settings.generator = generatorOf(s, c.meta.peakDb)
     c.settings.levels = copyLevels(s.levels)
     c.settings.beamsToPlot = s.beamsToPlot.slice()
     c.settings.beamNames = { ...s.beamNames }
@@ -680,6 +664,9 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
   const isActive = (folder, name) => active.value === keyOf(folder, name)
   const antMeta = () => { const c = cache.get(active.value); return c && c.meta }
   const activeName = () => active.value ? active.value.split('|')[1] : ''
+  const schemes = useContourSchemes({ s, active, cache, pendingCfgs, antList, levelsFromValues,
+    copyLevels, antMeta, ensureAntLoaded, recompute, activeSettings })
+  const { schemeRev, schemePhysicsRev, canUndoScheme, schemeOf, readScheme, applyScheme, applySchemeTo, undoScheme } = schemes
   const beamsCount = () => { const m = antMeta(); return m ? m.beams : 0 }
   const toF32 = (a) => Float32Array.from(a, (v) => (v == null ? NaN : v))
 
@@ -775,20 +762,12 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     let newPlot = (c.settings.beamsToPlot || []).filter((i) => pos.has(i)).map((i) => pos.get(i)).sort((a, b) => a - b)
     if (newBeams.length === 1) newPlot = [0]     // 只剩单波束：默认绘制它（列表仍显示，可改名/看原始序号，也可取消勾选）
     // 落库：c.beams / keptSets / meta / 树节点
-    c.beams = newBeams
     c.settings.keptSets = newKept
-    c.meta.beams = newBeams.length
-    const best = newBeams.reduce((a, b) => (b.peakDb > a.peakDb ? b : a), newBeams[0])
-    c.meta.peakDb = best.peakDb; if (best.peak) c.meta.peak = best.peak
-    const [folder, nm] = active.value.split('|')
-    const node = sats.value.find((x) => x.folder === folder)
-    const a = node && node.antennas.find((x) => x.name === nm)
-    if (a) { a.beams = newBeams.length; a.peakDb = best.peakDb; if (best.peak) a.peak = best.peak }
+    replaceBeams(c, newBeams)
     sats.value = [...sats.value]                 // 触发卫星树响应式刷新（波束数/峰值）
     // 同步面板反应式状态 → 回存 → 重绘（_muteSync 避免赋值途中被 watcher 提前回存）
     _muteSync = true; s.beamNames = { ...newNames }; s.beamsToPlot = newPlot.slice(); _muteSync = false
     persistActive()
-    beamsRev.value++   // 驱动波束列表/波束数即时刷新（cache 非响应式）
     recompute()   // 筛选词保留：filteredBeams 按新列表自动刷新，便于连续删除
   }
   // 单个删除（波束行尾小×）
@@ -928,9 +907,9 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
   // 独立仰角线：与「卫星」脱钩的最小节点——只画等仰角环，不显示图标/卫星名，不挂天线。
   // 复用同一棵 sats 树（渲染/存档/实时刷新全部现成），kind:'elevline' 只影响树行 UI 与编辑弹窗走哪条。
   function addElevLine(draft) {
-    const folder = genFolder(draft.satName || draft.name || '仰角线')
+    const folder = genFolder(draft.satName || draft.name || '等仰角线')
     const node = {
-      folder, satName: (draft.satName || draft.name || '仰角线').trim() || '仰角线',
+      folder, satName: (draft.satName || draft.name || '等仰角线').trim() || '等仰角线',
       kind: 'elevline',
       lon: Number(draft.lon) || 0, lat: Number(draft.lat) || 0, altKm: Number(draft.altKm) || GEO_ALT,
       noradId: null, elements: null,
@@ -962,7 +941,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     for (const a of n.antennas) {
       const k = keyOf(folder, a.name)
       if (a.imported && a.file) { cancelAnWrite(a.file); try { window.api.coverageGrd.remove(a.file) } catch { /* ignore */ } }
-      cache.delete(k); pendingCfgs.delete(k)
+      cache.delete(k); pendingCfgs.delete(k); schemes.remove(k)
       selected.value = selected.value.filter((x) => x !== k)
       if (active.value === k) active.value = ''
       gone.push(k)
@@ -980,7 +959,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     const tgt = sat.antennas.find((a) => a.name === name)
     if (tgt && tgt.imported && tgt.file) { cancelAnWrite(tgt.file); try { window.api.coverageGrd.remove(tgt.file) } catch { /* ignore */ } }
     sat.antennas = sat.antennas.filter((a) => a.name !== name)
-    cache.delete(key); pendingCfgs.delete(key); loadErrors.delete(key)
+    cache.delete(key); pendingCfgs.delete(key); schemes.remove(key); loadErrors.delete(key)
     selected.value = selected.value.filter((k) => k !== key)
     if (active.value === key) { active.value = selected.value[0] || ''; loadActive() }
     emitTreeKeys({ type: 'remove', keys: [key] })
@@ -998,6 +977,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     const oldKey = keyOf(folder, oldName), newKey = keyOf(folder, nm)
     a.name = nm
     const c = cache.get(oldKey); if (c) { if (c.meta) c.meta.name = nm; cache.delete(oldKey); cache.set(newKey, c) }
+    schemes.rename(oldKey, newKey)
     if (pendingCfgs.has(oldKey)) { pendingCfgs.set(newKey, pendingCfgs.get(oldKey)); pendingCfgs.delete(oldKey) }   // 迁移未加载天线的存档设置
     selected.value = selected.value.map((k) => (k === oldKey ? newKey : k))
     if (active.value === oldKey) active.value = newKey
@@ -1066,23 +1046,18 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
       }
       return key
     }
-    const raw = await window.api.coverageGrd.get(a.file)
-    const settings = defaultSettings(raw.meta.satLon, raw.meta.satLat || 0, raw.meta.peakDb)
-    // 预置天线自带经纬度 boresight：用经纬度模式载入以原样保留（避免 azel 默认按 az/el=0 归零到星下点）
-    settings.boreType = 'geo'; settings.boreLon = raw.meta.antenna.boreLon; settings.boreLat = raw.meta.antenna.boreLat
-    // 用本地 projectGrid 重投影（而非后端烘焙的 lon/lat），得到地平裕度 vis + 越地平点落到地平，
-    // 这样预置天线也能精确切在 0°仰角线（后端数据无 vis、越地平点为 NaN，会留网格锯齿）。
-    const basis = beamBasis({ satLon: raw.meta.satLon, satLat: raw.meta.satLat || 0, satAlt: raw.meta.satAlt }, settings)
-    const proj = projectGrid(raw.meta.grid, raw.meta.igrid, basis, null, null, true)
-    // 预置天线（后端烘焙）只含单波束 set0，包成统一的 beams[1] 结构
-    const beam0 = { P1: toF32(raw.P1), P2: toF32(raw.P2), grid: raw.meta.grid, proj, peakDb: raw.meta.peakDb, peak: raw.meta.peak }
-    cache.set(key, { meta: { ...raw.meta, beams: 1 }, beams: [beam0], settings })   // 每天线各存全部设置（含指向），数据库式
-    applyPendingCfg(key)   // 套用存档设置（若有），并据此重投影
-    if (cache.get(key).settings !== settings) {   // pending 已套用 → 用恢复后的指向重算投影
-      const c = cache.get(key), basis2 = beamBasis({ satLon: raw.meta.satLon, satLat: raw.meta.satLat || 0, satAlt: raw.meta.satAlt }, c.settings)
-      c.beams[0].proj = projectGrid(raw.meta.grid, raw.meta.igrid, basis2, null, null, true)
-    }
+    const c = presetEntry(await window.api.coverageGrd.get(a.file))
+    cache.set(key, c)
+    applyPendingCfg(key)
+    c.beams[0].proj = projectGrid(c.meta.grid, c.meta.igrid, beamBasis(c.meta, c.settings), null, null, true)
     return key
+  }
+  // 预置天线保留原文件给出的经纬度 boresight，绘图与按需解码共用。
+  function presetEntry(raw) {
+    const settings = defaultSettings(raw.meta.satLon, raw.meta.satLat || 0, raw.meta.peakDb)
+    settings.boreType = 'geo'; settings.boreLon = raw.meta.antenna.boreLon; settings.boreLat = raw.meta.antenna.boreLat
+    const beam = { P1: toF32(raw.P1), P2: toF32(raw.P2), grid: raw.meta.grid, peakDb: raw.meta.peakDb, peak: raw.meta.peak }
+    return { meta: { ...raw.meta, beams: 1 }, beams: [beam], settings }
   }
 
   // 点击天线名 → 仅设为聚焦/编辑对象，不改变其显示状态（显示与否只由勾选框 toggleAnt 控制，两者解耦）
@@ -1256,9 +1231,9 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
   // 线 = 相邻档公共边 → 二者精确重合；地平/接缝裁剪在 bandGeometry 内完成（无需再 clipSegsVisible）。
   // 方向图 dB 只随 极化/增益 变，与指向(投影)无关 → pathLoss='none' 时按 (pol,gain) 缓存到波束上，
   // 拖拽时直接复用，免去每帧整张网格的 log10 重算。pathLoss 依赖斜距(随指向变)，此时照常重算不缓存。
-  function beamField(beam, cfg) {
+  function beamField(beam, cfg, hNadir) {
     const arg = { P1: beam.P1, P2: beam.P2, NX: beam.proj.NX, NY: beam.proj.NY }
-    if (cfg.pathLoss !== 'none') return fieldDb(arg, beam.proj, { pol: cfg.pol, gainOffset: cfg.gainOffset, pathLoss: cfg.pathLoss })
+    if (cfg.pathLoss !== 'none') return fieldDb(arg, beam.proj, { pol: cfg.pol, gainOffset: cfg.gainOffset, pathLoss: cfg.pathLoss, hNadir })
     const cc = beam._fld
     if (cc && cc.pol === cfg.pol && cc.gain === cfg.gainOffset) return cc.field
     const field = fieldDb(arg, beam.proj, { pol: cfg.pol, gainOffset: cfg.gainOffset, pathLoss: 'none' })
@@ -1280,7 +1255,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     for (const bi of plot) { const b = c.beams[bi]; if (b) pts += upsampledPts(b, N) }
     if (pts <= WHIT_BUDGET) return N
     const tag = key + '|' + N + '|' + plot.length
-    if (!_whitWarned.has(tag)) { _whitWarned.add(tag); appAlert(`Whittaker 密度 ${N}：${plot.length} 个波束共 ${(pts / 1e6).toFixed(1)} M 点，超出 ${WHIT_BUDGET / 1e6} M 上限，已按 1 绘制`) }
+    if (!_whitWarned.has(tag)) { _whitWarned.add(tag); appAlert(`Whittaker 插值 ${N} 倍，${plot.length} 个波束共 ${(pts / 1e6).toFixed(1)} M 点，超出 ${WHIT_BUDGET / 1e6} M 上限，已使用原始网格`) }
     return 1
   }
   function beamFor(c, cfg, beam, dens) {
@@ -1368,7 +1343,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
   // glMesh=true：2D 的分带填充走 GPU 网格着色 —— 此时 bandGeometry 只出等值线（省掉逐档裁剪与
   // 全部 Path2D 烘制），fillBands 置空，改送 fieldMesh。3D / 导出 / 投影档 / 无 WebGL2 一切照旧。
   function buildBeamLayer(key, bi, c, cfg, beam, name, glMesh) {
-    const field = beamField(beam, cfg)
+    const field = beamField(beam, cfg, c.meta.satAlt)
     const peakRef = peakOf(beam, field, cfg)
     const lv = absLevels(peakRef, cfg)
     const asc = [...lv].sort((a, b) => a.abs - b.abs)   // 升序档：外圈冷、内圈热（与 jet 配色一致）
@@ -1792,9 +1767,15 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     }
     let changed = false
     for (const a of node.antennas) {
+      const key = keyOf(folder, a.name)
+      const c = cache.get(key)
+      if (c?.meta) {
+        if (moveCoverage(c, key, p)) changed = true
+      } else if (a.imported && pendingCfgs.has(key) && Number.isFinite(a.satLon)) {
+        // 冷天线的指向仍然相对旧星位。与已加载天线走相同换算，不为改星位解码整份 GRD。
+        moveCoverage({ meta: a, settings: pendingCfgs.get(key), beams: [] }, null, p)
+      }
       if (a.imported) { a.satLon = p.lon; a.satLat = p.lat || 0; a.satAlt = p.altKm }
-      const c = cache.get(keyOf(folder, a.name)); if (!c || !c.meta) continue
-      if (moveCoverage(c, keyOf(folder, a.name), p)) changed = true
     }
     if (changed) recompute()
   }
@@ -2214,13 +2195,14 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     }
   }
 
+  const savedPosition = ({ satLon, satLat, satAlt }) => ({ satLon, satLat, satAlt })
   // 缓存：导出/恢复 GRD 面板状态（选中天线 / 聚焦 / 各天线全部设置 / 全局等仰角线）
   function getState() {
     persistActive()
     // 回存【所有已配置天线】的设置（不止当前绘制的）：未加载的沿用 pending 存档，已加载的取 cache 最新。
     // 这样「清除绘图」后 selected 为空，各天线设置仍完整保存到本地，重载即原样恢复。
     const cfgs = {}
-    for (const [key, cfg] of pendingCfgs) cfgs[key] = cfg
+    for (const [key, cfg] of pendingCfgs) cfgs[key] = JSON.parse(JSON.stringify(cfg))
     for (const [key, c] of cache) {
       if (!(c && c.settings)) continue
       // att 档的非聚焦天线：落盘前按此刻的姿态 / 绑定补写一次 attEquiv（宿主的定时写回只管画面上在用的那几根；
@@ -2239,15 +2221,19 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
       // 「AR/XPD 不适用」提示的唯一来源，漏了它重开软件后这两样就一声不吭地退回成「导入」。
       antennas: s.antennas.filter((a) => a.imported && a.file).map((a) => ({
         name: a.name, file: a.file, type: a.type || '', band: a.band || '', beams: a.beams, peakDb: a.peakDb, peak: a.peak,
-        satLon: a.satLon, satLat: a.satLat, satAlt: a.satAlt, imported: true, synth: !!a.synth, analytic: !!a.analytic, src: a.src || ''
+        // tickLive 只更新缓存星位。与指向成对保存，重开时避免重复平移解锁的 geo 指向。
+        ...savedPosition(cache.get(keyOf(s.folder, a.name))?.meta || a),
+        imported: true, synth: !!a.synth, analytic: !!a.analytic, src: a.src || ''
       }))
     }))
     const disp = {}
     for (const k of DISP_KEYS) disp[k] = s[k]
-    return { selected: selected.value.slice(), active: active.value, cfgs, sats: satsState, disp, angleLines: angleLines.getState() }
+    return { selected: selected.value.slice(), active: active.value, cfgs, contourOperations: schemes.snapshot(), sats: satsState, disp, angleLines: angleLines.getState() }
   }
   async function restoreState(st) {
     if (!st) return
+    // 删束或切换绘制选择后立即恢复时，先让上一拍面板的 watcher 写完旧设置。
+    await nextTick()
     // 全局显示选项（波束名/峰值点/数值标签）：先恢复，后续 recompute 即按此绘制
     if (st.disp) for (const k of DISP_KEYS) if (st.disp[k] != null) s[k] = k === 'rayColor' && !st.disp[k] ? '#ffb14a' : st.disp[k]   // 老快照缺的键保持出厂值
     // 先恢复卫星：自定义/星座关联星补建到树；所有星（含预置）叠加用户编辑（名称/位置/关联/仰角线）。
@@ -2293,7 +2279,22 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
         // 重建该星下已存盘的导入天线（数据从盘上的原始 GRD 在 ensureLoaded 时解析）
         if (Array.isArray(ss.antennas)) {
           for (const aa of ss.antennas) {
-            if (!aa || !aa.imported || !aa.file || node.antennas.some((x) => x.name === aa.name)) continue
+            if (!aa || !aa.imported || !aa.file) continue
+            const existing = node.antennas.find((x) => x.name === aa.name)
+            if (existing) {
+              // 同会话切回旧快照，指向与当时的星位也必须成对恢复。
+              const key = keyOf(ss.folder, aa.name)
+              if (existing.file === aa.file && st.cfgs?.[key] && Number.isFinite(aa.satLon)) {
+                const pos = savedPosition(aa)
+                Object.assign(existing, pos)
+                const c = cache.get(key)
+                if (c) {
+                  Object.assign(c.meta, pos)
+                  for (const b of c.beams) b._projKey = null
+                }
+              }
+              continue
+            }
             node.antennas.push({ name: aa.name, type: aa.type || '', band: aa.band || '', beams: aa.beams, peakDb: aa.peakDb, peak: aa.peak,
               file: aa.file, imported: true, synth: !!aa.synth, analytic: !!aa.analytic || /\.gauss\.json$/i.test(aa.file), src: aa.src || '', satLon: aa.satLon, satLat: aa.satLat, satAlt: aa.satAlt })
           }
@@ -2304,10 +2305,34 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     }
     // 灌入【所有】已存档天线设置到 pending（含未绘制/清除绘图的）：天线一经加载即套用；getState 时一并回存 → 不丢失。
     pendingCfgs.clear()
-    if (st.cfgs) for (const key in st.cfgs) pendingCfgs.set(key, st.cfgs[key])
+    schemes.reload(st.contourOperations)
+    if (st.cfgs) for (const key in st.cfgs) pendingCfgs.set(key, JSON.parse(JSON.stringify(st.cfgs[key])))
     // 已经在缓存里的天线当场套用：applyPendingCfg 只在天线【首次加载】时触发，启动恢复时 cache 是空的
     // 所以一直没露馅；一旦是会话中途恢复存档（cache 已有这些天线），存档设置就永远落不到它头上。
-    for (const key of [...pendingCfgs.keys()]) if (cache.has(key)) applyPendingCfg(key)
+    for (const key of new Set([...pendingCfgs.keys(), ...schemes.deferredKeys()])) {
+      const c = cache.get(key)
+      if (!c) continue
+      // 存档 keptSets 以原始 set 为基准。不能在已裁剪的数组上再次按原始下标筛选，
+      // 同样长度的 [0,2] 与 [1,2] 也可能指向不同的场。同一子集复用缓存。
+      const old = c.settings.keptSets, keep = pendingCfgs.get(key)?.keptSets
+      if (old?.length && (old.length !== keep?.length || old.some((v, i) => v !== keep[i]))) {
+        const info = findAnt(key)
+        if (!info) continue
+        if (c.rec || c.originalBeams) {
+          // 解析天线的参数可能正在合帧写盘，优先使用缓存中的完整参数记录。
+          const pos = { lon: c.meta.satLon, lat: c.meta.satLat || 0, altKm: c.meta.satAlt }
+          const beams = c.rec ? importedCacheEntry(info.sat, anMaterialize(c.rec), info.a.name, pos).beams : c.originalBeams
+          replaceBeams(c, beams)
+        } else {
+          cache.delete(key)
+          await ensureLoaded(info.sat.folder, info.a) // 读盘同时应用待恢复配置，失败时保留 pending
+          const loaded = cache.get(key)
+          if (loaded && !keep?.length) replaceBeams(loaded, loaded.beams)
+          continue
+        }
+      }
+      applyPendingCfg(key)
+    }
     await angleLines.restore(st.angleLines)
     if (!Array.isArray(st.angleLines) && Array.isArray(st.sats)) {
       const folders = new Set(st.sats.map(node => node.folder))
@@ -2364,12 +2389,24 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     })
     return ctx
   }
+  const captureAntennas = createCoverageCapture({ sats, cache, pendingCfgs, liveOf: hooks.captureLiveOf || liveOf,
+    activeSettings, getDeferred: schemes.getDeferred,
+    defaultSettings, moveCoverage, attAxesOf, attMetaOf, hooks, perfBeamsOf, presetEntry, restoreConfig })
+  // 时段分析不依赖绘图基底与当前时刻的星位。
+  function analysisContext(key) {
+    const c = cache.get(key)
+    if (!c?.beams || !c.meta) return null
+    return { key, meta: c.meta, settings: c.settings, igrid: c.meta.igrid, beams: perfBeamsOf(c), anRev: c.meta.anRev || 0 }
+  }
+
   function getPerfContext(key) {
     const c = cache.get(key); if (!c || !c.beams) return null
     const folder = key.split('|')[0]
     const satIdx = sats.value.findIndex((x) => x.folder === folder)
     const node = satIdx >= 0 ? sats.value[satIdx] : null
     const antIdx = node ? node.antennas.findIndex((a) => a.name === key.split('|')[1]) : -1
+    const ant = node?.antennas[antIdx]
+    c.meta.src = ant?.src || (ant?.analytic ? 'analytic' : ant?.imported ? '' : 'preset')
     // anRev：这份上下文里 beams 对应的方向图修订号（解析天线就地改参 +1，见 updateAnalyticAntenna；其余天线恒 0）
     const anRev = c.meta.anRev || 0
     if (nodeEphGone(node)) {
@@ -2408,7 +2445,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
       const dens = densOf(key, c, cfg, plot)
       for (const bi of plot) {
         const beam = beamFor(c, cfg, c.beams[bi], dens)   // 导出的线与屏上同一份网格（含 Whittaker 密度）
-        const field = beamField(beam, cfg)
+        const field = beamField(beam, cfg, c.meta.satAlt)
         const peakDb = peakOf(beam, field, cfg)
         const asc = [...absLevels(peakDb, cfg)].sort((a, b) => a.abs - b.abs)
         const box = beamBox(beam, cfg, field)
@@ -2442,12 +2479,16 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
   // 一键清除绘图：抹掉地图上的填充/线，但保留各天线设置（数据库）与聚焦项 → 再次勾选天线即按原设置重绘。
   function clearDrawing() { angleLines.clearDrawing(); selected.value = []; const sc = getScene(), fl = flatField(); if (sc) sc.setCoverageField([], {}); if (fl) fl.setField([], {}) }
 
-  watch(() => [s.fill, s.line, s.ctype, s.refDb, s.labelAbs, s.pol, s.gainOffset, s.pathLoss, s.whitDens], () => { persistActive(); recompute() }, { deep: true })
+  watch(() => s.generator, persistActive, { deep: true })
+  watch(() => s.ctype, () => {
+    if (!_muteSync && !schemes.flushing()) Object.assign(s.generator, { start: defaultGenerator(s, antMeta()?.peakDb).start, step: -1 })
+  }, { flush: 'sync' })
+  watch(() => [s.fill, s.line, s.ctype, s.refDb, s.labelAbs, s.pol, s.gainOffset, s.pathLoss, s.whitDens], () => { persistActive(); if (!schemes.flushing()) recompute() }, { deep: true })
   // 线宽 / 线型是纯样式 → restyleActive（不重算几何）；线透明度早已是同类（下面的 setFieldLineAlpha）
-  watch(() => [s.lineWidth, s.lineStyle], () => { persistActive(); restyleActive() })
+  watch(() => [s.lineWidth, s.lineStyle], () => { persistActive(); if (!schemes.flushing()) restyleActive() })
   // 电平改动只影响聚焦天线这一层（persistActive 仅写 active）→ 走单层快路径 recomputeActive，只 patch 当前可见视图。
   // 另一视图（2D/3D）在切换时由 applyFlat 的 recompute 一次性补齐（与拖拽波束同策略，避免每次编辑全量重算所有选中层）。
-  watch(() => s.levels, () => { persistActive(); scheduleRecomputeActive() }, { deep: true })   // 合帧：挑色高频连发不再卡（persistActive 同步保证状态最新，重算合到下一帧）
+  watch(() => s.levels, () => { persistActive(); if (!schemes.flushing()) scheduleRecomputeActive() }, { deep: true })   // 合帧：挑色高频连发不再卡（persistActive 同步保证状态最新，重算合到下一帧）
   watch(() => s.beamsToPlot, () => { persistActive(); recompute() }, { deep: true })   // Beams To Plot 多选变更 → 回存 + 重绘
   watch(() => [...angleLines.elevationSources.value.values()].map(sat => sat && [sat.lon, sat.lat, sat.altKm, sat.elements, sat.noradId]), recompute, { deep: true })
   watch(angleLines.rows, recompute, { deep: true })
@@ -2456,8 +2497,8 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
   // 换聚焦时这两个 watcher 也会触发（applySettings 载入了新天线的值）：只是把新聚焦那几层设成它们自己的值，画面不动。
   // 聚焦天线没勾选显示时没有层可改（原先照样整场一刀切，改一根没上图的天线会把画面上别的天线一起改掉）。
   const activeLayerIds = () => (selected.value.includes(active.value) ? (s.beamsToPlot || []).map((bi) => `${active.value}#${bi}`) : [])
-  watch(() => s.alpha, (a) => { persistActive(); const ids = activeLayerIds(); if (!ids.length) return; const sc = getScene(), fl = flatField(); if (sc) sc.setCoverageFieldAlpha(a, ids); if (fl) fl.setFieldAlpha(a, ids) })
-  watch(() => s.lineAlpha, (a) => { persistActive(); const ids = activeLayerIds(); if (!ids.length) return; const sc = getScene(), fl = flatField(); if (sc) sc.setCoverageLineAlpha(a, ids); if (fl) fl.setFieldLineAlpha(a, ids) })
+  watch(() => s.alpha, (a) => { persistActive(); if (schemes.flushing()) return; const ids = activeLayerIds(); if (!ids.length) return; const sc = getScene(), fl = flatField(); if (sc) sc.setCoverageFieldAlpha(a, ids); if (fl) fl.setFieldAlpha(a, ids) })
+  watch(() => s.lineAlpha, (a) => { persistActive(); if (schemes.flushing()) return; const ids = activeLayerIds(); if (!ids.length) return; const sc = getScene(), fl = flatField(); if (sc) sc.setCoverageLineAlpha(a, ids); if (fl) fl.setFieldLineAlpha(a, ids) })
   // 切换 boresight 类型：把当前指向无缝换算到另一种表示，避免跳变（geo→azel 取该地表点的 az/el；azel→geo 取落地点）
   watch(() => s.boreType, (nt, ot) => {
     if (_muteSync || _dragging || nt === ot) return   // 拖拽自行管理指向，不在此换算
@@ -2480,7 +2521,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     reproject(); _dragging ? recomputeActive() : recompute()
   })
   // 全局显示选项（波束名/峰值点/数值标签开关与字号）：仅影响标注层，重绘即可（不回存到天线设置）
-  watch(() => DISP_KEYS.map((k) => s[k]), () => recompute())
+  watch(() => DISP_KEYS.map((k) => s[k]), () => { if (!schemes.flushing()) recompute() })
   // 切换聚焦天线即退出拖拽波束：拖的是聚焦天线的指向，带着这个模式切到别的天线，下一拖就把新天线拖歪了（对地/对星两个视图共用这一个聚焦，故在此一处收口）
   watch(active, () => { if (dragBore.value) setDragBore(false) })
 
@@ -2493,12 +2534,12 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     bodyAttitude, setBodyAttitude, bodyAttSeed, attTargetKey, attKeyLabel, bodyEditorOk, openBodyEditor,
     activeBeams, beamListOn, isBeamOn, setBeamsToPlot, renameBeam,
     beamQuery, setBeamQuery, filteredBeams,
-    deleteBeam, deleteCheckedBeams,
-    loadIndex, setActive, toggleAnt, toggleSatAll, toggleExpand, addLevel, removeLevel, moveLevel, insertLevel, levelsText, pasteLevels, generateLevels, applyLineToAll, schemeOf, applyScheme, applySchemeTo, antList, importGrd, importSynthGrd,
+    deleteBeam, deleteCheckedBeams, beamsRev,
+    loadIndex, setActive, toggleAnt, toggleSatAll, toggleExpand, addLevel, removeLevel, moveLevel, insertLevel, levelsText, pasteLevels, generateLevels, applyLineToAll, schemeOf, readScheme, applyScheme, applySchemeTo, undoScheme, canUndoScheme, schemeRev, schemePhysicsRev, schemeFlushing: schemes.flushing, captureAntennas, antList, importGrd, importSynthGrd,
     createAnalyticAntenna, updateAnalyticAntenna, analyticRecordOf, anRev,
     addSatellite, addElevLine, updateSatellite, removeSatellite, removeAntenna, renameAntenna, setElev, onTreeKeys, takeEpochMigrated,
     setDragBore, beamDrag, getState, restoreState, recompute, onZoomEnd, clearAll, clearDrawing, setActiveKey, pathLossSpanDb, satelliteHidden,
-    setLivePos, setEphReady, invalidateLive, tickLive, getPerfContext, ensureAntLoaded, exportContours,
+    setLivePos, setEphReady, invalidateLive, tickLive, getPerfContext, analysisContext, ensureAntLoaded, exportContours,
     livePeak, setLivePeak, bestPeakOf, beamAtDensity
   }
 }

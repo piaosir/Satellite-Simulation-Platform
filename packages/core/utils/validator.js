@@ -292,7 +292,8 @@ function validateLinkParams(params) {
  * @param {string} stationName - 站点名称（发信站/收信站）
  * @returns {object} { valid: boolean, level: string, message: string }
  */
-function validateElevation(elevation, stationName = '') {
+function validateElevation(elevation, stationName = '', space = false) {
+  if (space && elevation >= -90 && elevation <= 90) return { valid: true, level: 'ok', message: '' };
   const prefix = stationName ? `${stationName}` : '';
   
   if (elevation < 0) {

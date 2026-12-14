@@ -402,7 +402,7 @@ module.exports = function createCustomSats(getCore) {
       if (bind && bind.noradId === OP.normId(noradId)) { bind = null; r.warnings.push((s.name || key) + '：对应目标是它自己，已按新建卫星导入') }
       const m = {
         key, name: s.name || key, noradId, objectId: s.objectId || '',
-        frame: tab.srcFrame, timeSystem: s.timeSystem || 'UTC',
+        frame: tab.srcFrame, timeSystem: s.timeSystem || 'UTC', precision: s.meta?.precision,
         t0: tab.t0, t1: tab.t1, n: tab.n, interp: { method: tab.method, samples: tab.samples },
         stepS: s.meta && Number.isFinite(s.meta.stepS) ? s.meta.stepS : (tab.n > 1 ? Math.round(tab.stepMs / 1000) : null)
       }
@@ -705,7 +705,7 @@ module.exports = function createCustomSats(getCore) {
       const seg = ephI.segmentTables(t, s.spans || null)
       sats.push({
         key: m.key, name: m.name, noradId: m.noradId, objectId: m.objectId, bind: m.bind || null,
-        frame: 'TEME', srcFrame: m.frame, timeSystem: m.timeSystem,
+        frame: 'TEME', srcFrame: m.frame, timeSystem: m.timeSystem, precision:m.precision,
         method: m.interp && m.interp.method, samples: m.interp && m.interp.samples,
         t, p: Float64Array.from(s.p), v: s.v ? Float64Array.from(s.v) : null,
         spans: s.spans || null, sg: seg.sg, sgA: seg.sgA, sgB: seg.sgB

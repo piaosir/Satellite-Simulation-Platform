@@ -175,7 +175,7 @@ const OUTPUT_GROUPS = [
     key: 'site', title: '站址地理量', titleEn: 'Site Geography',
     items: [
       { key: 'siteRainRate', label: '降雨率 R₀.₀₁%', labelEn: 'Rain Rate R0.01%', unit: 'mm/h', geoSide: 'either', geoField: true },
-      { key: 'siteAltitude', label: '站点海拔', labelEn: 'Site Altitude', unit: 'm', geoSide: 'either', geoField: true }
+      { key: 'siteAltitude', label: '站点海拔', labelEn: 'Site Altitude', unit: 'km', geoSide: 'either', geoField: true }
     ]
   },
   {

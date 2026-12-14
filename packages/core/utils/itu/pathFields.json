@@ -6,7 +6,7 @@
   ["ClearSkyTemperature", "晴空天空噪声温度", "Clear-sky noise temperature", "K"],
   ["Exceedance", "年超越概率", "Annual exceedance probability", "%"],
   ["EffectiveProbability", "气体吸收有效超越概率", "Effective gas exceedance probability", "%"],
-  ["StationAltitude", "地球站海拔高度", "Earth station altitude", "m"],
+  ["StationAltitude", "地球站海拔高度", "Earth station altitude", "km"],
   ["RainRate", "降雨率 R₀.₀₁", "Rain rate R₀.₀₁", "mm/h"],
   ["Tilt", "极化倾角", "Polarization tilt angle", "°"],
   ["Nwet", "地表折射率湿项 Nwet", "Surface wet refractivity Nwet", "N-unit"],

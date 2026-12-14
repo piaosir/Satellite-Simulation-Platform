@@ -2,7 +2,9 @@
 // 这些数字不是推导出来的，是从 gibs.earthdata.nasa.gov 的 WMTSCapabilities 里读出来的实测值 ——
 // 改动本文件里任何一个期望值之前，先去核对官方 capabilities，不要顺着代码改测试。
 import assert from 'node:assert/strict'
-import { TILE, MAXZ, res, span, cols, rows, tileBox, pickZoom, tileRange } from '../../../src/viz/imageryTiles.js'
+import { PerspectiveCamera, Raycaster, Sphere, Vector3 } from 'three'
+import { createImageryPlanner, IMAGE_RADIUS } from '../../../src/viz/globe3d/imageryPlan.js'
+import { TILE, MAXZ, res, span, cols, rows, tileBox, pickZoom, tileRange, getTile, clearTiles } from '../../../src/viz/imageryTiles.js'
 
 let n = 0
 const ok = (name, fn) => { fn(); n++; console.log('  ✓ ' + name) }
@@ -106,6 +108,93 @@ ok('tileRange 覆盖窗口且钳在网格内', () => {
 ok('tileRange 越界输入不产生负片号', () => {
   const r = tileRange(4, -400, 400, 200, -200)
   assert.ok(r.c0 >= 0 && r.r0 >= 0 && r.c1 < cols(4) && r.r1 < rows(4))
+})
+
+ok('2D / 3D 共用在途 L7 请求，各通知一次，清空后旧回调失效', () => {
+  const previous = globalThis.Image
+  const images = [], calls = []
+  globalThis.Image = class { constructor() { images.push(this) } }
+  try {
+    const load = f => getTile('bmng', 7, 79, 159, f)
+    const flat = () => calls.push('flat')
+    load(flat)
+    clearTiles()
+    load(flat)
+    load(flat)
+    load(() => calls.push('globe'))
+    assert.equal(images.length, 2)
+    images[0].onload()
+    assert.deepEqual(calls, [])
+    images[1].onload()
+    assert.deepEqual(calls, ['flat', 'globe'])
+    assert.equal(load(), images[1])
+  } finally {
+    clearTiles()
+    if (previous === undefined) delete globalThis.Image
+    else globalThis.Image = previous
+  }
+})
+
+ok('取片队列满时切视角，下一次释放槽位只通知新视图一次', () => {
+  const previous = globalThis.Image, images = []
+  globalThis.Image = class { constructor() { images.push(this) } }
+  let called = 0
+  const ready = () => { called++ }
+  try {
+    for (let c = 0; c < 80; c++) getTile('bmng', 7, 1, c)
+    const count = images.length
+    assert.ok(count > 0 && count < 80)
+    for (let c = 0; c < 10; c++) getTile('bmng', 7, 2, c, ready)
+    assert.equal(images.length, count)
+    images[0].onerror()
+    images[1].onload()
+    assert.equal(called, 1)
+    getTile('bmng', 7, 2, 0, ready)
+    assert.equal(images.length, count + 1)
+  } finally {
+    clearTiles()
+    if (previous === undefined) delete globalThis.Image
+    else globalThis.Image = previous
+  }
+})
+
+ok('3D 视锥选片覆盖地球可见面，跨日期线、南北极、斜视、贴地均无空洞或重复细节', () => {
+  const plan = createImageryPlanner()
+  const camera = new PerspectiveCamera(42, 1080 / 660, 0.001, 120)
+  const sphere = new Sphere(new Vector3(), IMAGE_RADIUS)
+  const ray = new Raycaster(), point = new Vector3()
+  for (const [x, y, z, tilt = 0] of [
+    [3, 0, 0], [-1.04, 0, 0.001], [0.001, 1.27, -0.01], [-0.01, -1.05, 0],
+    [1.02, 0, 0], [1.09, 0, 0, 1.13], [1.35, -0.3, 0.2, 0.8]
+  ]) {
+    camera.position.set(x, y, z)
+    camera.lookAt(0, 0, 0)
+    camera.rotateY(tilt)
+    const view = plan(camera, 1320, 7, 160)
+    assert.equal(view, plan(camera, 1320, 7, 160))
+    assert.ok(view.detail.size <= 160)
+    if (x === 1.02 && !tilt) {
+      assert.ok(view.detail.size <= 12 && view.base.size < 4)
+      assert.ok([...view.detail.values()].every(t => t.z === 7))
+    }
+    let hits = 0
+    for (let j = 0; j < 31; j++) for (let i = 0; i < 51; i++) {
+      ray.setFromCamera({ x: (i + 0.47) / 25.5 - 1, y: (j + 0.49) / 15.5 - 1 }, camera)
+      if (!ray.ray.intersectSphere(sphere, point)) continue
+      hits++
+      const lon = Math.atan2(-point.z, point.x) * 180 / Math.PI
+      const lat = Math.asin(point.y / IMAGE_RADIUS) * 180 / Math.PI
+      const key = l => l + '/' + Math.floor((90 - lat) / span(l)) + '/' + Math.floor((lon + 180) / span(l))
+      assert.ok(view.base.has(key(2)))
+      let layers = 0
+      for (let l = 3; l <= 7; l++) if (view.detail.has(key(l))) layers++
+      assert.equal(layers, 1, '可见点 ' + [lon, lat])
+    }
+    assert.ok(hits > 0)
+  }
+  camera.position.set(1.1, 0, 0)
+  camera.lookAt(2, 0, 0)
+  assert.equal(plan(camera, 1320, 7, 160).detail.size, 0)
 })
 
 console.log(`imageryTiles: ${n} 项全过`)

@@ -501,7 +501,12 @@ function createBuilder(ctx) {
   b._wfRow = function (kind, label, src, unit, isLiteral) {
     const raw = isLiteral ? src : results[src];
     const isCalc = (kind === 'base' || kind === 'gain' || kind === 'loss' || kind === 'sub');
-    const value = isCalc ? b._fmt(b._num(raw)) : b._disp(raw);
+    // Merging .exact replaces the display strings with numbers. Keep the
+    // rare-event digits in both the rendered cell and Excel's row.num.
+    const precise = Number.isFinite(raw) && !isLiteral && (
+      (/AvailabilityResult$/.test(src) && raw > 99.999 && raw < 100) ||
+      ((src === 'interruptionMinutes' || src === 'interruptionHours') && raw > 0 && raw < 1));
+    const value = isCalc ? b._fmt(b._num(raw)) : precise ? String(+raw.toFixed(7)) : b._disp(raw);
     const signMap = { base: '', gain: '+', loss: '−', sub: '=', ref: '', kpi: '', margin: '=' };
     return {
       key: label, id: isLiteral ? slugOf(label) : src, kind, sign: signMap[kind], label: b._t(label),
@@ -893,7 +898,9 @@ function createBuilder(ctx) {
       ['ITU PFD 参考带宽', '_none', 'ituPfdRefBandwidth', 'kHz'],
       ['自由空间到达 PFD（参考带宽内）', '_none', 'pfdFreeSpaceRefBwResult', 'dBW/m²'],
       ['ITU PFD 限值（参考带宽内）', '_none', 'ituPfdLimitResult', 'dBW/m²'],
-      ['ITU PFD 余量', '_none', 'ituPfdMarginResult', 'dB']
+      ['ITU PFD 余量', '_none', 'ituPfdMarginResult', 'dB'],
+      ['整带 PFD 余量（200 MHz）', '_none', 'ituPfdBandMarginResult', 'dB'],
+      ['整带 PFD 余量（<5% 时间）', '_none', 'ituPfdExceptionMarginResult', 'dB']
     ], { id: 'psd', cls: 'result' }));
 
     // ⑥ 接收增益与噪声（地球站，单列）——G/T 的完整分解：增益侧 + 噪温侧。
@@ -1037,7 +1044,9 @@ function createBuilder(ctx) {
       ['下行 XPI C/N₀', 'xpolDownlinkCN0Result', 'dB·Hz'],
       ['转发器互调 C/N₀', 'xpdrIntermodCN0Result', 'dB·Hz'],
       ['上行雨致交叉极化鉴别度 XPD', 'uplinkRainXPDResult', 'dB'],
-      ['下行雨致交叉极化鉴别度 XPD', 'downlinkRainXPDResult', 'dB']
+      ['下行雨致交叉极化鉴别度 XPD', 'downlinkRainXPDResult', 'dB'],
+      ['上行雨致 XPD 下界', 'appliedUplinkXpdBound', 'dB'],
+      ['下行雨致 XPD 下界', 'appliedDownlinkXpdBound', 'dB']
     ], { id: 'interference', cls: 'result' }));
 
     // ⑨ 资源占用（单列）——这条链路吃掉多少转发器资源、功放要开多大。
@@ -1159,7 +1168,9 @@ function createBuilder(ctx) {
       ['ITU PFD 参考带宽', '_none', 'ituPfdRefBandwidth', 'kHz'],
       ['自由空间到达 PFD（参考带宽内）', '_none', 'pfdFreeSpaceRefBwResult', 'dBW/m²'],
       ['ITU PFD 限值（参考带宽内）', '_none', 'ituPfdLimitResult', 'dBW/m²'],
-      ['ITU PFD 余量', '_none', 'ituPfdMarginResult', 'dB']
+      ['ITU PFD 余量', '_none', 'ituPfdMarginResult', 'dB'],
+      ['整带 PFD 余量（200 MHz）', '_none', 'ituPfdBandMarginResult', 'dB'],
+      ['整带 PFD 余量（<5% 时间）', '_none', 'ituPfdExceptionMarginResult', 'dB']
     ], { id: 'psd', cls: 'result' }));
 
     // ⑥ 接收增益与噪声（地球站，单列）——G/T 的完整分解。同 GEO：不拆双列，
@@ -1356,7 +1367,9 @@ function createBuilder(ctx) {
       ['下行 XPI C/N₀', 'xpolDownlinkCN0Result', 'dB·Hz'],
       ['转发器互调 C/N₀', 'xpdrIntermodCN0Result', 'dB·Hz'],
       ['上行雨致交叉极化鉴别度 XPD', 'uplinkRainXPDResult', 'dB'],
-      ['下行雨致交叉极化鉴别度 XPD', 'downlinkRainXPDResult', 'dB']
+      ['下行雨致交叉极化鉴别度 XPD', 'downlinkRainXPDResult', 'dB'],
+      ['上行雨致 XPD 下界', 'appliedUplinkXpdBound', 'dB'],
+      ['下行雨致 XPD 下界', 'appliedDownlinkXpdBound', 'dB']
     ], { id: 'interference', cls: 'result' }));
 
     // ⑪ 资源占用（单列）——「功放建议值(W)」与旧 ⑤ 段的「功放建议功率(W)」是同一字段
@@ -1599,7 +1612,9 @@ function createBuilder(ctx) {
       ['ITU PFD 参考带宽', 'ituPfdRefBandwidth', 'kHz'],
       ['自由空间到达 PFD（参考带宽内）', 'pfdFreeSpaceRefBwResult', 'dBW/m²'],
       ['ITU PFD 限值（参考带宽内）', 'ituPfdLimitResult', 'dBW/m²'],
-      ['ITU PFD 余量', 'ituPfdMarginResult', 'dB']
+      ['ITU PFD 余量', 'ituPfdMarginResult', 'dB'],
+      ['整带 PFD 余量（200 MHz）', 'ituPfdBandMarginResult', 'dB'],
+      ['整带 PFD 余量（<5% 时间）', 'ituPfdExceptionMarginResult', 'dB']
     ], { id: 'psd', cls: 'result' }));
 
     // ⑥ 接收增益与噪声（收信站，单列）——G/T 的完整分解

@@ -66,6 +66,7 @@ export async function treeNodeOrbit(node) {
 // 选星只定【轨道】：卫星 EIRP / G·T / 转发器参数一律手填（平台既定，方向图自动取值已否决）。
 // 其余参数分组交给 E2eFields 渲染，保持本窗口检查器/资源库同一套密排读数行。
 import { computed, ref, watch } from 'vue'
+import LbPrimaryFields from '../components/LbPrimaryFields.vue'
 import E2eFields from './E2eFields.vue'
 import { ensureSearchPool } from '../ngso/satSearchPool.js'
 import { classifyOrbit, orbitRegimeLabel } from '../shared/orbitClass.js'
@@ -212,7 +213,8 @@ const unresolved = computed(() => {
       <button class="esp-segb" :class="{ on: isGso }" :aria-pressed="isGso ? 'true' : 'false'" title="地球静止轨道：定点经度即可定几何" @click="setOrbitClass('GSO')">GSO</button>
       <button class="esp-segb" :class="{ on: !isGso }" :aria-pressed="(!isGso) ? 'true' : 'false'" title="非静止轨道：手填轨道高度/倾角，或从星历搜索一颗真星" @click="setOrbitClass('NGSO')">NGSO</button>
     </div>
-    <E2eFields :fields="orbitFields" :form="form" :readonly-keys="roKeys" />
+    <LbPrimaryFields v-if="isGso" :fields="orbitFields" :form="form" />
+    <E2eFields v-else :fields="orbitFields" :form="form" :readonly-keys="roKeys" />
 
     <!-- NGSO 取星器 -->
     <template v-if="!isGso">

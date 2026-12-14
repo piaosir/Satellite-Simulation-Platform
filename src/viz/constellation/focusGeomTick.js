@@ -30,17 +30,20 @@ const sink = (st, k) => createSink(Math.max(1024, st.hint.get(k) || 0))
 const done = (st, k, s) => { st.hint.set(k, s.n); return { n: s.n, buf: s.a.buffer } }
 
 // p: { tMs, gmst, ccTMs, ccGmst, lod:{samples,stepDeg,fpSeg}, per, spanMs(时长档 >0，否则按 per×周期),
-//      ring:{on, tMs, gmst, rebuild}, fp:{mode,beamDeg,elevDeg}, style:{...}, want2d }
+//      ring:{on, tMs, gmst, rebuild}, fp:{mode,beamDeg,elevDeg}, style:{...}, want2d, want3d? }
 export function computeTick(st, p) {
   const n = st.list.length
   const S = p.style
-  const orb = sink(st, 'orb'), orbP = sink(st, 'orbP'), trk = sink(st, 'trk')
-  const fp = sink(st, 'fp'), gen = sink(st, 'gen'), fill = sink(st, 'fill'), cone = sink(st, 'cone'), swa = sink(st, 'swath')
+  // 只看平面图时不分配球面顶点流。未传 want3d 的调用端仍保留原来的双端结果。
+  const globe = p.want3d !== false
+  const lane = (key) => globe ? sink(st, key) : null
+  const orb = lane('orb'), orbP = lane('orbP'), trk = lane('trk')
+  const fp = lane('fp'), gen = lane('gen'), fill = lane('fill'), cone = lane('cone'), swa = lane('swath')
   // 点层（在轨点 / 星下点图标 / 高亮环）也在这儿分好桶：主线程收到的就是可以直接建 BufferGeometry 的顶点流，
   // 逐颗建对象那一步彻底没有了 —— 那正是取消颗数上限后第一个会塌的地方。
   const dots = new Map()                          // 'px|色' -> sink
   const dotOf = (px, tint) => { const k = px + '|' + tint; let d = dots.get(k); if (!d) { d = { px, tint, s: createSink(1024) }; dots.set(k, d) } return d.s }
-  const sub = sink(st, 'sub'), hl = sink(st, 'hl'), hlP = sink(st, 'hlP')
+  const sub = lane('sub'), hl = lane('hl'), hlP = lane('hlP')
   // 星下点经纬曾在这里另出一份 Float32Array(n×2) 回传，但两个渲染端都不读它
   //（3D 收的是顶点 sub/hl/hlP，2D 收的是下面 f2.sub）—— 每拍白算白传，已删。
   let bMaxDeg = null, clampText = null
@@ -59,10 +62,10 @@ export function computeTick(st, p) {
     const gd = sat.eciToGeodetic(pv.position, g)
     const lat = sat.degreesLat(gd.latitude), lon = sat.degreesLong(gd.longitude), h = gd.height
     // 星下点图标（贴地 ×1.0012，与 setFocusSatLLA 逐字同口径）+ 金色高亮环（套在星本体上，主选大一档）
-    if (S.subOn) { const v = llaToVec(lat, lon, 0).multiplyScalar(1.0012); sub.push3(v.x, v.y, v.z) }
-    if (S.ringOn) { const v = llaToVec(lat, lon, h); (e.primary ? hlP : hl).push3(v.x, v.y, v.z) }
+    if (globe && S.subOn) { const v = llaToVec(lat, lon, 0).multiplyScalar(1.0012); sub.push3(v.x, v.y, v.z) }
+    if (globe && S.ringOn) { const v = llaToVec(lat, lon, h); (e.primary ? hlP : hl).push3(v.x, v.y, v.z) }
     // ① 轨道圈：惯性系里那条闭合曲线，逐拍只差个地球转角 → 缓存 + 整组旋转
-    if (p.ring.on) {
+    if (globe && p.ring.on) {
       const lla = st.cache.ring(e.key, rec, p.ring.tMs, p.ring.gmst, ringSegments(rec, p.lod.samples), p.lod.stepDeg, p.ring.rebuild)
       if (lla && lla.length > 1 && p.ring.build) {
         const out = e.primary ? orbP : orb
@@ -74,7 +77,7 @@ export function computeTick(st, p) {
     //    轮廓走 trk 线通道（与轨迹线同一份样式），带面与端帽 / 圆盘走 swath 面通道。
     let track = null, sw = null, K = 0
     const swathOn = S.trkOn && S.trkMode === 'swath'
-    if (S.trkOn || p.want2d) {
+    if (S.trkOn) {
       // 周期：satrec → 2π/no；星历点序列表 → 表内升交点估计（原来直接读 rec.no，表上没有这个字段
       // 得到 NaN，spanMs / dtMs 全是 NaN，轨迹一根都画不出来）
       const periodMin = periodMinOf(rec)
@@ -94,8 +97,8 @@ export function computeTick(st, p) {
         // 定向分段 + 打转段圆盘 + 首尾端帽 + 按覆盖判据裁出的轮廓（见 focusSwath.buildSwath）；
         // 覆盖圈层开着时当前时刻那只端帽的弧由覆盖圈线自己描
         sw = buildSwath(ss.pts, ss.secs, K, p.fp, p.lod.fpSeg, { fpOn: S.fpOn, brk: ss.brk })
-        emitSwath3D(sw, { edge: trk, fill: S.trkFillOn ? swa : null, dash: S.trkDash })
-      } else if (S.trkOn && track.length > 1) {
+        if (globe) emitSwath3D(sw, { edge: trk, fill: S.trkFillOn ? swa : null, dash: S.trkDash })
+      } else if (globe && track.length > 1) {
         // densifyArc：贴地线的直弦在节拍降档后会沉进地球（见 focusLanes.js 那段），满细节时不补一个点
         // 顶点挂在轨迹点上（_tv）：网格点与细分点是环形缓冲里原样复用的对象、经纬不再变，只有头尾两点每拍新建 ——
         // 长轨迹（几百圈、几万点）逐拍不再新建几万个 Vector3（原先 GC 占这一支的两成多）；点列数组也按分片复用
@@ -111,7 +114,7 @@ export function computeTick(st, p) {
     const ring = (S.fpOn || S.coneOn) ? footprintRing([ecf.x, ecf.y, ecf.z], h, p.lod.fpSeg, p.fp, lim) : null
     if (lim && lim.bMaxDeg != null) { bMaxDeg = lim.bMaxDeg; clampText = lim.clampText }
     let rv = null
-    if (ring && ring.length > 1) {
+    if (globe && ring && ring.length > 1) {
       rv = ring.map((q) => llaToVec(q.lat, q.lon, LIFT))
       if (S.fpOn) {
         pushDashed(fp, densifyArc(rv), S.fpDash)   // 补密只给【线】：填充/锥面各自有同款补密，rv 原样传下去
@@ -121,7 +124,7 @@ export function computeTick(st, p) {
       if (S.coneOn && h > 0) emitCone(llaToVec(lat, lon, h), rv, S, cone, gen)
     }
     // ④ 在轨点
-    if (S.dotOn) {
+    if (globe && S.dotOn) {
       const v = llaToVec(lat, lon, h || 0)
       dotOf(e.primary ? S.dotPx : Math.max(2, S.dotPx - 2), e.color).push3(v.x, v.y, v.z)
     }
@@ -147,13 +150,13 @@ export function computeTick(st, p) {
       f2.swOff.push(f2.swLL.length / 2)
     }
   }
-  const out = {
-    n, bMaxDeg, clampText,
+  const out = { n, bMaxDeg, clampText }
+  if (globe) Object.assign(out, {
     orb: done(st, 'orb', orb), orbP: done(st, 'orbP', orbP), trk: done(st, 'trk', trk),
     fp: done(st, 'fp', fp), gen: done(st, 'gen', gen), fill: done(st, 'fill', fill), cone: done(st, 'cone', cone), swath: done(st, 'swath', swa),
     sub: done(st, 'sub', sub), hl: done(st, 'hl', hl), hlP: done(st, 'hlP', hlP),
     dots: [...dots.values()].map((d) => ({ px: d.px, tint: d.tint, n: d.s.n, buf: d.s.a.buffer }))
-  }
+  })
   if (f2) out.flat = { trkOff: new Int32Array(f2.trkOff), trkLL: new Float32Array(f2.trkLL), fpOff: new Int32Array(f2.fpOff), fpLL: new Float32Array(f2.fpLL), sub: new Float32Array(f2.sub), swK: new Int32Array(f2.swK), swOff: new Int32Array(f2.swOff), swLL: new Float32Array(f2.swLL),
     swSk: new Uint8Array(f2.swSk), swRgOff: new Int32Array(f2.swRgOff), swRgPt: new Int32Array(f2.swRgPt), swRgLL: new Float32Array(f2.swRgLL),
     swLnOff: new Int32Array(f2.swLnOff), swLnPt: new Int32Array(f2.swLnPt), swLnLL: new Float32Array(f2.swLnLL) }
@@ -161,9 +164,9 @@ export function computeTick(st, p) {
 }
 // 这次结果里所有可 transfer 的底层缓冲（postMessage 第二参用）
 export function transfersOf(r) {
-  const t = [r.orb.buf, r.orbP.buf, r.trk.buf, r.fp.buf, r.gen.buf, r.cone.buf, r.fill.buf, r.swath.buf,
-    r.sub.buf, r.hl.buf, r.hlP.buf]
-  for (const d of r.dots) t.push(d.buf)
+  const t = r.orb ? [r.orb.buf, r.orbP.buf, r.trk.buf, r.fp.buf, r.gen.buf, r.cone.buf, r.fill.buf, r.swath.buf,
+    r.sub.buf, r.hl.buf, r.hlP.buf] : []
+  for (const d of r.dots || []) t.push(d.buf)
   if (r.flat) t.push(r.flat.trkOff.buffer, r.flat.trkLL.buffer, r.flat.fpOff.buffer, r.flat.fpLL.buffer, r.flat.sub.buffer, r.flat.swK.buffer, r.flat.swOff.buffer, r.flat.swLL.buffer,
     r.flat.swSk.buffer, r.flat.swRgOff.buffer, r.flat.swRgPt.buffer, r.flat.swRgLL.buffer, r.flat.swLnOff.buffer, r.flat.swLnPt.buffer, r.flat.swLnLL.buffer)
   return t

@@ -19,6 +19,14 @@ function apparentMrad(el, h) {
   ));
 }
 
+function gasElevation(el, hsKm) {
+  return el < 5 ? apparentMrad(el, hsKm) / (1000 * RAD) : el;
+}
+function scintFactor(p) {
+  const logP = Math.log10(p);
+  return -0.061 * logP ** 3 + 0.072 * logP ** 2 - 1.71 * logP + 3;
+}
+
 function highAngle(q, el, p) {
   const { f, D, eta = 0.5 } = q;
   if (f < 4 || f > 55) return unavailable('range');
@@ -38,8 +46,7 @@ function highAngle(q, el, p) {
   const sigma = sigmaRef * f ** (7 / 12) * g / s ** 1.2;
   // 式 (48) 正文 0.01 < p ≤ 50，SG3 Rev8.3.0 A_Scint 与 Att_Tot 包含 0.01%。
   // §2.5 合成范围延至 0.001%，此段沿用式 (48) 的外推单独标记，不能当作 §2.4.1 域内值。
-  const logP = Math.log10(p);
-  const a = -0.061 * logP ** 3 + 0.072 * logP ** 2 - 1.71 * logP + 3;
+  const a = scintFactor(p);
   const status = p < 0.01 ? 'total-only' : p === 0.01 ? 'sg3' : 'ok';
   return { A: a * sigma, status, Nwet, sigmaRef, L, Deff, x, g, sigma, a };
 }
@@ -105,7 +112,8 @@ function scintillation(q) {
 }
 
 function calculateScintillationFading(f, el, D, availability, eta, Nwet, site) {
-  return scintillation({ ...site, f, el, D, p: exceedance(availability), eta, Nwet }).A;
+  const r = scintillation({ ...site, f, el, D, p: exceedance(availability), eta, Nwet });
+  return r.status === 'total-only' ? null : r.A;
 }
 
-module.exports = { calculateScintillationFading, scintillation, apparentMrad, deepTerms, shallowTerms };
+module.exports = { gasElevation, scintFactor, calculateScintillationFading, scintillation, apparentMrad, deepTerms, shallowTerms };

@@ -1,4 +1,5 @@
 <script setup>
+import WallTimeInput from './WallTimeInput.vue'
 // 视频导出面板：地图右侧的停靠栏（与「卫星信息栏」同一种右侧栏），开着时地图上画取景框与叠加信息预览。
 // 版面按出片的先后：时间 → 节奏 → 画面 → 叠加信息 → 输出，底下一颗「开始导出」。
 // 导出进行中改由整窗进度卡接管（Teleport 到 body，盖住菜单与地图：逐帧渲染期间地图画布按出片尺寸画、不能动）。
@@ -6,10 +7,9 @@
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import Icon from './Icon.vue'
 import { RES_PRESETS, FPS_LIST, fmtClock, fmtBytes, fmtSpeed, fmtSimSec } from '../shared/video/videoPlan.js'
-import { parseDur, numTxt, fmtLocalInput, parseLocalInput } from '../shared/tlPeriod.js'
+import { parseDur, numTxt, fmtLocalInput } from '../shared/tlPeriod.js'
 import { tzTag } from '../shared/tz.js'
 import { fmtStamp, SAT_SECS } from '../viz/video/hud.js'
-import { GEO_STEPS } from '../viz/geo/geoFrame.js'
 
 const props = defineProps({ vx: { type: Object, required: true } })
 const vx = props.vx
@@ -35,14 +35,12 @@ function setRangeMode(m) {
   S.rangeMode = m
 }
 // 改起始：时长跟着屏上这一段走（起止重合 = 单帧，照样保持重合）
-function onStart(e) {
-  const t = parseLocalInput(e.target.value, tz.value)
+function onStart(t) {
   if (t == null) return
   const span = rng.value.stopMs - rng.value.startMs
   S.rangeMode = 'custom'; S.startMs = t; S.stopMs = t + (span >= 0 ? span : 3600e3)
 }
-function onStop(e) {
-  const t = parseLocalInput(e.target.value, tz.value)
+function onStop(t) {
   if (t == null) return
   if (S.rangeMode !== 'custom') { S.startMs = rng.value.startMs }
   S.rangeMode = 'custom'; S.stopMs = t
@@ -217,8 +215,8 @@ const fmtMs = (ms) => fmtClock((Number(ms) || 0) / 1000)
           <button type="button" role="radio" :aria-checked="!!(S.rangeMode === 'window')" class="sg" :class="{ on: S.rangeMode === 'window' }" :title="T('时间条当前可见的时间窗', 'The window visible on the time ruler')" @click="setRangeMode('window')">{{ T('当前时间窗', 'Ruler window') }}</button>
           <button type="button" role="radio" :aria-checked="!!(S.rangeMode === 'custom')" class="sg" :class="{ on: S.rangeMode === 'custom' }" @click="setRangeMode('custom')">{{ T('自定义', 'Custom') }}</button>
         </div>
-        <div class="vr"><label>{{ T('起始', 'Start') }}</label><input class="ci dt" type="datetime-local" step="1" :value="startTxt" @change="onStart" /></div>
-        <div class="vr"><label>{{ T('终止', 'Stop') }}</label><input class="ci dt" type="datetime-local" step="1" :value="stopTxt" @change="onStop" /></div>
+        <div class="vr"><label>{{ T('起始', 'Start') }}</label><WallTimeInput class="ci dt" :tz="tz" :value="startTxt" @commit="onStart" /></div>
+        <div class="vr"><label>{{ T('终止', 'Stop') }}</label><WallTimeInput class="ci dt" :tz="tz" :value="stopTxt" @commit="onStop" /></div>
         <div class="ro">{{ T('时长', 'Span') }} <b>{{ fmtSimSec(vx.spanSec.value) }}</b><span class="ro-sep">·</span>{{ tzTag(tz, rng.startMs) }}</div>
       </section>
 
@@ -298,33 +296,6 @@ const fmtMs = (ms) => fmtClock((Number(ms) || 0) / 1000)
           <span class="rv">{{ dims.w }} × {{ dims.h }}<template v-if="!vx.frameIsDefault.value"> · {{ Math.round(S.frame.s * 100) }}%</template></span>
           <button type="button" v-if="!vx.frameIsDefault.value" class="ibtn" :title="T('复位：最大、居中', 'Reset: largest, centered')" @click="vx.resetFrame()"><Icon name="rotate-ccw" :size="12" /></button>
         </div>
-        <!-- 2D 经纬图框（SATSOFT 式）：留白 + 四边刻度 + 度数标注 + 轴标题 + 点线网格。
-             子项叫法与地图设置 → 2D 投影那一份一致（间隔 / 标注 / 底色 / 网格线；英文同词典） -->
-        <template v-if="flat">
-          <div class="vr"><label id="vxl-geo">{{ T('经纬图框', 'Graticule Frame') }}</label>
-            <button type="button" class="layersw" :class="{ on: S.geo.on }" role="switch" aria-labelledby="vxl-geo" :aria-checked="S.geo.on ? 'true' : 'false'" @click="S.geo.on = !S.geo.on"><i></i></button>
-          </div>
-          <template v-if="S.geo.on">
-            <div class="vr ind"><label>{{ T('间隔', 'Spacing') }}</label>
-              <select class="ci" v-model.number="S.geo.step"><option :value="0">{{ T('自动', 'Auto') }}</option><option v-for="s in GEO_STEPS" :key="s" :value="s">{{ s }}°</option></select>
-            </div>
-            <div class="vr ind"><label>{{ T('标注', 'Labels') }}</label>
-              <div role="radiogroup" class="seg seg3 two in">
-                <button type="button" role="radio" :aria-checked="!!(S.geo.fmt !== 'hemi')" class="sg" :class="{ on: S.geo.fmt !== 'hemi' }" @click="S.geo.fmt = 'num'">−50.00</button>
-                <button type="button" role="radio" :aria-checked="!!(S.geo.fmt === 'hemi')" class="sg" :class="{ on: S.geo.fmt === 'hemi' }" @click="S.geo.fmt = 'hemi'">50°W</button>
-              </div>
-            </div>
-            <div class="vr ind"><label>{{ T('底色', 'Background') }}</label>
-              <div role="radiogroup" class="seg seg3 two in">
-                <button type="button" role="radio" :aria-checked="!!(S.geo.theme !== 'dark')" class="sg" :class="{ on: S.geo.theme !== 'dark' }" @click="S.geo.theme = 'light'">{{ T('浅色', 'Light') }}</button>
-                <button type="button" role="radio" :aria-checked="!!(S.geo.theme === 'dark')" class="sg" :class="{ on: S.geo.theme === 'dark' }" @click="S.geo.theme = 'dark'">{{ T('深色', 'Dark') }}</button>
-              </div>
-            </div>
-            <div class="vr ind"><label id="vxl-geoln">{{ T('网格线', 'Grid lines') }}</label>
-              <button type="button" class="layersw" :class="{ on: S.geo.lines }" role="switch" aria-labelledby="vxl-geoln" :aria-checked="S.geo.lines ? 'true' : 'false'" @click="S.geo.lines = !S.geo.lines"><i></i></button>
-            </div>
-          </template>
-        </template>
       </section>
 
       <!-- 叠加信息 -->

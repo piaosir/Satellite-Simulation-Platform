@@ -148,7 +148,8 @@ function plain(v) {
   if (v == null) return null
   if (typeof v === 'number' || typeof v === 'boolean') return v
   if (typeof v === 'string') return v
-  if (v instanceof Date) return v.toISOString()
+  // Excel 序列日期没有时区。只在仍能辨别原生格类型时移除 ExcelJS 添加的 Z。
+  if (v instanceof Date) return v.toISOString().slice(0, -1)
   if (Array.isArray(v.richText)) return v.richText.map((t) => t.text || '').join('')
   if (v.text != null) return String(v.text)                       // 超链接
   if (v.result != null) return plain(v.result)                    // 公式：取算出的值

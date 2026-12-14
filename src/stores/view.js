@@ -7,5 +7,15 @@ const KEY = 'globe3d/viewMode'
 function loadFlat() {
   try { return localStorage.getItem(KEY) === '2d' } catch { return false }
 }
-export const view = reactive({ flat: loadFlat() })
+export const view = reactive({ flat: loadFlat(), mapItems: null,
+  // 两张专题底图共享一个槽；关闭非当前层不能误关另一层。
+  baseLayer: '',
+  get imagery() { return this.baseLayer === 'imagery' },
+  set imagery(on) { if (on || this.imagery) this.baseLayer = on ? 'imagery' : '' },
+  get timeZones() { return this.baseLayer === 'tz' },
+  set timeZones(on) { if (on || this.timeZones) this.baseLayer = on ? 'tz' : '' } })
 watch(() => view.flat, (v) => { try { localStorage.setItem(KEY, v ? '2d' : '3d') } catch { /* ignore */ } })
+
+// 卫星图开关与分辨率、亮度一起保存在地图快照中。
+export function toggleTimeZones() { view.timeZones = !view.timeZones }
+export function toggleImagery() { view.imagery = !view.imagery }

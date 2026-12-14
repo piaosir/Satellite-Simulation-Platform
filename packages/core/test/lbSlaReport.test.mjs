@@ -31,7 +31,7 @@ const HAN = /[一-鿿]/
 
 console.log('=== SLA 报告模型 ===\n')
 
-const RX_SH = { rxLatitude: 31.2304, rxLongitude: 121.4737 }
+const RX_SH = { uplinkAvailability:99.9, rxDownlinkAvailability:99.9, rxLatitude: 31.2304, rxLongitude: 121.4737 }
 const geo = modeSolver.computeLinkMode({}, RX_SH, { mode: 'margin' })
 const ctxOf = (sp) => ({
   orbitType: 'GEO', data: geo.data, ok: true, resolvedMargin: geo.resolvedMargin,
@@ -80,7 +80,7 @@ const m = model()
 ok('kind = sla、v = 1', m.kind === 'sla' && m.v === 1)
 ok('hasSla 为真（有勾选的条款）', m.hasSla === true)
 ok('标题走 slaReportTitle（不是链路预算报告那个名字）',
-  m.doc.title === '中星 6D 卫星 Ku 频段服务等级指标（SLA）', m.doc.title)
+  m.doc.title === '中星 6D 卫星服务等级指标（SLA）', m.doc.title)
 ok('doc 带软件版本与生成时间', m.doc.appVersion === '1.4.3' && !!m.doc.generatedAt)
 ok('用户填的标题不被默认名盖掉', model({ doc: { title: '甲方专用' } }).doc.title === '甲方专用')
 {
@@ -175,7 +175,7 @@ ok('SLA 参数行已翻好随模型走',
   for (const k of Object.keys(en)) if (!skip.has(k)) walk(en[k], k)
   const bad = han.filter((s) => !/^links\[\d+\]\.(txName|rxName|summary\.satellite)/.test(s))
   ok('英文模型（定义 / 引用 / 标签 / 免责）全无汉字', bad.length === 0, bad.slice(0, 3).join(' | '))
-  ok('英文标题', en.doc.title === '中星 6D Satellite Ku-Band Service Level Metrics (SLA)', en.doc.title)
+  ok('英文标题', en.doc.title === '中星 6D Satellite Service Level Metrics (SLA)', en.doc.title)
   ok('英文定义与周期',
     en.definitions.find((d) => d.key === 'sysAvail').period === 'Worst month'
     && en.definitions.find((d) => d.key === 'loss').period === 'Within available time')

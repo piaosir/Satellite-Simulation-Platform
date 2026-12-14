@@ -7,7 +7,9 @@
 //  ③ 同 key 同 satrec 重复 setSats → 不重发（缓存立得住）
 import sat from '../../../src/viz/constellation/satellite.js'
 import { createFocusGeomPool } from '../../../src/viz/constellation/focusGeomPool.js'
-import { createShard, syncShard } from '../../../src/viz/constellation/focusGeomTick.js'
+import assert from 'node:assert/strict'
+import { flatGeomOf } from '../../../src/viz/flatmap/focusGeometry.js'
+import { createShard, syncShard, transfersOf } from '../../../src/viz/constellation/focusGeomTick.js'
 
 let fails = 0
 const ok = (cond, msg, extra = '') => { console.log(`${cond ? 'PASS' : 'FAIL'}  ${msg}${extra ? '  (' + extra + ')' : ''}`); if (!cond) fails++ }
@@ -77,6 +79,33 @@ const fpSpanDeg = (shards) => {
   ok(st.recs.get(KEY) === before && st.list.length === 1, '③ 不带 add 的重同步不换分片里的对象')
   syncShard(st, { keys: [KEY], add: [{ key: KEY, rec: LEO, cc: true, color: 0x4dabf7 }], primary: KEY })
   ok(st.recs.get(KEY) !== before && st.recs.get(KEY).rec === LEO, '③ 带 add 的重同步换成新 satrec')
+}
+
+// ④ 平面图只取二维数据，回球面后仍能重建原来的整批顶点。
+{
+  const pool = createFocusGeomPool(-1)
+  pool.setSats([{ key: KEY, rec: LEO, cc: true, color: 0x4dabf7 }], KEY)
+  for (const trkMode of ['line', 'swath']) {
+    const args = { ...P, want2d: true, style: { ...P.style, trkMode, trkFillOn: true, fillOn: true, coneOn: true } }
+    const both = await pool.compute(args)
+    const only = await pool.compute({ ...args, want3d: false })
+    assert.deepEqual(only[0].flat, both[0].flat)
+    assert.equal(only[0].bMaxDeg, both[0].bMaxDeg)
+    assert.deepEqual(transfersOf(only[0]), Object.values(only[0].flat).map(a => a.buffer))
+    const { geom, subs } = flatGeomOf(only)
+    assert.equal(geom[0]._track, undefined)
+    const flat = only[0].flat
+    assert.deepEqual(geom[0].track.flatMap(p => [p.lat, p.lon]), Array.from(flat.trkLL))
+    assert.deepEqual(geom[0].footprint.flatMap(p => [p.lat, p.lon]), Array.from(flat.fpLL))
+    assert.deepEqual(subs[0], geom[0].sub)
+    assert.equal(!!geom[0].swath, trkMode === 'swath')
+    const back = await pool.compute({ ...args, want2d: false })
+    ok(!only[0].orb && digest(back) === digest(both), '④ ' + trkMode + ' 平面分片只含经纬数据，返回球面顶点逐位一致')
+  }
+  const [off] = await pool.compute({ ...P, want2d: true, want3d: false, style: { ...P.style, trkOn: false } })
+  assert.equal(off.flat.trkLL.length, 0)
+  assert.ok(off.flat.fpLL.length > 0)
+  pool.dispose()
 }
 
 if (fails) { console.log(`\n${fails} 项失败`); process.exit(1) } else console.log('\n全部通过')

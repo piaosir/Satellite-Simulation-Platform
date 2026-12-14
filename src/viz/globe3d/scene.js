@@ -13,11 +13,11 @@ import { ARCTIC_ISLAND_LAT, landColors, setLandPalette, getLandPalette } from '.
 // 注记描边色/粗细随底色现算：与 2D 平面图共用单一来源
 import { haloColor, haloScale, IMAGERY_HALO, IMAGERY_SCALE } from '../labelHalo.js'
 // 时区图层的配色 / 墨色档（与 2D 共用一份）
-import { tzInkFor, TZ_W } from '../geo/tzStyle.js'
+import { tzInkFor, TZ_W, TZ_PERIOD } from '../geo/tzStyle.js'
 // 底图不再是「一份画好的国界」：面/线/标注/点选全部由主权解算层按归属实时算出（视角 = 一张归属表）
 import { resolvedFeatures, resolvedLines, labelSet, ensureDetail, hasDetail, onPovChange } from '../geo/povResolver.js'
 // 边界线显示规范（渲染次序 / 出厂样式 / 线型的屏幕像素图案 / 缩放淡出）：与 2D 平面图共用同一份
-import { ORDER, BORDER_DEF, DASH_PX, DASH_SCALE, BORDER_CLASSES, CFG_KEY, fadeFactor, admFade } from '../geo/borderStyle.js'
+import { ORDER, BORDER_DEF, gridSpacing, gridLatitudes, DASH_PX, DASH_SCALE, BORDER_CLASSES, CFG_KEY, fadeFactor, admFade } from '../geo/borderStyle.js'
 // 水域注记（大洋 + 海域）：与 2D 平面图共用同一份表
 import { waterLabels } from '../geo/waterNames.js'
 // 岛链参考线：与 2D 平面图共用同一份表
@@ -36,7 +36,8 @@ import { markSymbolCanvas, texCenterY, symbolUp, symbolDown, MARK_TEX_FILL, PT_D
 import { stationSvg, STATION_ANCHOR_X, STATION_ANCHOR_Y } from '../stationSymbol.js'
 import { vehicleCanvas, vehicleBox } from '../vehicleSymbol.js'
 // 影像瓦片金字塔（EPSG:4326 / GIBS 网格）：网格数学与取片缓存，与 2D 平面图共用同一份
-import { TILE, span as tileSpan, tileBox, tileClip, tileRange, pickZoom, getTile, isMissing, warm as warmTiles, tileGutter, tileImgSize } from '../imageryTiles.js'
+import { TILE, span as tileSpan, tileBox, tileClip, pickZoom, getTile, isMissing, warm as warmTiles, MISS_TTL, tileGutter, tileImgSize } from '../imageryTiles.js'
+import { IMAGE_RADIUS, createImageryPlanner } from './imageryPlan.js'
 // 顶点级几何原语：与聚焦几何 Worker 共用同一份实现（别在这里再写一份）
 import { spinDelta, rotateSpeedFor } from './earthSpin.js'
 import { tauFor, dampingFor, ZOOM_TAU_MS } from './dragFollow.js'
@@ -290,7 +291,7 @@ function graticuleLines(step) {
   const d = step > 0 ? step : 15
   const out = []
   const at = (lat, lon) => llaToVec(lat, lon, 0).multiplyScalar(1.0003)
-  for (let lat = -90 + d; lat <= 90 - d + 1e-9; lat += d) {
+  for (const lat of gridLatitudes(d)) {
     const line = []
     for (let lon = -180; lon <= 180; lon += 3) line.push(at(lat, lon))
     out.push(line)
@@ -659,8 +660,7 @@ export function createGlobeScene(container, quality = {}) {
   let imageryMesh = null, imageryMat = null, imageryOn = false, imageryBright = 1
   // ── 影像瓦片档 ────────────────────────────────────────────────────────────
   // 整幅档是「一张贴图铺满整球」，受 GPU 纹理上限约束封死在 16384×8192 = 2.45 km/px；
-  // 瓦片档改成「按相机距离选级、只把视野内那几十片各贴一个球面扇区」，做到 489 m/px 且显存反而更省
-  // （整幅 16K 恒占 716 MB，瓦片档是可见片数 × 1.4 MB，实测峰值不到 100 MB）。
+  // 瓦片档按相机距离选级，近景达到离线金字塔最深级的分辨率。
   //
   // ★ 一片＝一个 SphereGeometry 扇区：three 的 phiStart/phiLength/thetaStart/thetaLength 正好是
   //   经度起止与极角起止，且分块几何的 uv 天然铺满 0–1 —— 不需要手搓顶点，也不需要改取向约定。
@@ -671,19 +671,17 @@ export function createGlobeScene(container, quality = {}) {
   let baseGroup = null                  // 底层：L2 整层常驻，保证任何时刻都没有洞
   const tileMeshes = new Map()          // 'z/r/c' -> Mesh（细节层）
   const tileTexes = new Map()           // 'z/r/c' -> THREE.Texture（LRU，避免 pan 回头时重传显存）
-  // 单帧最多贴多少片。全球视角下地平圈覆盖半个球，L4 那一档就要 140 片左右 —— 预算给到 160，
-  // 超了就自动降一级（片大一倍、数量降四倍），故实际峰值就在这个量级。
   const TILE_BUDGET = 160
-  // 纹理 LRU 上限。一片 514²×4×1.33 ≈ 1.34 MB，故满配约 268 MB —— 这是【全球视角】那一档的峰值
-  // （地平圈覆盖半个球，要贴满 TILE_BUDGET）；拉近后可见片骤减，实测 minDistance 上只剩十几片≈20 MB。
-  // 对比整幅档：8K 恒 179 MB、16K 恒 716 MB 且【与缩放无关】。瓦片档是「远看贵、近看便宜」，
-  // 而近看正是要分辨率的时候 —— 分辨率还高 5 倍（489 vs 2446 m/px）。
   const TEX_LIMIT = 200
-  // 每帧最多新建几片。换级时 want 会整批换掉，一帧建完就是上百次几何创建 + 纹理上传（实测单帧
-  // 80~100 ms，肉眼就是「卡住」）。摊成每帧 4 片后单帧成本降到毫秒级，过渡期由旧级与底层顶着。
   const TILE_ADD_PER_FRAME = 4
-  let lastTileSig = ''                  // 可见集合签名：没变且无待办就整帧跳过
-  let pendingTiles = false              // 上一帧还有没建完/没到货的片 → 下一帧继续，不被签名早退挡住
+  const baseCount = Math.ceil(180 / tileSpan(imgBaseZ)) * Math.ceil(360 / tileSpan(imgBaseZ))
+  const planImagery = createImageryPlanner()
+  let lastPlan = null, pendingTiles = false, tileWork = false, retryAt = 0
+  function tileReady() {
+    if (!imgSet || destroyed) return
+    tileWork = true
+    invalidate()
+  }
 
   // 瓦片纹理：gutter 靠 offset/repeat 裁掉。uv 0–1 → 纹素 [1, 513]/514，即内容区的两个边缘，
   // 于是 uv=0 处的双线性会把 gutter 那一列（邻片的最后一列）混进来 —— 缝上因此是连续的。
@@ -692,7 +690,8 @@ export function createGlobeScene(container, quality = {}) {
     if (t) { tileTexes.delete(key); tileTexes.set(key, t); return t }
     t = new THREE.Texture(img)
     t.colorSpace = THREE.SRGBColorSpace
-    t.anisotropy = renderer.capabilities.getMaxAnisotropy()   // 临边处压缩极大，各向异性是唯一救法
+    // 底层大部分被高清片覆盖，保留三线性过滤。细节层限制斜视采样开销。
+    t.anisotropy = key.startsWith(imgBaseZ + '/') ? 1 : Math.min(4, renderer.capabilities.getMaxAnisotropy())
     const g = tileGutter(imgSet), N = tileImgSize(imgSet)
     // 超出世界矩形的那一截补边同时从纹理窗口里剔掉（几何已由 tileClip 裁短，uv 得跟着缩）。
     // v 轴从北边往下量：图像顶行（=北）在 v=1 那一侧，故 offset.y 要从 1 减回去。
@@ -700,19 +699,23 @@ export function createGlobeScene(container, quality = {}) {
     t.offset.set(g / N, 1 - (g + fy * TILE) / N)
     t.repeat.set(fx * TILE / N, fy * TILE / N)
     t.needsUpdate = true
+    // 即使底层还不可见也按预算上传，避免最后一块就绪时集中上传整球。
+    renderer.initTexture(t)
     tileTexes.set(key, t)
+    return t
+  }
+  function trimTileTextures() {
     // ★ 逐出时【不能】碰到在用的就 break：LRU 头部很容易正好是当前可见的一片，一 break 就
     //   再也逐不动，纹理只增不减 —— 缩放时新片不断分配、旧片不还，显存越涨越紧，驱动开始
     //   同步回收，表现就是「越缩放越卡、卡到一顿一顿」。改成【跳过在用的继续往后扫】。
     if (tileTexes.size > TEX_LIMIT) {
       let over = tileTexes.size - TEX_LIMIT
-      for (const k of [...tileTexes.keys()]) {
+      for (const k of tileTexes.keys()) {
         if (over <= 0) break
-        if (tileMeshes.has(k) || k === key) continue   // 在用的跳过，不是停下
+        if (tileMeshes.has(k) || baseGroup?.userData['B' + k]) continue   // 在用的跳过，不是停下
         tileTexes.get(k).dispose(); tileTexes.delete(k); over--
       }
     }
-    return t
   }
 
   // 几何缓存：一片的形状只由 (z, row, spanX) 决定 —— 同一行里同宽的列都是同一个曲面片，差一个绕 Y 的旋转。
@@ -728,12 +731,16 @@ export function createGlobeScene(container, quality = {}) {
     let g = geoCache.get(k)
     if (g) { geoCache.delete(k); geoCache.set(k, g); return g }
     const b = tileBox(z, r, 0)
-    // 段数随实际跨度各自走：L7 的 2.25° 用 4 段已经看不出折线，L0 的 288° 得 32 段才圆
-    const segX = Math.max(4, Math.min(32, Math.round(spanX / 2)))
-    const segY = Math.max(4, Math.min(32, Math.round(spanY / 2)))
-    g = new THREE.SphereGeometry(0.998, segX, segY,
+    // L2–L7 使用相同角距，父子层和相邻块的边界顶点重合，避免非共面三角形
+    // 让低分辨率底层在高分辨率片之间穿出。低于 L2 时直接用常驻底层。
+    const segX = Math.round(spanX / 0.5625)
+    const segY = Math.round(spanY / 0.5625)
+    g = new THREE.SphereGeometry(IMAGE_RADIUS, segX, segY,
       0, spanX * Math.PI / 180,
       (90 - b.north) * Math.PI / 180, spanY * Math.PI / 180)
+    // SphereGeometry 默认在极点把 U 偏移半个网格，分片纹理不能越出自身边界。
+    const uv = g.attributes.uv
+    for (let i = 0; i < uv.count; i++) uv.setX(i, Math.max(0, Math.min(1, uv.getX(i))))
     geoCache.set(k, g)
     while (geoCache.size > GEO_LIMIT) { const kk = geoCache.keys().next().value; geoCache.get(kk).dispose(); geoCache.delete(kk) }
     return g
@@ -744,12 +751,15 @@ export function createGlobeScene(container, quality = {}) {
     if (!q) return null                       // 整片都在世界矩形之外：不建
     const mat = new THREE.MeshBasicMaterial({ map: tileTexture(z + '/' + r + '/' + c, img, q.fx, q.fy) })
     mat.color.setScalar(imageryBright)
-    // polygonOffset 而不是抬半径：抬半径在拉到最近时会与边界线/标记产生真实视差（0.0002 R = 1.3 km），
-    // 而多边形偏移只动深度值、几何位置一动不动。
-    // ★ 偏移量随级号加深：换级过渡期新旧两级会同时在场（见 updateImageryTiles 的「填满才换」），
-    //   深一级必须压在浅一级之上，否则粗片会盖住已经到货的细片、看着像「越拉近越糊」。
-    mat.polygonOffset = true; mat.polygonOffsetFactor = -(z + 1); mat.polygonOffsetUnits = -(z + 1)
     const m = new THREE.Mesh(tileGeometry(z, r, q.spanX, q.spanY), mat)
+    // 只有完整底球写深度。斜视时随坡度增大的多边形偏移会遮掉球面上的分带填充。
+    // 不透明细节组在底球之后、其它图层之前按级别着色，球背由 FrontSide 剔除。
+    if (z > imgBaseZ) {
+      mat.depthTest = false
+      mat.depthWrite = false
+      m.renderOrder = z
+    }
+    m.userData = { z, r, c, key: z + '/' + r + '/' + c }
     m.rotation.y = (q.west + 180) * Math.PI / 180   // 列靠旋转摆位，几何本身按 φ=0 造好后共用
     return m
   }
@@ -763,14 +773,14 @@ export function createGlobeScene(container, quality = {}) {
     tileMeshes.delete(key)
   }
 
-  // 每帧调用（有 lastTileSig 早退，正常帧几乎零开销）。
+  // 每帧调用（可见瓦片未变时早退，正常帧几乎零开销）。
   let tileCostMs = 0                    // 上一次真干活那帧的耗时（诊断用，见 imageryStats）
-  function updateImageryTiles() {
+  function updateImageryTiles(moving = false) {
     if (!imgSet || !imageryOn || !tileGroup) return
     const _t0 = performance.now()
-    try { updateImageryTilesInner() } finally { const d = performance.now() - _t0; if (d > 0.2) tileCostMs = d }
+    try { updateImageryTilesInner(moving) } finally { const d = performance.now() - _t0; if (d > 0.2) tileCostMs = d }
   }
-  // 视区几何（影像瓦片选级 与 覆盖填充「按屏定步长 / 按视区裁剪」共用同一份口径）：
+  // 覆盖填充的视区几何。影像瓦片只共用设备像素尺度，裁剪改用 imageryPlan 的视锥。
   //   degPerPx = 每个【设备像素】的角分辨率。相机到最近地表 D−1，视野高 2(D−1)tan(fov/2)，
   //     1 个世界单位 = 1 个地球半径 = 1 弧度 = 57.2958°。传 CSS 像素会在高 DPR 屏上永远低选一级。
   //   (cLon,cLat) = 视轴与球面交点；alpha = 可见球冠半角(°) = 地平圈与视锥张角取小的那个，留 1.25 倍余量；
@@ -796,102 +806,96 @@ export function createGlobeScene(container, quality = {}) {
     const dLon = full ? 180 : Math.asin(Math.min(1, Math.sin(alpha * Math.PI / 180) / cosF)) * 180 / Math.PI
     return { D, degPerPx, cLon, cLat, alpha, north, south, dLon, full }
   }
-  function updateImageryTilesInner() {
-    const V = viewSpanNow()
-    if (!V) return
-    const degPerPx = V.degPerPx
-    // let 不是 const：下面的片数护栏会就地降级（z--）。写成 const 时护栏一触发就抛
-    // 「Assignment to constant variable」——而护栏只在【视野宽 + 级号深】时才触发，
-    // 离线包封在 L6 时压根碰不到，接上 GIBS 的 L7/L8 才炸出来。
-    let z = pickZoom(degPerPx, imgMaxZ)
-    // 可见范围见 viewSpanNow（与覆盖填充共用）
-    const { cLon, cLat, north, south, dLon, full } = V
-
-    const collect = (zz) => {
-      const out = new Set()
-      const add = (w, e) => {
-        const q = tileRange(zz, w, e, north, south)
-        for (let r = q.r0; r <= q.r1; r++) for (let c = q.c0; c <= q.c1; c++) out.add(zz + '/' + r + '/' + c)
-      }
-      if (full) add(-180, 180)
-      else {
-        const w = cLon - dLon, e = cLon + dLon
-        // 跨 ±180 就拆两段（瓦片列号不环绕，硬算会得到负列号）
-        if (w < -180) { add(-180, e); add(w + 360, 180) }
-        else if (e > 180) { add(w, 180); add(-180, e - 360) }
-        else add(w, e)
-      }
-      return out
+  function updateImageryTilesInner(moving) {
+    const height = Math.max(1, curH * renderer.getPixelRatio())
+    const distance = camera.position.length()
+    if (!(distance > 1)) return
+    const scale = 2 / camera.projectionMatrix.elements[5] / height * 180 / Math.PI
+    const z = pickZoom((distance - 1) * scale, imgMaxZ)
+    // 快速滚轮跨级时，中途层还没解码就会被替换。只复用已有纹理，进入目标级立即恢复取片。
+    const crossing = moving && !followDriver && Math.abs(distance - zoomTarget) > (distance - 1) * 0.1 &&
+      pickZoom((zoomTarget - 1) * scale, imgMaxZ) !== z
+    const plan = planImagery(camera, height, z, TILE_BUDGET)
+    const start = performance.now()
+    if (plan === lastPlan && !tileWork && start < retryAt) return
+    const viewChanged = lastPlan && plan !== lastPlan
+    if (plan !== lastPlan) {
+      for (const m of baseGroup.children) m.visible = plan.base.has(m.userData.key)
+      lastPlan = plan
     }
-    // 片数护栏：全球视角下地平圈覆盖半个球，片数会冲到几百 —— 降级重算直到进预算。
-    // ★ 这里【绝不能】动 imgMaxZ：那是用户选的档位上限，不是本帧的临时决定。曾经写成
-    //   `imgMaxZ = min(imgMaxZ, z)`，于是全球视角触发一次护栏就把上限永久钉死在 L4，
-    //   之后无论怎么拉近都停在 3.9 km/px —— 症状正是「3D 放大后一直是糊的」，且只在
-    //   「先看全球再拉近」这条路径上出现，直接拉近反而是好的，极难对着画面想明白。
-    let want = collect(z)
-    while (want.size > TILE_BUDGET && z > 0) { z--; want = collect(z) }
+    tileWork = pendingTiles = false
+    retryAt = Infinity
+    // 请求和上传分开计数。图片还在解码时由到货通知唤醒，只有积压的上传才需要连续出帧。
+    // 程序控制的匀速自转不触发拖动事件，每帧只补一个新块，避免成批上传造成周期性抖动。
+    const maxUploads = moving ? 2 : viewChanged ? 1 : TILE_ADD_PER_FRAME
+    const maxMs = moving ? 2 : 5
+    let uploads = 0, added = 0
+    function acquire(key, z, r, c) {
+      const cached = tileTexes.get(key)
+      if (crossing && !cached && z > imgBaseZ) {
+        tileWork = pendingTiles = true
+        return null
+      }
+      const img = cached?.image || getTile(imgSet, z, r, c, tileReady)
+      if (!img) {
+        if (isMissing(imgSet, z, r, c)) retryAt = Math.min(retryAt, start + MISS_TTL)
+        else pendingTiles = true
+        return null
+      }
+      if (added >= 16 || (!cached && (uploads >= maxUploads || (uploads && performance.now() - start >= maxMs)))) {
+        tileWork = pendingTiles = true
+        return null
+      }
+      if (!cached) uploads++
+      added++
+      return img
+    }
 
-    // 便宜的早退：相机没怎么动、且上一帧没留下未完成的活，就整帧跳过。
-    // 签名只取「级号 + 帽心量化到 1/4 片 + 片数」，不再 [...want] 展开整个 Set（那是每帧两次
-    // 上百次分配，缩放时每帧都变、等于白花）。
-    const q = tileSpan(z) / 4
-    const sig = z + ':' + Math.round(cLat / q) + ':' + Math.round(cLon / q) + ':' + want.size
-    if (sig === lastTileSig && !pendingTiles) return
-    lastTileSig = sig
+    if (baseGroup.children.length < baseCount) {
+      const nr = Math.ceil(180 / tileSpan(imgBaseZ)), nc = Math.ceil(360 / tileSpan(imgBaseZ))
+      for (let r = 0; r < nr; r++) for (let c = 0; c < nc; c++) {
+        const key = imgBaseZ + '/' + r + '/' + c
+        if (baseGroup.userData['B' + key]) continue
+        const img = acquire(key, imgBaseZ, r, c)
+        if (!img) continue
+        const m = makeTileMesh(imgBaseZ, r, c, img)
+        if (!m) continue
+        m.visible = plan.base.has(key)
+        baseGroup.add(m); baseGroup.userData['B' + key] = m
+      }
+      applyBaseLayers()
+      if (baseGroup.children.length < baseCount) return
+    }
 
-    // ★ 每帧只新建 TILE_ADD_PER_FRAME 片。换级时 want 会整批换掉（L4 那档 140 片），一帧内
-    //   建完＝一帧内上百次几何创建 + 上百次 514² 纹理上传，实测单帧 80~100 ms —— 那就是
-    //   「缩放时卡住」的直接成因。摊到多帧后每帧只做几片，过渡期由旧级与底层顶着，不露洞。
-    // 底层补齐：warm 那一轮撞上并发闸的片会直接返回 null 且【不产生回调】，于是那几片永远补不上
-    // （实测在线源下底层只装到 12/15）。这里顺手重试，代价是一次 Map 查表 × 15。
-    if (baseGroup && baseGroup.children.length < Math.ceil(180 / tileSpan(imgBaseZ)) * Math.ceil(360 / tileSpan(imgBaseZ))) rebuildBaseLayer()
-
-    let added = 0
-    pendingTiles = false
-    for (const key of want) {
+    const want = plan.detail
+    const missing = new Set(), ancestors = new Set()
+    for (const [key, t] of want) {
       if (tileMeshes.has(key)) continue
-      if (added >= TILE_ADD_PER_FRAME) { pendingTiles = true; break }
-      const [zz, rr, cc] = key.split('/').map(Number)
-      const img = getTile(imgSet, zz, rr, cc, () => { lastTileSig = ''; pendingTiles = true })
-      // 取不到分两种：还在路上（等到货回调）／确认缺片（离线包没切到这一级）。
-      // ★ 后者【不能】记成 pending，否则「填满才换级」这条永远不成立 —— 旧级永不回收，
-      //   同屏堆着三四个级号的片，越缩放堆得越多。
-      if (!img) { if (!isMissing(imgSet, zz, rr, cc)) pendingTiles = true; continue }
-      const m = makeTileMesh(zz, rr, cc, img)
+      const img = acquire(key, t.z, t.r, t.c)
+      if (!img) {
+        missing.add(key)
+        for (let z = t.z - 1; z > imgBaseZ; z--) {
+          const d = t.z - z
+          ancestors.add(z + '/' + (t.r >> d) + '/' + (t.c >> d))
+        }
+        continue
+      }
+      const m = makeTileMesh(t.z, t.r, t.c, img)
       if (!m) continue
       tileGroup.add(m); tileMeshes.set(key, m)
-      added++
     }
-
-    // 回收。同级但出了视野的立刻扔；★ 别的级号的要等本级【填满】才扔 —— 提前扔掉旧级，
-    // 新级又只填了几片，中间那几帧就是成片的空洞（底层只有 15654 m/px，糊得很明显）。
-    const complete = !pendingTiles
-    for (const key of [...tileMeshes.keys()]) {
+    // 逐块交接。旧片仅在和缺口有父子关系时保留，连续缩放也不积攒整套过时层级。
+    let spare = TEX_LIMIT - baseCount - want.size
+    for (const [key, m] of tileMeshes) {
       if (want.has(key)) continue
-      if (key.startsWith(z + '/') || complete) dropTileMesh(key)
+      const { z, r, c } = m.userData
+      let keep = ancestors.has(key)
+      for (let p = z - 1; !keep && missing.size && p > imgBaseZ; p--) {
+        keep = missing.has(p + '/' + (r >> (z - p)) + '/' + (c >> (z - p)))
+      }
+      if (!keep || spare-- <= 0) dropTileMesh(key)
     }
-  }
-  // 底层：L2 整层（15 片）常驻。没有它，换级或快速 pan 的那一两帧会露出黑色球体 ——
-  // 那是瓦片渲染「看着专不专业」的分水岭，代价只有 15 × 1.4 MB ≈ 21 MB 显存。
-  function buildImageryBase() {
-    if (!imgSet) return
-    warmTiles(imgSet, imgBaseZ, () => { rebuildBaseLayer() })
-    rebuildBaseLayer()
-  }
-  function rebuildBaseLayer() {
-    if (!baseGroup || !imgSet) return
-    const nr = Math.ceil(180 / tileSpan(imgBaseZ)), nc = Math.ceil(360 / tileSpan(imgBaseZ))
-    for (let r = 0; r < nr; r++) for (let c = 0; c < nc; c++) {
-      const key = 'B' + imgBaseZ + '/' + r + '/' + c
-      if (baseGroup.userData[key]) continue
-      const img = getTile(imgSet, imgBaseZ, r, c, null)
-      if (!img) continue
-      const m = makeTileMesh(imgBaseZ, r, c, img)
-      if (!m) continue
-      m.material.polygonOffset = false          // 底层不偏移，细节层压在它上面
-      baseGroup.add(m); baseGroup.userData[key] = m
-      invalidate()   // 底层片多是取片回调里异步补上的
-    }
+    trimTileTextures()
   }
   function clearImageryTiles() {
     for (const key of [...tileMeshes.keys()]) dropTileMesh(key)
@@ -904,7 +908,7 @@ export function createGlobeScene(container, quality = {}) {
     tileTexes.clear()
     for (const g of geoCache.values()) g.dispose()
     geoCache.clear()
-    lastTileSig = ''; pendingTiles = false
+    pendingTiles = tileWork = false; lastPlan = null; retryAt = 0
   }
   // 注记套边：颜色与粗细都按【当前底色】现算（见 ../labelHalo.js）。陆上的注记按陆地基调、
   // 大洋名按海色；开了真彩影像则一律退回恒定近黑（影像深浅混杂，按单一底色算不成立）。
@@ -924,12 +928,15 @@ export function createGlobeScene(container, quality = {}) {
   // 地理骨架贯穿覆盖区之上 → 覆盖与底图融为一体（平级），不再像贴纸浮在地图上面。depthWrite=false，纯绘制顺序。
   // 经纬网：与五类边界线同样是「一条可改样式、可关掉」的线，样式收在 borderCfg 的 grid* 里。
   // 间隔变了要重建几何（点是按间隔生成的），颜色/线宽/透明度/显隐直接改材质。
-  let graticule = null
+  let graticule = null, gridStepDrawn = 0
+  // 球面全局构建几何，自动档最小 1°。
+  const globeGridStep = wpp => Math.max(1, gridSpacing(borderCfg.gridStep, Math.PI / (180 * wpp)))
   function gridPos(wpp) {
     const px = DASH_PX[borderCfg.gridDash || 'solid']
     const pat = px ? px.map((v) => v * wpp) : null
     const sink = createSink()
-    for (const line of graticuleLines(borderCfg.gridStep)) { if (pat) pushDashed(sink, line, pat); else pushStripSegs(sink, line) }
+    gridStepDrawn = globeGridStep(wpp)
+    for (const line of graticuleLines(gridStepDrawn)) { if (pat) pushDashed(sink, line, pat); else pushStripSegs(sink, line) }
     return sink.view()
   }
   function buildGrid() {
@@ -1034,7 +1041,9 @@ export function createGlobeScene(container, quality = {}) {
   // 新建出来的 mesh 恒 visible=true，故那两处末尾都必须回头调这里，否则一改配色/换精度档，
   // 矢量陆地就从影像底下钻出来盖住影像。
   function applyBaseLayers() {
-    const on = imageryOn && (!!imageryMesh || !!imgSet)
+    // 低级底球未就绪或离线包缺失时，保留矢量球面，避免首帧黑球。
+    const ready = baseGroup && baseGroup.children.length === baseCount
+    const on = imageryOn && (!!imageryMesh || (!!imgSet && ready))
     oceanMesh.visible = !on
     landMesh.visible = !on
     if (imageryMesh) imageryMesh.visible = on && !imgSet
@@ -1067,8 +1076,7 @@ export function createGlobeScene(container, quality = {}) {
             if (imageryMat.map) imageryMat.map.dispose()
             imageryMat.dispose(); imageryMesh = null; imageryMat = null
           }
-          buildImageryBase()
-          updateImageryTiles()
+          warmTiles(imgSet, imgBaseZ, tileReady)
         }
       }
     }
@@ -1201,7 +1209,7 @@ export function createGlobeScene(container, quality = {}) {
       const g = new LineSegmentsGeometry(); g.setPositions(classPos(cls, L[cls], wpp))
       o.geometry = g
     }
-    if (graticule && DASH_PX[borderCfg.gridDash || 'solid']) {
+    if (graticule && (DASH_PX[borderCfg.gridDash || 'solid'] || gridStepDrawn !== globeGridStep(wpp))) {
       graticule.geometry.dispose()
       const g = new LineSegmentsGeometry(); g.setPositions(gridPos(wpp))
       graticule.geometry = g
@@ -2837,34 +2845,40 @@ export function createGlobeScene(container, quality = {}) {
   }
   function clearEnv() { clearEnvRaster(); clearEnvContours() }
 
-  // ===== 时区图层（地图综合设置「时区」分区；核心 ../geo/tzLayer.js，宿主 env/useTzLayer.js 推 spec）=====
+  // ===== 时区图层（视图「时区」；核心 ../geo/tzLayer.js，宿主 env/useTzLayer.js 推 spec）=====
   // 体例照 CIA 时区图（配色见 ../geo/tzStyle.js）：陆地按时区实色铺满、海区按航海带浅调铺满（球面上是一瓣瓣的经度带）。
   // 色块：一张网格，逐面三角化按多边形缓存（偏移变了只是换一组面重拼 + 换色，三角化不重做）；半径 TZ_FILL_R、
   //   renderOrder 4.4 —— 压在环境场贴图球（4.5）之下，与 2D「色块进静态快照、环境场栅格每帧压在上面」同一层序。
   //   半点区（印度 / 伊朗…）屏幕空间 45° 斜纹，与 2D 同一体例。
   // 界线：四类粗线（海上分界 / 陆上时区界 / 描亮外轮廓 / 日界线）压在国界之上、岛链之下。
   // 标注：屏幕恒定字号的精灵，接进地名避让（与岛链名同一层级、先于底图地名）；时刻文字随仿真时钟重烘（≤ 1 Hz）。
-  // 悬停：与光标处同偏移的全部区域勾外轮廓（白衬 + 深线），宿主 setTzHover 推几何。
+  // 悬停：与光标处同偏移的全部区域勾外轮廓，宿主 setTzHover 推几何。
   // ★ 半径与细分成对：色块最长边细分到 ≤2°，弦下垂 ≈ 1.5e-4，最低点仍高于陆地网格（1.0），不与陆地互穿出摩尔纹。
   const TZ_FILL_R = 1.0003, TZ_LINE_R = 1.00062, TZ_SEG = 2
-  const TZ_ORDER = { sea: 6.705, land: 6.71, hi: 6.72, idl: 6.73, hover: 6.74 }   // 国界 6.70 之上、岛链 6.75 之下
+  const TZ_ORDER = { sea: 6.705, land: 6.71, hi: 6.72, idl: 6.74, hover: 6.715 }   // 国界 6.70 之上、岛链 6.75 之下
   const TZ_PX1 = 14, TZ_PX2 = 11                         // 标注两行的屏幕字号（与 2D 同）
   let tzSpec3 = null, tzFillMesh = null, tzFillVer = -1, tzLineGroup = null, tzLineVer = -1
-  let tzLabelGroup = null, tzLabelVer = -1, tzLabelTimer = 0, tzLabelAt = 0, tzLabelsRef = null
-  let tzHoverGroup = null
+  let tzLabelGroup = null, tzLabelVer = -1, tzLabelsRef = null
+  let tzHoverGroup = null, tzRanges = []
   const tzTexCache = new Map()                           // 标注纹理按文字共用（同一个「+8」全球只烘一张；材质逐精灵，地平淡出各管各）
   const TZ_SAME_GAP = 170                                // 同一连通区里的时区号在屏上至少隔这么远（px）才再标一处
   let tzTri = new WeakMap()                              // 多边形（tzLayer 缓存的环数组）→ 三角化结果
   const tzInk3 = () => tzInkFor(imageryOn, landBg(), tzSpec3 && tzSpec3.style ? tzSpec3.style.fillAlpha || 0 : 0)
   const TZ_FILL_MAT = new THREE.ShaderMaterial({
     // uAlpha = 色块不透明度：顶点色只记 0 / 1（有没有这一色），不透明度走 uniform —— 拖滑杆不重拼网格
-    uniforms: { uPeriod: { value: 12.0 }, uAlpha: { value: 1.0 } },
-    vertexShader: `attribute vec4 aC1; attribute vec4 aC2; varying vec4 vC1; varying vec4 vC2;
-      void main() { vC1 = aC1; vC2 = aC2; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    uniforms: { uPeriod: { value: TZ_PERIOD }, uAlpha: { value: 1.0 } },
+    vertexShader: `attribute float aSelected; attribute vec4 aC1; attribute vec4 aC2; varying vec4 vC1; varying vec4 vC2;
+      void main() { vC1 = aC1; vC2 = aC2;
+        vec3 tint = vec3(0.174, 0.066, 0.012);
+        vC1.rgb = mix(vC1.rgb, tint, aSelected * 0.125);
+        vC2.rgb = mix(vC2.rgb, tint, aSelected * 0.125); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: `uniform float uPeriod; uniform float uAlpha; varying vec4 vC1; varying vec4 vC2;
       void main() {
         vec4 c = vC1;
-        if (vC2.a > 0.0 && mod(gl_FragCoord.x + gl_FragCoord.y, uPeriod) > uPeriod * 0.5) c = vC2;
+        if (vC2.a > 0.0) {
+          float stripe = abs(mod(gl_FragCoord.x - gl_FragCoord.y, uPeriod) - uPeriod * .5);
+          c = mix(vC1, vC2, smoothstep(-.8, .8, stripe - uPeriod * .25));
+        }
         c.a *= uAlpha;
         if (c.a <= 0.0) discard;
         gl_FragColor = c;
@@ -2916,7 +2930,7 @@ export function createGlobeScene(container, quality = {}) {
   }
   function tzClearFill() {
     if (tzFillMesh) { scene.remove(tzFillMesh); tzFillMesh.geometry.dispose(); tzFillMesh = null }
-    tzFillVer = -1
+    tzFillVer = -1; tzRanges = []
   }
   const _tzCol = new THREE.Color()
   function tzLinearRGBA(hex, a) { _tzCol.set(hex); return [_tzCol.r, _tzCol.g, _tzCol.b, a] }
@@ -2933,6 +2947,7 @@ export function createGlobeScene(container, quality = {}) {
     const pos = new Float32Array(nv * 3), c1 = new Float32Array(nv * 4), c2 = new Float32Array(nv * 4), index = new Uint32Array(ni)
     let vo = 0, io = 0
     for (const [g, t] of parts) {
+      tzRanges.push({ start: vo, end: vo+t.pos.length/3, off: g.off })
       const a = tzLinearRGBA(g.color, 1)                          // 不透明度在 uAlpha 里（见 TZ_FILL_MAT）
       const b = g.hatch ? tzLinearRGBA(g.hatch, 1) : [0, 0, 0, 0]
       const n = t.pos.length / 3
@@ -2943,15 +2958,16 @@ export function createGlobeScene(container, quality = {}) {
     }
     const geo = new THREE.BufferGeometry()
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+    geo.setAttribute('aSelected', new THREE.BufferAttribute(new Uint8Array(nv), 1))
     geo.setAttribute('aC1', new THREE.BufferAttribute(c1, 4))
     geo.setAttribute('aC2', new THREE.BufferAttribute(c2, 4))
     geo.setIndex(new THREE.BufferAttribute(index, 1))
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 1.01)
     tzFillMesh = new THREE.Mesh(geo, TZ_FILL_MAT)
     tzFillMesh.renderOrder = 4.4; tzFillMesh.frustumCulled = false
-    // 斜纹周期按 CSS 像素恒 12（gl_FragCoord 是渲染像素）：每次出帧前按当时的渲染倍率换算 —— 画质档、截图超采样换倍率都跟得上
+    // 斜纹周期按 CSS 像素恒定（gl_FragCoord 是渲染像素）：每次出帧前按当时的渲染倍率换算 —— 画质档、截图超采样换倍率都跟得上
     tzFillMesh.onBeforeRender = (r) => {
-      const v = 12.0 * r.getPixelRatio()
+      const v = TZ_PERIOD * r.getPixelRatio()
       if (TZ_FILL_MAT.uniforms.uPeriod.value !== v) { TZ_FILL_MAT.uniforms.uPeriod.value = v; TZ_FILL_MAT.uniformsNeedUpdate = true }
     }
     scene.add(tzFillMesh)
@@ -2976,7 +2992,7 @@ export function createGlobeScene(container, quality = {}) {
     tzClearLines()
     const S = tzSpec3
     if (!S) return
-    tzLineVer = S.geomVer
+    tzLineVer = S.lineVer
     if (!S.lines) return
     const ink = tzInk3()
     const sty = {
@@ -2994,7 +3010,7 @@ export function createGlobeScene(container, quality = {}) {
     }
     tzLineGroup = g; scene.add(g)
   }
-  // 悬停外轮廓：白衬 + 深线两条（同一份几何），压在全部时区线之上
+  // 悬停外轮廓：鼠标处优先，低于选区和日界线
   function tzClearHover() {
     if (!tzHoverGroup) return
     tzHoverGroup.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) { lineMats.delete(o.material); o.material.dispose() } })
@@ -3002,11 +3018,10 @@ export function createGlobeScene(container, quality = {}) {
   }
   function setTzHover(h) {
     tzClearHover()
-    if (h && h.lines && h.lines.length && tzSpec3) {
-      const pos = tzLinePos(h.lines)
+    if (h && tzSpec3) {
       const g = new THREE.Group()
-      g.add(fatSegments(pos, new THREE.Color('#ffffff'), TZ_W.hover + 2.4, 0.92, TZ_ORDER.hover))
-      g.add(fatSegments(pos.slice(), new THREE.Color(tzInk3().hi), TZ_W.hover, 1, TZ_ORDER.hover + 0.001))
+      if (h.lines.length) g.add(fatSegments(tzLinePos(h.lines), new THREE.Color(tzInk3().hi), .8, .4, TZ_ORDER.hover))
+      if (h.near.length) g.add(fatSegments(tzLinePos(h.near), new THREE.Color(tzInk3().hi), TZ_W.hover, .82, TZ_ORDER.hover))
       tzHoverGroup = g; scene.add(g)
     }
     invalidate()
@@ -3025,7 +3040,7 @@ export function createGlobeScene(container, quality = {}) {
     g = c.getContext('2d')
     g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'; g.miterLimit = 2
     const halo = ink.halo || curHalo()
-    const line = (t, f, font, y, col) => { g.font = font; g.lineWidth = Math.max(2, f * 0.16); g.strokeStyle = halo; g.strokeText(t, c.width / 2, y); g.fillStyle = col; g.fillText(t, c.width / 2, y) }
+    const line = (t, f, font, y, col) => { g.font = font; g.lineWidth = Math.max(2, f * (ink.halo ? .075 : .16)); g.strokeStyle = halo; g.strokeText(t, c.width / 2, y); g.fillStyle = col; g.fillText(t, c.width / 2, y) }
     const c1 = sea ? ink.sub : ink.text
     if (t2) { line(t1, f1, font1, pad + f1 * 0.5, c1); line(t2, f2, `${f2}px ${UI_FONT}`, pad + f1 + f2 * 0.55, ink.sub) } else line(t1, f1, font1, c.height / 2, c1)
     const tex = new THREE.CanvasTexture(c)
@@ -3034,7 +3049,6 @@ export function createGlobeScene(container, quality = {}) {
     return { tex, aspect: c.width / c.height, pxH: (t2 ? TZ_PX1 + TZ_PX2 * 1.05 : TZ_PX1) * (c.height / (t2 ? f1 + f2 * 1.05 : f1)) }
   }
   function tzClearLabels() {
-    if (tzLabelTimer) { clearTimeout(tzLabelTimer); tzLabelTimer = 0 }
     if (tzLabelGroup) {
       for (const s of tzLabelGroup.children) s.material.dispose()
       scene.remove(tzLabelGroup); tzLabelGroup = null; tzLabelVer = -1
@@ -3046,7 +3060,7 @@ export function createGlobeScene(container, quality = {}) {
     tzClearLabels()
     const S = tzSpec3
     if (!S) return
-    tzLabelVer = S.textVer; tzLabelAt = performance.now(); tzLabelsRef = S.labels
+    tzLabelVer = S.textVer; tzLabelsRef = S.labels
     if (!S.style || !S.style.labels || !S.labels || !S.labels.length) return
     const g = new THREE.Group()
     for (const l of S.labels) {
@@ -3058,7 +3072,7 @@ export function createGlobeScene(container, quality = {}) {
       spr.position.copy(llaToVec(l.lat, l.lon, 0).multiplyScalar(1.001))
       spr._dir = spr.position.clone().normalize()
       spr._tzR = (l.r || 0) * Math.PI / 180        // 连通区内切圆半径（球面弧度 ≈ 单位球上的世界长度）
-      spr._tzPxH = L.pxH; spr._tzAspect = L.aspect; spr._pri = l.r || 0; spr._tzKey = l.cid; spr._tzSea = !!l.sea
+      spr._tzPxH = L.pxH; spr._tzAspect = L.aspect; spr._pri = (l.hi ? 180 : 0) + (l.r || 0); spr._tzKey = l.cid; spr._tzSea = !!l.sea
       spr.renderOrder = 10
       g.add(spr)
     }
@@ -3067,14 +3081,21 @@ export function createGlobeScene(container, quality = {}) {
   // 地名避让：屏幕恒定字号（世界高 = 像素高 × 距离 / 焦距），内切圆在屏上太小不标；与岛链名同层级排队
   function tzLbCollect(W, H, foc) {
     if (!tzLabelGroup) return
+    // 透视相机不一定对准球心。四角射线都击中单位球且锚点在地平前方才显示。
+    const ray = new THREE.Vector3(), d = camera.position.length()
+    const edge = Math.sqrt(Math.max(0, d*d-1))
+    const inside = (x,y) => {
+      ray.set(2*x/W-1, 1-2*y/H, .5).unproject(camera).sub(camera.position).normalize()
+      return -camera.position.dot(ray) > edge
+    }
     const placed = new Map(), g2 = TZ_SAME_GAP * TZ_SAME_GAP   // 连通区号 → 已排进队的屏幕位置（精灵按内切圆大小降序）
     for (const s of tzLabelGroup.children) {
       // 只标正对视线的那一片：贴着地平的号挤成一圈、还斜着看不清（海区航海带更甚，门槛更高）
-      const dot = s._dir.dot(camDir), thr = s._tzSea ? 0.5 : 0.28
+      const dot = s._dir.dot(camDir), thr = Math.max(1/d, s._tzSea ? .5 : .28)
       fadeLabel(s, dot - thr + 0.05)      // 门槛处淡入（与地名同一条淡出曲线，整体往里挪 thr）
       if (!s.visible) continue
-      const dist = camera.position.distanceTo(s.position)
-      const hh = s._tzPxH * 0.42, hw = hh * s._tzAspect
+      const dist = -lbV.copy(s.position).applyMatrix4(camera.matrixWorldInverse).z
+      const hh = s._tzPxH * 0.5, hw = hh * s._tzAspect
       // 字基本落在这块区里：内切圆在屏上够字框半对角的 0.7 才标（与 2D 同）
       if (s._tzR * foc / Math.max(1e-6, dist) < Math.hypot(hw, hh) * 0.7) { s.visible = false; continue }
       const hW = s._tzPxH * dist / foc
@@ -3082,7 +3103,8 @@ export function createGlobeScene(container, quality = {}) {
       lbV.copy(s.position).project(camera)
       if (lbV.z > 1) { s.visible = false; continue }
       const x = (lbV.x * 0.5 + 0.5) * W, y = (0.5 - lbV.y * 0.5) * H
-      if (x + hw < 0 || x - hw > W || y + hh < 0 || y - hh > H) { s.visible = false; continue }
+      if (dot <= 1/d || x < hw || x+hw > W || y < hh || y+hh > H ||
+          !inside(x-hw,y-hh) || !inside(x+hw,y-hh) || !inside(x-hw,y+hh) || !inside(x+hw,y+hh)) { s.visible = false; continue }
       const near = placed.get(s._tzKey)
       if (near && near.some((q) => (q[0] - x) * (q[0] - x) + (q[1] - y) * (q[1] - y) < g2)) { s.visible = false; continue }
       if (near) near.push([x, y]); else placed.set(s._tzKey, [[x, y]])
@@ -3097,17 +3119,21 @@ export function createGlobeScene(container, quality = {}) {
     // 不透明度跨过 0.5 时线与字的墨色换档（见 tzInkFor）：线与标注重建，色块网格不动
     const inkChanged = inkPrev !== null && tzInk3() !== inkPrev
     // ★ 先判「几何变没变」再重建：重建会把版本号对齐，之后再判就永远是「只变了文字」，标注会带着旧位置拖 1 s
-    const geomChanged = tzFillVer !== tzSpec3.geomVer || tzLineVer !== tzSpec3.geomVer
+    const geomChanged = tzFillVer !== tzSpec3.geomVer || tzLineVer !== tzSpec3.lineVer
     if (tzFillVer !== tzSpec3.geomVer) tzBuildFill()
-    if (tzLineVer !== tzSpec3.geomVer || inkChanged) tzBuildLines()
-    // 标注：几何变了立刻重建；只有时刻变了按 ≤ 1 Hz 重烘（倍速播放时一秒走几十个仿真分钟，没必要逐拍重烘几十张纹理）；
-    // 时区号数组还是同一份（不带当地时刻时宿主沿用原数组，只有 2D 的时区条在变）→ 不重烘
-    if (!geomChanged && !inkChanged && tzLabelVer >= 0 && tzSpec3.labels === tzLabelsRef) tzLabelVer = tzSpec3.textVer
-    if (tzLabelVer !== tzSpec3.textVer || inkChanged) {
-      const textOnly = !geomChanged && !inkChanged && tzLabelVer >= 0 && performance.now() - tzLabelAt < 1000
-      if (!textOnly) tzBuildLabels()
-      else if (!tzLabelTimer) tzLabelTimer = setTimeout(() => { tzLabelTimer = 0; if (tzSpec3 && tzLabelVer !== tzSpec3.textVer) { tzBuildLabels(); invalidate() } }, 1000)
+    if (tzFillMesh) {
+      tzFillMesh.visible = TZ_FILL_MAT.uniforms.uAlpha.value > 0
+      if (geomChanged) {
+        const attr = tzFillMesh.geometry.getAttribute('aSelected')
+        const selected = new Set(tzSpec3.hiOffs)
+        for (const { off, start, end } of tzRanges) attr.array.fill(selected.has(off) ? 1 : 0, start, end)
+        attr.needsUpdate = true
+      }
     }
+    if (tzLineVer !== tzSpec3.lineVer || inkChanged) tzBuildLines()
+    // 时间层已按分钟合并；此处同步换字，暂停、倒放、离线出帧均不再排第二个延迟任务。
+    if (inkChanged || tzLabelVer < 0 || tzSpec3.labels !== tzLabelsRef) tzBuildLabels()
+    else tzLabelVer = tzSpec3.textVer
     invalidate()
   }
   function clearTz() { tzClearFill(); tzClearLines(); tzClearLabels(); tzClearHover(); tzTri = new WeakMap() }
@@ -4451,8 +4477,8 @@ export function createGlobeScene(container, quality = {}) {
   }
 
   let satPoints = null
-  // 星座点云显隐（「聚焦卫星 · 卫星标记 · 星座点云」）：setSatellites 每拍重建点云，故开关记在这里、
-  // 建出来就套上；关掉的同时不再参与拾取 —— 看不见的东西点得中，等于点空白也会选中星。
+  const satVertex = new THREE.Vector3()
+  // 隐藏点云也禁用拾取。更换点云时沿用显隐状态。
   let satPointsOn = true
   function setSatPointsVisible(v) {
     satPointsOn = v !== false
@@ -4461,22 +4487,35 @@ export function createGlobeScene(container, quality = {}) {
   // positions: [{lat,lon,altKm}]；colors（可选）: Float32Array 长度 = positions.length*3 的逐点 RGB(0..1)。
   // 传 colors 时启用逐点顶点色（自定义星座按面/按星座上色）；不传则沿用统一的默认星点色。
   function setSatellites(positions, colors) {
-    if (satPoints) { scene.remove(satPoints); satPoints.geometry.dispose(); retireMat(satPoints.material) }   // 材质延后一帧放：每拍重建，当场放会让点云程序逐拍重编（见 retireMat）
-    const arr = new Float32Array(positions.length * 3)
-    for (let i = 0; i < positions.length; i++) {
-      const v = llaToVec(positions[i].lat, positions[i].lon, positions[i].altKm)
-      arr[i * 3] = v.x; arr[i * 3 + 1] = v.y; arr[i * 3 + 2] = v.z
+    const n = positions.length
+    const useColors = !!colors && colors.length === n * 3
+    // 颗数或着色模式变了才更换对象。精确长度保证拾取下标、遮罩与渲染集一致。
+    let geo = satPoints?.geometry
+    if (!geo || geo.attributes.position.count !== n || !!geo.attributes.color !== useColors) {
+      if (satPoints) {
+        scene.remove(satPoints)
+        geo.dispose()
+        retireMat(satPoints.material)
+        satPoints = null
+      }
+      if (!n) return
+      geo = new THREE.BufferGeometry()
+      const attr = () => new THREE.BufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage)
+      geo.setAttribute('position', attr())
+      if (useColors) geo.setAttribute('color', attr())
+      satPoints = new THREE.Points(geo, satPointsMat(useColors))
+      satPoints.visible = satPointsOn
+      scene.add(satPoints)
     }
-    const geo = new THREE.BufferGeometry()
-    geo.setAttribute('position', new THREE.BufferAttribute(arr, 3))
-    const useColors = colors && colors.length === positions.length * 3
-    if (useColors) geo.setAttribute('color', new THREE.BufferAttribute(colors instanceof Float32Array ? colors : Float32Array.from(colors), 3))
-    // 卫星点：随缩放联动（基准距离上 SAT_POINT_PX 像素，拉近变大、拉远变小，见 loop 内逐帧更新 size）；
-    // 拾取命中半径独立按距离折算固定 ~14px（见 pointerup），故缩小后仍可点。下限钳制保证拉远不至于消失。
-    // vertexColors 时基色取白（three.js 用材质色乘顶点色），逐点色即最终色；否则用统一的默认星点色。
-    satPoints = new THREE.Points(geo, satPointsMat(useColors))
-    satPoints.visible = satPointsOn
-    scene.add(satPoints)
+    const { position, color } = geo.attributes
+    for (let i = 0; i < n; i++) {
+      const p = positions[i]
+      llaToVec(p.lat, p.lon, p.altKm, satVertex).toArray(position.array, i * 3)
+    }
+    position.needsUpdate = true
+    // 视锥剔除和 Points.raycast 都会缓存包围球，星位变了需按本拍重新求界。
+    geo.boundingSphere = null
+    if (color) { color.array.set(colors); color.needsUpdate = true }
   }
   function satPointsMat(useColors) {
     const mat = useColors
@@ -4872,7 +4911,7 @@ export function createGlobeScene(container, quality = {}) {
     // （上面那次 busy 是上一帧 apply 的结果，差一帧）—— 拖动阻尼 / 缩放缓动的每一帧都出，停稳即回落到按需
     const followBusy = !!followDriver && !!(overlay && overlay.busy())
     const live = busy || camMoved || followBusy || linkFlowMats.length > 0 ||
-      (pendingTiles && !!imgSet && imageryOn && !!tileGroup) || (tNow - lastRenderT) >= 1000
+      (tileWork && !!imgSet && imageryOn && !!tileGroup) || (tNow - lastRenderT) >= 1000
     if (!needsRender && !live) return
     needsRender = false
     // 卫星点随缩放联动：基准距离上 SAT_POINT_PX，拉近变大、拉远变小；下限 0.5×/上限 4× 钳制保证可见且不过大
@@ -4888,7 +4927,7 @@ export function createGlobeScene(container, quality = {}) {
     updateLabels()
     refreshDashScale()   // 虚线周期按屏幕像素恒定：缩放跨过一档就重切
     applyFade()          // 一/二级行政区随缩放淡入淡出
-    updateImageryTiles() // 影像瓦片 LOD：可见集合没变时靠签名早退，正常帧近乎零开销
+    updateImageryTiles(camBusy || camMoved || followBusy) // 影像瓦片 LOD：可见集合没变时靠签名早退，正常帧近乎零开销
     if (overlay) overlay.update(dtSec, camera, curW, curH, smpSec)
     renderFrame()
   }
@@ -5266,6 +5305,11 @@ export function createGlobeScene(container, quality = {}) {
   // factor=倍率；targetW=想要的输出像素宽（4K/8K 这类档位），给了它就按当前画布宽折算成倍率。
   // ★ 3D 这条上「请求多少」和「拿到多少」经常不是一回事（帧缓冲 ~32 MPix 天花板，见下面的退让循环），
   //   故返回值里的 w/h/factor 一律是【实际渲出来的】，调用方据此写文件名，不要回显请求值。
+  function renderWithoutHover() {
+    const group = tzHoverGroup
+    if (group) group.visible = false
+    try { renderFrame() } finally { if (group) group.visible = true }
+  }
   async function snapshot(factor, targetW) {
     const cv = renderer.domElement
     const gl = renderer.getContext()
@@ -5297,7 +5341,7 @@ export function createGlobeScene(container, quality = {}) {
       // （viewSpanNow 取 curH × pixelRatio），沿用屏上那一级、放大几倍出图，影像就比矢量层糊一截。
       // 一轮只建 TILE_ADD_PER_FRAME 片、片还在路上时 pendingTiles 为真 → 轮询到它落地；封顶 6 s，到点按已到的出图。
       if (imgSet && imageryOn && tileGroup) {
-        lastTileSig = ''
+        tileWork = true
         const t0 = performance.now()
         for (;;) {
           updateImageryTiles()
@@ -5314,7 +5358,7 @@ export function createGlobeScene(container, quality = {}) {
       // 折面、被裁掉的小部件跟着放大 s 倍。finally 里调回 1（下一帧按屏上重选）
       if (overlay && overlay.setLodScale) overlay.setLodScale(s)
       if (overlay) overlay.update(0, camera, curW, curH)   // 叠加层同理（图标按像素定尺、局部相机同步）
-      renderFrame()
+      renderWithoutHover()
       w = cv.width; h = cv.height
       // toBlob 在调用当场就把画布位图拷走（编码才是异步的），故 finally 里改回倍率不影响这一张。
       cap = new Promise((res, rej) => cv.toBlob((b) => b ? res(b) : rej(new Error('画布取图失败')), 'image/png'))
@@ -5402,7 +5446,7 @@ export function createGlobeScene(container, quality = {}) {
     // 模型图标抽稀档按出帧像素（渲染倍率 = 超采样）逐帧当场重选，同 snapshot；endCapture 调回 1
     if (overlay && overlay.setLodScale) overlay.setLodScale(renderer.getPixelRatio())
     if (overlay) overlay.update(0, camera, curW, curH)
-    renderFrame()
+    renderWithoutHover()
     if (typeof o.draw === 'function') o.draw(renderer.domElement)
   }
   function endCapture() {
@@ -5420,6 +5464,7 @@ export function createGlobeScene(container, quality = {}) {
 
   function destroy() {
     destroyed = true
+    clearImageryTiles()
     offPov()            // 退订主权解算层的广播：不退的话卸载后的场景仍会被换视角触发重建
     offRedraw()         // 同理：退订按需出帧的重画总线、摘掉窗口焦点监听
     if (typeof window !== 'undefined') { window.removeEventListener('blur', onWinBlur); window.removeEventListener('focus', onWinFocus) }
@@ -5471,7 +5516,7 @@ export function createGlobeScene(container, quality = {}) {
     // 级别不跟随缩放）光看画面分不清是「没选到级」还是「选到了但没画上」，这个出口就是那把尺子。
     imageryStats: () => ({
       set: imgSet, maxZ: imgMaxZ, detail: tileMeshes.size, base: baseGroup ? baseGroup.children.length : 0,
-      // 整幅档那张贴图的实际像素（16K / 8K；超出纹理上限时是缩过的那张）—— 宇宙空间 · 地球影像顶没顶上看这里
+      // 整幅档那张贴图的实际像素（16K / 8K；超出纹理上限时是缩过的那张）—— 视图 · 卫星图顶没顶上看这里
       full: imageryMat && imageryMat.map && imageryMat.map.image ? [imageryMat.map.image.naturalWidth || imageryMat.map.image.width, imageryMat.map.image.naturalHeight || imageryMat.map.image.height] : null,
       tex: tileTexes.size, geo: geoCache.size, costMs: +tileCostMs.toFixed(1), pending: pendingTiles,
       dist: +camera.position.length().toFixed(4),

@@ -135,7 +135,7 @@ const writeErrText = (err) => (err && (err.code === 'EBUSY' || err.code === 'EPE
 const safeSaveName = (s, dflt) => String(s || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/\s+/g, ' ').trim() || dflt
 
 // 注册所有 IPC 处理器。core 为返回引擎实例的函数（延迟解析）。
-function register({ core, storage, report, coverage, coverageGrd, coverageGxt, share, openLinkBudget, openSunOutage, confirmCloseSunOutage, grd, confirmCloseLinkBudget, openNgso, confirmCloseNgso, openRegen, confirmCloseRegen, openE2e, confirmCloseE2e, openRain, confirmCloseRain, openCi, openPfd, openSsa, confirmCloseSsa, freqPlan, openFreqPlan, notifyFreqPlan, activation, weather, gfs, updater, perfWin, models, openModel, confirmCloseModel, quitApp, sceneRelay }) {
+function register({ core, storage, report, loadTimeZones, coverage, coverageGrd, coverageGxt, share, openLinkBudget, openSunOutage, confirmCloseSunOutage, grd, confirmCloseLinkBudget, openNgso, confirmCloseNgso, openRegen, confirmCloseRegen, openE2e, confirmCloseE2e, openRain, confirmCloseRain, openCi, openPfd, openSsa, confirmCloseSsa, freqPlan, openFreqPlan, notifyFreqPlan, activation, weather, gfs, updater, perfWin, models, openModel, confirmCloseModel, quitApp, sceneRelay }) {
   // 未激活拦截（主进程硬防线；渲染端菜单/工具栏的拦截只是第一道观感）：
   // 各功能窗口的 open 一律先过这里——渲染端被绕过（devtools 直调 IPC）也开不出窗。
   // （下方九处 *:open 仍显式写着 gate(...)，在新的默认全拦之下已是冗余的第二层，无副作用，
@@ -895,9 +895,9 @@ function register({ core, storage, report, coverage, coverageGrd, coverageGxt, s
       ? core().solveAccessWindows(RE_(opt || {}))
       : { feasible: false, reason: '访问窗口求解器未加载', windows: [] })
   // 经纬度 → 降雨率/海拔自动填值（与小程序口径一致）
-  ipcMain.handle('link:geoFill', (_e, lat, lon) => core().geoAutoFill(parseFloat(lat), parseFloat(lon)))
+  ipcMain.handle('link:geoFill', (_e, lat, lon) => core().geoAutoFill(parseFloat(lat), parseFloat(lon), 'km'))
   // 默认站址（站址经纬度留空时引擎所用的那一组）的降雨率 / 海拔：留空站址行据此补 R0.01% / 海拔并作灰字占位
-  ipcMain.handle('link:defaultSiteGeo', () => (core().defaultSiteGeo ? core().defaultSiteGeo() : null))
+  ipcMain.handle('link:defaultSiteGeo', () => (core().defaultSiteGeo ? core().defaultSiteGeo('km') : null))
   // GRD 天线逐站取值（多波束最大 Parameter）：解析+采样在主进程，渲染端只收发 dB 数字
   ipcMain.handle('link:grdSample', (_e, req) => (grd ? grd.sample(req || {}) : ((req && req.points) || []).map(() => null)))
   // GRD 天线概要（波束数/网格）：链路预算导入方向图后填「N 波束」，顺带预编译 .grdbin
@@ -1223,7 +1223,7 @@ function register({ core, storage, report, coverage, coverageGrd, coverageGxt, s
     })
     if (canceled || !filePath) return { ok: false, canceled: true }
     try {
-      const buf = await report.buildVisAccessExcel(Object.assign({}, payload || {}, { lang }))
+      const buf = await report.buildVisAccessExcel(Object.assign({}, payload || {}, { lang }), await loadTimeZones?.())
       fs.writeFileSync(filePath, Buffer.from(buf))
       return receipt({ ok: true, filePath })
     } catch (err) {
@@ -1350,7 +1350,7 @@ function register({ core, storage, report, coverage, coverageGrd, coverageGxt, s
       const r = await wOk().points(pts, { tMs: p.tMs, allowFetch: p.allowFetch !== false, horizonMs: p.horizonMs })
       const C = core()
       const satLon = Number(p.satLon)
-      // 目标星两种给法：satPos（任意轨道的星下点 + 高度，走 WGS-84 通用几何）优先于 satLon（GEO 闭式）
+      // 目标星两种给法：satPos（任意轨道的星下点 + 高度，走 WGS-84 通用几何）优先于 satLon（GEO 轨位）
       const satPos = C.instantAtten.normSatPos(p.satPos)
       for (const row of r.rows) {
         if (!row.ok || (!satPos && !Number.isFinite(satLon))) continue
@@ -1361,11 +1361,11 @@ function register({ core, storage, report, coverage, coverageGrd, coverageGxt, s
           satLon: satPos ? undefined : satLon, satPos: satPos || undefined,
           freq: Number(p.freq) || 12.5, pol: p.pol || 'C', met: row,
           pathModel: p.pathModel || 'uniform',
-          // 和风按点产品没有柱云水（只给云量），实测档在这条路上退回统计档
-          cloudMode: p.cloudMode === 'measured' ? 'p840' : (p.cloudMode || 'p840'),
+          // 点源没有柱液态水，缺测时只返回可用的分项。
+          cloudMode: p.cloudMode || 'measured',
           diameter: 1, efficiency: 60
         })
-        if (!a.error) { row.elev = a.elevation; row.gasDb = a.gasDb; row.rainDb = a.rainDb; row.cloudDb = a.cloudDb; row.totalDb = a.totalDb }
+        if (!a.error) { row.elev = a.elevation; row.gasDb = a.gasDb; row.rainDb = a.rainDb; row.cloudDb = a.cloudDb; row.totalDb = a.instantAttenuationDb }
         else row.message = a.message || a.error
       }
       return r
@@ -2029,6 +2029,7 @@ function register({ core, storage, report, coverage, coverageGrd, coverageGxt, s
   // ---- 视频导出（H.264 MP4 / 图片序列）：开会话、按位置流式写、收尾（见 services/videoFile.js）。全部在授权锁内 ----
   require('../services/videoFile').registerVideoIpc(ipcMain, { dialog, BrowserWindow, shell: require('electron').shell, safeSaveName, writeErrText })
 
+  require('../services/coverageBatch').registerCoverageBatch(ipcMain, { dialog, BrowserWindow })
   // ---- 批量落盘到一个目录：mask 分文件导出 + §E3 的参数存档一起出；可编程波束地图的多文件输出 ----
   // payload: { dirLabel?, files:[{filename, text} | {filename, data:Uint8Array}] }（text 按 UTF-8 写；data 原样写字节）
   ipcMain.handle('file:saveMany', async (e, payload) => {
@@ -2080,7 +2081,7 @@ function register({ core, storage, report, coverage, coverageGrd, coverageGxt, s
     const win = BrowserWindow.fromWebContents(e.sender)
     const lang = await senderLang(e)
     const { canceled, filePaths } = await dialog.showOpenDialog(win, {
-      title: dt('导入 Polygon（GXT / KML，可多选）', lang), properties: ['openFile', 'multiSelections'],
+      title: dt('导入多边形（GXT / KML，可多选）', lang), properties: ['openFile', 'multiSelections'],
       filters: dtFilters([
         { name: 'Polygon (*.gxt, *.kml)', extensions: ['gxt', 'kml'] },
         { name: 'GXT 等值线 (*.gxt)', extensions: ['gxt'] },

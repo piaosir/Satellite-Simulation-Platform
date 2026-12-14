@@ -11,6 +11,7 @@
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { byLang } from '../shared/i18n/lang.js'
 import fields from './resultFields.json'
+import probability from '../../packages/core/utils/itu/probability.js'
 import { halfStr } from '../shared/num.js'
 import { uiFontStack, DOC_FONT_STACK } from '../shared/lbFont.js'
 import { seriesColor } from '../shared/lbPlotTheme.js'
@@ -38,7 +39,7 @@ watch(() => props.result?.direction, direction => {
 
 // 横轴定义（dmin/dmax 为默认取值范围，可在界面改；log:true = 按不可用度取对数）
 const AXES = {
-  availability: { label: byLang('年可用度', 'Annual availability'), unit: '%', dmin: 99, dmax: 99.999, log: true, cur: (p) => p.availability },
+  availability: { label: byLang('年可用度', 'Annual availability'), unit: '%', dmin: 99, dmax: 100 - probability.MIN_RAIN_P, log: true, cur: (p) => p.availability },
   frequency: { label: byLang('频率', 'Frequency'), unit: 'GHz', dmin: 1, dmax: 50, cur: (p) => p.freq },
   rainRate: { label: byLang('降雨率 R₀.₀₁', 'Rain rate R₀.₀₁'), unit: 'mm/h', dmin: 0, dmax: 150, cur: (p) => p.rainRate },
   elevation: { label: byLang('仰角', 'Elevation'), unit: '°', dmin: 5, dmax: 90, cur: (p) => p.elevation }
@@ -66,7 +67,7 @@ const xr = computed(() => {
   const A = curAxis.value
   let mn = parseFloat(halfStr(range.min)), mx = parseFloat(halfStr(range.max))
   if (!Number.isFinite(mn) || !Number.isFinite(mx)) return null
-  if (A.log && (mx > 99.999 || mn < (target.value === 'rainAtten' ? 95 : 50))) return null
+  if (A.log && (mx > A.dmax || mn < (target.value === 'rainAtten' ? 95 : 50))) return null
   if (axis.value === 'frequency' && (mn < 1 || mx > 55)) return null
   if (axis.value === 'rainRate' && mn < 0) return null
   if (axis.value === 'elevation' && (mn <= 0 || mx > 90)) return null
@@ -151,7 +152,7 @@ function xTicksFor(r, A, ctx, pw, forExport) {
   const out = []
   if (!r) return out
   if (A.log) {
-    const u1 = 100 - r.mn, u2 = 100 - r.mx
+    const u1 = probability.exceedance(r.mn), u2 = probability.exceedance(r.mx)
     const kHi = Math.floor(Math.log10(u1)), kLo = Math.floor(Math.log10(u2))
     const build = (ms) => {
       const t = []
@@ -175,7 +176,7 @@ function xTicksFor(r, A, ctx, pw, forExport) {
     if (!ticks) {
       const all = build([1])
       const stride = Math.max(1, Math.ceil(all.length / Math.max(2, Math.floor(pw / 64))))
-      ticks = all.filter((_, i) => i % stride === 0)
+      ticks = all.filter((_, i) => i === 0 || i === all.length - 1 || (i % stride === 0 && i + stride <= all.length - 1))
     }
     // 区间窄到装不下一个 1/2/5 档（如 99.999–99.9991）时按位置等分兜底，否则轴上只剩一根刻度
     if (ticks.length < 2) {
@@ -274,14 +275,22 @@ function drawTo(ctx, W, H, forExport) {
   // 曲线
   if (pts.length > 1) {
     ctx.strokeStyle = pal.curve; ctx.lineWidth = LWc; ctx.lineJoin = 'round'; ctx.beginPath()
-    let started = false
+    let prev = null, dashed = false
     for (const p of points.value) {
-      if (p.y == null || !Number.isFinite(p.y)) { started = false; continue }
-      const xx = X(p.x); if (xx == null) { started = false; continue }
+      if (p.y == null || !Number.isFinite(p.y)) { prev = null; continue }
+      const xx = X(p.x); if (xx == null) { prev = null; continue }
       const yy = Y(p.y)
-      if (!started) { ctx.moveTo(xx, yy); started = true } else ctx.lineTo(xx, yy)
+      if (!!p.extrapolated !== dashed) {
+        ctx.stroke(); ctx.beginPath()
+        dashed = !!p.extrapolated
+        ctx.setLineDash(dashed ? [4 * LWc, 2 * LWc] : [])
+        if (prev) ctx.moveTo(prev.x, prev.y)
+      }
+      if (!prev) ctx.moveTo(xx, yy)
+      else ctx.lineTo(xx, yy)
+      prev = { x: xx, y: yy }
     }
-    ctx.stroke()
+    ctx.stroke(); ctx.setLineDash([])
   }
 
   // 当前算例标记
@@ -403,7 +412,7 @@ const hoverText = computed(() => hover.value
       <button class="rp-png" :disabled="!points.length" title="导出曲线为 PNG（用于报告）" @click="exportPng">导出 PNG</button>
     </div>
     <div ref="wrap" class="rp-canvas-wrap">
-      <canvas ref="canvas" @mousemove="onMove" @mouseleave="onLeave"></canvas>
+      <canvas ref="canvas" :title="byLang('虚线为雨衰外推估算', 'Dashed lines show extrapolated rain attenuation')" @mousemove="onMove" @mouseleave="onLeave"></canvas>
       <div v-if="loading" class="rp-loading">计算中…</div>
     </div>
     <div class="rp-foot">
@@ -421,7 +430,7 @@ const hoverText = computed(() => hover.value
 .rp-rng { display: inline-flex; align-items: center; gap: 3px; }
 .rp-inp { width: 58px; font: inherit; font-size: var(--fs-3); padding: 2px 4px; border: 1px solid var(--field-border); border-radius: var(--r-ctl, 2px); background: var(--surface); color: var(--text); }
 /* 可用度轴要放得下 99.99999（8 字符）+ 数字输入框自带的步进箭头 */
-.rp-inp.wide { width: 84px; }
+.rp-inp.wide { width: 96px; }
 .rp-dash { color: var(--text-faint); }
 .rp-unit { font-size: var(--fs-2); color: var(--text-faint); margin-left: 2px; }
 .rp-flex { flex: 1 1 auto; }

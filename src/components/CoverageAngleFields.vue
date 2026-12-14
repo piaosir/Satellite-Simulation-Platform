@@ -2,8 +2,8 @@
 import { computed, ref } from 'vue'
 const props = defineProps({ line: Object, display: Object, shells: Array })
 const elevation = computed(() => props.line.kind === 'elevation')
-const title = computed(() => elevation.value ? '仰角线' : '波束角线')
-const angleTip = computed(() => elevation.value ? '从观测端当地水平面量起' : '圆锥两侧边缘之间的夹角')
+const title = computed(() => elevation.value ? '等仰角线' : '波束锥边界')
+const angleTip = computed(() => elevation.value ? '观测点的当地水平面与卫星视线之间的夹角' : '以天线视轴为中心的波束锥全角')
 const patterns = [['solid', '实线', ''], ['dash', '虚线', '7 5'], ['dot', '点线', '1 4'], ['dashdot', '点划线', '9 4 2 4']]
 const labelMode = computed({
   get: () => props.line.labels ? (props.line.labelMode || 'cardinal') : 'none',
@@ -38,15 +38,15 @@ function changeAngle(input) {
          :title="angleTip" @input="angleError = false" @change="changeAngle($event.target)" /> °</span></label>
       <span v-if="angleError" role="alert" class="angle-error">{{ !elevation ? '全角须大于 0° 且不超过 180°' : (shells ? '仰角须在 −90° 与 90° 之间' : '仰角须大于等于 0° 且小于 90°') }}</span>
       <template v-if="elevation && shells">
-        <label>观测方向<select v-model="line.observer" title="观测端当地水平面垂直于地心径向"><option value="shell">壳层看卫星</option><option value="satellite">卫星看壳层</option></select></label>
+        <label>观测方向<select v-model="line.observer" title="仰角以观测点的当地水平面为基准，该平面垂直于地心径向"><option value="shell">从壳层观测卫星</option><option value="satellite">从卫星观测壳层</option></select></label>
         <label>投影壳层<select :value="line.shellIds ? 'some' : 'all'" @change="line.shellIds = $event.target.value === 'all' ? null : shells.filter(sh => sh.show).map(sh => sh.id)">
-          <option value="all">全部可见壳层</option><option value="some">指定壳层</option>
+          <option value="all">全部已显示壳层</option><option value="some">指定壳层</option>
         </select></label>
         <div v-if="line.shellIds" class="angle-shells">
           <label v-for="sh in shells" :key="sh.id"><input type="checkbox" :value="sh.id" v-model="line.shellIds" />
             <i :style="{ background: sh.color }"></i>{{ sh.name || sh.altKm + ' km' }}<small v-if="sh.name">{{ sh.altKm }} km</small></label>
         </div>
-        <label>交点<select v-model="line.branch"><option value="inherit">跟随壳层设置</option><option value="both">近侧与远侧</option><option value="near">近侧</option><option value="far">远侧</option></select></label>
+        <label>交点<select v-model="line.branch" title="沿源卫星指向壳层的射线，按距离区分近侧与远侧交点"><option value="inherit">沿用壳层设置</option><option value="both">两侧</option><option value="near">近侧</option><option value="far">远侧</option></select></label>
       </template>
       <div class="angle-style-group">
         <div class="angle-pair">

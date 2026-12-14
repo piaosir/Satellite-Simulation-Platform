@@ -3,7 +3,7 @@ import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount, defineAsync
 import { useNavStore } from './stores/nav'
 import { cursor } from './stores/cursor'
 import { mapCrs, fmtLL, datumTag } from './stores/mapCrs.js'
-import { view } from './stores/view'
+import { view, toggleImagery, toggleTimeZones } from './stores/view'
 import { covNav } from './stores/coveragePanels'
 import { zoom, ZOOM_TMAX } from './stores/zoom'
 import { shellUi as ui, toggleUi, sideWKey, SIDE_W_LIM, requestSide, sideLocked } from './stores/shellUi'
@@ -112,6 +112,31 @@ function onMenuKey(e) {
     return
   }
   const it = navItems(openMenu.value)[menuHi.value]
+  if (e.target?.matches?.('.imagery-bright input') && /^(ArrowLeft|ArrowRight|Home|End|PageUp|PageDown)$/.test(k)) {
+    e.stopImmediatePropagation()
+    return
+  }
+  if (it?.options && (k === 'ArrowLeft' || k === 'ArrowRight')) {
+    stop()
+    menuKb.value = true
+    const i = it.options.findIndex(opt => opt.k === it.selected)
+    const n = it.options.length
+    const next = k === 'ArrowRight' ? (i + 1) % n : (Math.max(i, 0) + n - 1) % n
+    it.select(it.options[next].k)
+    nextTick(() => document.querySelector('.view-menu .scope-focus')?.focus())
+    return
+  }
+  if (it?.imagerySettings && k === 'ArrowDown' && !e.target?.matches?.('.imagery-bright input')) {
+    stop()
+    menuKb.value = true
+    document.querySelector('.imagery-bright input')?.focus()
+    return
+  }
+  if (k === 'ArrowUp' && e.target?.matches?.('.imagery-bright input')) {
+    stop()
+    document.querySelector('.imagery-settings [aria-checked="true"][role="menuitemradio"]')?.focus()
+    return
+  }
   if (it?.scope && (k === 'ArrowLeft' || k === 'ArrowRight')) {
     stop()
     menuKb.value = true
@@ -126,7 +151,8 @@ function onMenuKey(e) {
   else if (k === 'Enter' || k === ' ') {
     stop()
     if (!openMenu.value) { openKb(kbTitle.value); return }
-    if (hiOk(it) && !it.scope) runItem(it)
+    if (it?.options && !it.selected) it.select(it.options[0].k)
+    else if (hiOk(it) && !it.scope && !it.options) runItem(it)
   } else if (/^Key[A-Z]$/.test(e.code) && !e.ctrlKey && !e.metaKey) {
     // 键盘态下直接按助记符（不按 Alt）也展开对应菜单
     const m = menus.value.find((x) => x.mn === e.code.slice(3))
@@ -159,10 +185,10 @@ const pageReady = computed(() => covNav.polyAvail)
 // 可见性分析紧跟 Polygon；天线仿真 / 波束地图等值线显示（覆盖库：GXT · KML · JSON · 脚本导入）为低频功能，排其后；仿真对象模型排在卫星聚焦特效设置之上
 const sideViews = computed(() => [
   { key: 'constellation', label: '星座', icon: 'constellation', disabled: !pageReady.value, hint: '星座分组与卫星搜索' },
-  { key: 'antenna', label: '对地覆盖分析', icon: 'earth', disabled: !covNav.grdAvail, hint: '卫星 → 天线 → 波束在地球上的覆盖范围 / 性能指标表（GRD）' },
-  { key: 'satcov', label: '对星覆盖分析', icon: 'orbit', disabled: !covNav.grdAvail, hint: '同一棵天线树 → 波束在各轨道壳层上的投影（含反天底侧）/ 对星性能指标表' },
-  { key: 'poly', label: 'Polygon（协调区）', icon: 'polygon', disabled: !covNav.polyAvail, hint: 'Polygon：绘制 / 调点 / 扩缩 / 导出' },
-  { key: 'vis', label: '可见性分析', icon: 'scan-eye', disabled: !pageReady.value, hint: '选择目标（地球站 / 点 / Polygon）→ 设置最低仰角 → 计算可见卫星（参照 STK Access / Coverage）' },
+  { key: 'antenna', label: '对地覆盖分析', icon: 'earth', disabled: !covNav.grdAvail, hint: '查看波束的地面覆盖范围，分析区域和站点性能' },
+  { key: 'satcov', label: '对星覆盖分析', icon: 'orbit', disabled: !covNav.grdAvail, hint: '查看波束在轨道壳层上的覆盖范围，分析目标卫星的性能和可见时段' },
+  { key: 'poly', label: '多边形区域（Polygon）', icon: 'polygon', disabled: !covNav.polyAvail, hint: '绘制协调区或分析区域，编辑顶点、调整边界和导出区域' },
+  { key: 'vis', label: '可见性分析', icon: 'scan-eye', disabled: !pageReady.value, hint: '选择目标（地球站 / 点标记 / 多边形）→ 设置最低仰角 → 计算可见卫星（参照 STK Access / Coverage）' },
   { key: 'beams', label: '天线仿真', icon: 'satellite-dish', disabled: !covNav.grdAvail, hint: '高斯波束 / 多馈源反射面 / 赋形反射面 / 相控阵：设参数 → 点图放置轮廓 → 生成方向图天线' },
   { key: 'gxt', label: '波束地图等值线显示', icon: 'layers', disabled: !covNav.covAvail, hint: 'GEO 卫星波束地图：覆盖库中的波束（GXT / KML / JSON / GeoJSON / Shapefile / 脚本导入的私有格式）' },
   { key: 'markers', label: '地图标记设置', icon: 'map-pin', disabled: !pageReady.value, hint: '点标记 / 地球站 / 轨迹' },
@@ -173,7 +199,7 @@ const sideViews = computed(() => [
   { key: 'focus', label: '卫星聚焦特效设置', icon: 'crosshair', disabled: !pageReady.value, hint: '聚焦卫星的显示要素与样式：轨道线 / 星下点轨迹 / 覆盖圈（口径与填充）/ 覆盖锥 / 卫星标记' },
   { key: 'geo', label: '地图综合设置', icon: 'sliders-horizontal', disabled: !pageReady.value, hint: '2D 投影 / 宇宙空间 / 配色 / 边界线 / 地名 / 行政区 / 岛链 / 坐标系 / 地图视角' }
 ])
-const sideTitle = computed(() => sideViews.value.find((v) => v.key === ui.side)?.label || '')
+const sideTitle = computed(() => ui.side === 'tz' ? '时区设置' : sideViews.value.find((v) => v.key === ui.side)?.label || '')
 function setSide(k) {
   if (ui.side === k) { ui.side = ''; return }   // 再点当前项 = 收起，不受锁
   requestSide(k)   // 侧栏视图在锁定范围（地图综合设置除外）：活动栏 / 「显示」菜单 / 3D 页各入口同一道闸
@@ -258,6 +284,9 @@ const scopeOptions = [
 watch([menuHi, menuKb, openMenu, expScope], () => {
   if (menuKb.value && openMenu.value === 'export') {
     document.querySelector('.export-menu .scope-focus, .export-menu .menu-item.hi')?.focus()
+  }
+  if (menuKb.value && openMenu.value === 'view') {
+    document.querySelector('.view-menu .scope-focus, .view-menu .menu-item.hi')?.focus()
   }
 }, { flush: 'post' })
 // GXT/KML 导的是【对地】那套覆盖等值线（对星覆盖分析的壳层投影不在其中），故名字里带上限定
@@ -356,12 +385,16 @@ const menus = computed(() => [
   { key: 'view', label: '视图', mn: 'V', items: [
     { label: '3D 球体', icon: 'globe', check: !view.flat, hint: '三维地球视图', run: () => pickView(false) },
     { label: '2D 平面图', icon: 'map', check: view.flat, hint: '等经纬度平面世界图', run: () => pickView(true) },
+    { id: 'geo.space.img', label: '卫星图', icon: 'satellite-image', check: view.imagery, keepOpen: true, run: toggleImagery },
+    { id: 'view.tz', label: '时区', icon: 'clock', check: view.timeZones, keepOpen: true, run: toggleTimeZones },
+    { id: 'view.tz.settings', label: '时区设置', icon: 'settings', run: () => requestSide('tz') },
+    ...(view.mapItems?.() || []),
     { sep: true },
-    { label: '工具栏', check: ui.toolbar, hint: '显示 / 隐藏图标工具栏', run: () => toggleUi('toolbar') },
-    { label: '侧栏', check: !!ui.side, hint: '显示 / 隐藏侧栏（活动栏图标可切换视图）', run: () => { if (ui.side) ui.side = ''; else requestSide('constellation') } },
-    { label: '日志窗格', check: ui.log, hint: '显示 / 隐藏底部日志窗格', run: () => toggleUi('log') },
+    { id: 'menu.view.3', label: '工具栏', check: ui.toolbar, hint: '显示 / 隐藏图标工具栏', run: () => toggleUi('toolbar') },
+    { id: 'menu.view.4', label: '侧栏', check: !!ui.side, hint: '显示 / 隐藏侧栏（活动栏图标可切换视图）', run: () => { if (ui.side) ui.side = ''; else requestSide('constellation') } },
+    { id: 'menu.view.5', label: '日志窗格', check: ui.log, hint: '显示 / 隐藏底部日志窗格', run: () => toggleUi('log') },
     // 追加在末尾：appCommands 的命令 id 按下标生成（menu.view.N），插在中间会让「最近使用」指错命令
-    { label: '卫星信息栏', check: ui.satInfo, kbd: 'Ctrl+Alt+B', hint: '显示 / 隐藏卫星信息栏', run: () => toggleUi('satInfo') }
+    { id: 'menu.view.6', label: '卫星信息栏', check: ui.satInfo, kbd: 'Ctrl+Alt+B', hint: '显示 / 隐藏卫星信息栏', run: () => toggleUi('satInfo') }
   ] },
   // 显示 = 活动栏视图的菜单镜像（键盘/菜单党可达性）
   { key: 'display', label: '显示', mn: 'D', items: sideViews.value.map((v) => (
@@ -375,12 +408,12 @@ const menus = computed(() => [
     { id: 'menu.export.3', label: EXP_NAME.pdf, icon: 'file-type-pdf', lock: true, disabled: !covNav.exportAvail, hint: '导出矢量 PDF 文档（3D 球体截图为位图 PDF，4 倍）', run: () => doExport('pdf') },
     { sep: true },
     { hd: '地图数据' },
-    { id: 'menu.export.5', label: EXP_NAME.gxt, icon: 'layers', lock: true, disabled: !covNav.exportAvail, hint: '将当前绘制的覆盖等值线 + Polygon 一并导出为一个 GXT 文件（所见即所得）', run: () => doExport('gxt') },
-    { id: 'menu.export.6', label: EXP_NAME.kml, icon: 'layers', lock: true, disabled: !covNav.exportAvail, hint: '将当前绘制的覆盖等值线 + Polygon 一并导出为一个 Google KML 文件（所见即所得）', run: () => doExport('kml') },
+    { id: 'menu.export.5', label: EXP_NAME.gxt, icon: 'layers', lock: true, disabled: !covNav.exportAvail, hint: '将当前显示的覆盖等值线和多边形导出为 GXT 文件', run: () => doExport('gxt') },
+    { id: 'menu.export.6', label: EXP_NAME.kml, icon: 'layers', lock: true, disabled: !covNav.exportAvail, hint: '将当前显示的覆盖等值线和多边形导出为 KML 文件', run: () => doExport('kml') },
     // 可编程导出：当前绘制交给用户脚本（内置格式本身也是可复制修改的脚本），见 components/BeamScriptDialog.vue
-    { id: 'menu.export.7', label: '导出可编程波束地图…', icon: 'file-code', lock: true, disabled: !covNav.beamScript, hint: '以脚本处理当前绘制的覆盖等值线、波束中心、Polygon 与标记，按自定义格式导出（内置 GXT / KML / GeoJSON / Shapefile / CSV / MapInfo / DXF / SVG 模板）', run: () => { logMsg('导出：可编程波束地图'); covNav.beamScript && covNav.beamScript() } },
+    { id: 'menu.export.7', label: '导出可编程波束地图…', icon: 'file-code', lock: true, disabled: !covNav.beamScript, hint: '以脚本处理当前绘制的覆盖等值线、波束中心、多边形和标记，按自定义格式导出（内置 GXT / KML / GeoJSON / Shapefile / CSV / MapInfo / DXF / SVG 模板）', run: () => { logMsg('导出：可编程波束地图'); covNav.beamScript && covNav.beamScript() } },
     { sep: true },
-    { id: 'menu.export.8', label: '发送覆盖图到小程序…', icon: 'device-mobile-share', lock: true, disabled: !covNav.exportAvail, hint: '将当前绘制的覆盖等值线 + Polygon 上传至云端，生成密钥供微信小程序「卫星覆盖」导入', run: () => doSendMiniapp() },
+    { id: 'menu.export.8', label: '发送覆盖图到小程序…', icon: 'device-mobile-share', lock: true, disabled: !covNav.exportAvail, hint: '将当前显示的覆盖等值线和多边形上传至云端，生成密钥供微信小程序「卫星覆盖」导入', run: () => doSendMiniapp() },
     { id: 'menu.export.9', label: '发送航迹到小程序…', icon: 'device-mobile-share', lock: true, disabled: !covNav.sendTrajMiniapp, hint: '将标记层的航行 / 飞行航迹逐条勾选后发送，微信小程序「卫星覆盖 → 航迹」接收', run: () => covNav.sendTrajMiniapp && covNav.sendTrajMiniapp() },
     // 取景框导出（取景 / 分辨率 / 叠加信息）与上面的「按范围快速出图」是两条路：分组、各自成名
     { sep: true },
@@ -402,7 +435,7 @@ const menus = computed(() => [
 ])
 function runItem(it) {
   if (it.disabled) return
-  closeMenus()
+  if (!it.keepOpen) closeMenus()
   hint.value = ''
   if (it.lock && activationLocked.value) { lockOpen.value = true; return }
   it.run && it.run()
@@ -427,6 +460,8 @@ const toolButtons = computed(() => [
   { sep: true },
   { icon: 'globe', tip: '3D 球体视图', on: !view.flat, run: () => pickView(false) },
   { icon: 'map', tip: '2D 平面图视图', on: view.flat, run: () => pickView(true) },
+  { icon: 'satellite-image', tip: '卫星图', on: view.imagery, run: toggleImagery },
+  { icon: 'clock', tip: '时区', on: view.timeZones, run: toggleTimeZones, zone: true },
   { sep: true },
   { icon: 'image', tip: '导出高清 PNG（4×）', lock: true, disabled: !covNav.exportAvail, run: () => doExport('png4') },
   { icon: 'file-type-pdf', tip: '导出矢量 PDF', lock: true, disabled: !covNav.exportAvail, run: () => doExport('pdf') },
@@ -447,10 +482,10 @@ function tbClick(b) {
 // 侧栏 / 设置窗的分区与参数行：索引由 scripts/cmd-index.mjs 从模板静态抽出（src/shared/cmdIndex.data.js，dev / build 自动刷新）。
 // 带拨杆 / 子菜单的分区由星座地图页登记（PAGE_SECS，见其 pageCommands），这里不再登记分区本身，但其参数行照常登记。
 // 同视图同标题的分区（波束合成按模式分成 bs-antp / bs-pam、bs-cov / bs-pcov）合成一条，keys 全带上，谁在 DOM 里就定位谁。
-const PAGE_SECS = new Set(['mk-points', 'mk-stations', 'mk-traj', 'geo-adm', 'geo-chain', 'geo-space', 'geo-proj', 'foc-model', 'foc-orb', 'foc-trk', 'foc-fp', 'foc-cone'])
-// 参数行里页面已用拨杆登记过的（'分区键|行名'）：宇宙空间八个子项在页面登记成带勾选的 geo.space.*，这里不再登记成定位行
+const PAGE_SECS = new Set(['view-tz', 'mk-points', 'mk-stations', 'mk-traj', 'geo-adm', 'geo-chain', 'geo-space', 'geo-proj', 'foc-model', 'foc-orb', 'foc-trk', 'foc-fp', 'foc-cone'])
+// 参数行里页面已用拨杆登记过的（'分区键|行名'）：宇宙空间七个子项在页面登记成带勾选的 geo.space.*，这里不再登记成定位行
 // ★ 与页面 pageCommands 的子项表逐项对齐（漏一项，标题栏搜索就出两条同名结果；cmdIndex.test 钉着）
-const PAGE_ROWS = new Set(['星空', '行星', '大气辉光', '太阳', '月球', '地球影像', '晨昏效果', '晨昏线'].map((l) => 'geo-space|' + l))
+const PAGE_ROWS = new Set(['星空', '行星', '大气辉光', '太阳', '月球', '晨昏效果', '晨昏线'].map((l) => 'geo-space|' + l))
 // 标题是动态文本的分区，这里给个固定名；"<view>-top" 是视图里第一个分区之前的内容，缺省不带分区名（星座视图那块是生成星座向导）
 const SEC_TITLES = { 'bs-mode': '天线类型', 'vis-list': '可见卫星', 'constellation-top': '生成卫星或星座' }
 const SECTIONS = (() => {
@@ -479,7 +514,7 @@ function appCommands() {
   for (const m of menus.value) {
     if (m.key === 'display') continue   // 视图项下面单独登记（打开而非切换）
     m.items.forEach((it, i) => {
-      if (it.sep || it.hd) return
+      if (it.sep || it.hd || it.options) return
       if (it.scope) {
         for (const opt of scopeOptions) {
           out.push({ id: 'menu.export.scope.' + opt.value, label: opt.value === 'view' ? '截图（当前视图）' : opt.label, icon: opt.icon, group: m.label, hint: opt.hint, check: expScope.value === opt.value, run: () => { expScope.value = opt.value } })
@@ -493,7 +528,7 @@ function appCommands() {
     out.push({ id: 'side.' + v.key, label: v.label, icon: v.icon, group: '显示', hint: v.hint, keywords: kwOf(v.label), lock: sideLocked(v.key), disabled: v.disabled, check: ui.side === v.key, run: () => showSide(v.key) })
   }
   for (const sec of SECTIONS) {
-    const v = sec.view === 'settings' ? { label: '设置', icon: 'settings', disabled: false } : sideViews.value.find((x) => x.key === sec.view)
+    const v = sec.view === 'tz' ? { label: '时区设置', icon: 'clock' } : sec.view === 'settings' ? { label: '设置', icon: 'settings', disabled: false } : sideViews.value.find((x) => x.key === sec.view)
     if (!v) continue
     const key = sec.keys[0]
     const top = key.endsWith('-top')
@@ -673,7 +708,7 @@ onBeforeUnmount(() => {
             @click.stop="menuHop = false; menuKb = false; menuHi = -1; openMenu = openMenu === m.key ? '' : m.key"
             @mouseenter="openMenu && openMenu !== m.key && hopTo(m.key)"
           >{{ m.label }}<span v-if="menuKb && m.mn" class="mnem" data-i18n-skip>({{ m.mn }})</span></span>
-          <div v-if="openMenu === m.key" class="mpanel menu" role="menu" :class="{ hop: menuHop, 'export-menu': m.key === 'export' }" @click.stop>
+          <div v-if="openMenu === m.key" class="mpanel menu" role="menu" :class="{ hop: menuHop, 'export-menu': m.key === 'export', 'view-menu': m.key === 'view' }" @click.stop>
             <template v-for="(it, i) in m.items" :key="i">
               <div v-if="it.sep" class="msep menu-sep" role="separator"></div>
               <div v-else-if="it.hd" class="menu-hd">{{ it.hd }}</div>
@@ -689,8 +724,27 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
               </div>
+              <div v-else-if="it.options" class="export-scope" :class="{ 'imagery-settings': it.imagerySettings }" @mouseenter="menuHi = i">
+                <div class="scope-label imagery-heading">
+                  <span :id="it.id">{{ it.label }}</span>
+                  <button v-if="it.reset" type="button" class="ibtn sm" title="恢复本节默认" aria-label="恢复本节默认" @click="it.reset"><Icon name="rotate-ccw" :size="12" /></button>
+                </div>
+                <div class="scope-switch" role="group" :aria-labelledby="it.id">
+                  <button v-for="opt in it.options" :key="opt.k" type="button" role="menuitemradio"
+                    :aria-checked="it.selected === opt.k" :title="it.title(opt)"
+                    :class="{ 'scope-focus': menuKb && menuHi === i && (it.selected || it.options[0].k) === opt.k }"
+                    @focus="menuHi = i" @click="it.select(opt.k)">{{ opt.zh }}</button>
+                </div>
+                <label v-if="it.imagerySettings" class="imagery-bright">
+                  <span>亮度</span>
+                  <input type="range" min="0.3" max="1.2" step="0.01" :value="it.bright"
+                    :aria-valuetext="Math.round(it.bright * 100) + '%'" @focus="menuHi = i" @input="it.setBright" />
+                  <span>{{ Math.round(it.bright * 100) }}%</span>
+                </label>
+              </div>
               <button
-                v-else type="button" class="mitem menu-item" role="menuitem"
+                v-else type="button" class="mitem menu-item" :role="it.keepOpen ? 'menuitemcheckbox' : 'menuitem'"
+                :aria-checked="it.keepOpen ? it.check : undefined" :aria-disabled="it.disabled || undefined"
                 :class="{ dis: it.disabled, hi: menuHi === i }" :title="it.hint || null"
                 @click="runItem(it)"
                 @mouseenter="menuHi = i; hint = it.disabled ? '' : (it.hint || '')" @mouseleave="hint = ''"
@@ -714,10 +768,11 @@ onBeforeUnmount(() => {
       <template v-for="(b, i) in toolButtons" :key="i">
         <span v-if="b.sep" class="tsep"></span>
         <button
-          v-else class="tbtn" :class="{ on: b.on, dis: b.disabled }" :title="b.tip"
+          v-else class="tbtn" :class="{ on: b.on, dis: b.disabled }" :title="b.tip" :aria-label="b.tip" :aria-pressed="b.on"
           @mouseenter="hint = b.disabled ? '' : b.tip" @mouseleave="hint = ''"
           @click="tbClick(b)"
         ><Icon :name="b.icon" :size="16" /></button>
+        <button v-if="b.zone" class="tbtn tz-settings" :class="{ on: ui.side === 'tz' }" title="时区设置" aria-label="时区设置" @click="setSide('tz')"><Icon name="chevron-down" :size="12" /></button>
       </template>
       <span class="tgrow"></span>
       <button class="tbtn" :class="{ on: ui.log }" :aria-pressed="ui.log ? 'true' : 'false'" title="日志窗格" @click="toggleUi('log')"><Icon name="panel-bottom" :size="16" /></button>
@@ -837,7 +892,7 @@ onBeforeUnmount(() => {
         <span v-if="cursor.tz" class="cell envval tzval" :title="cursor.tz.title || null">
           <span class="cval tzoff">{{ cursor.tz.off }}</span>
           <span class="cval tzt">{{ cursor.tz.text }}</span>
-          <span v-if="cursor.tz.dstSlot" class="eunit tzdst" :class="{ off: !cursor.tz.dst }">夏令时</span>
+          <span class="eunit tzdst">{{ cursor.tz.dstSlot ? (cursor.tz.dst ? '夏令时' : '民用时') : '标准时' }}</span>
         </span>
         <span v-if="cursor.look" class="cell envval" :title="cursor.look.title">
           <span class="ekey">{{ cursor.look.short }}</span>
@@ -898,7 +953,13 @@ onBeforeUnmount(() => {
   animation-name: ui-float-in;
 }
 .mpanel.hop { animation: none; }   /* 展开中悬停换菜单：不重播入场 */
-.mpanel.export-menu { min-width: 232px; max-height: calc(100vh - 38px); }
+.mpanel.export-menu, .mpanel.view-menu { min-width: 232px; max-height: calc(100vh - 38px); }
+.imagery-heading { display: flex; align-items: center; justify-content: space-between; }
+.view-menu .scope-switch { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; }
+.view-menu .scope-switch[aria-labelledby="border-presets"] { grid-auto-columns: auto; }
+.imagery-bright { display: flex; align-items: center; gap: 8px; margin-top: 9px; color: var(--text-muted); font-size: var(--fs-2); }
+.imagery-bright input { flex: 1; min-width: 0; margin: 0; accent-color: var(--accent-ui); }
+.imagery-bright span:last-child { min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
 .export-scope { flex: none; padding: 6px 6px 8px; }
 .scope-label { margin-bottom: 6px; font-size: var(--fs-2); font-weight: 600; color: var(--text-muted); }
 .scope-switch {
@@ -1050,7 +1111,8 @@ html.ui-row-resize, html.ui-row-resize * { cursor: row-resize !important; user-s
 .cell.envval .ekey, .cell.envval .eunit { color: var(--text-faint); font-size: var(--fs-2); }
 .cell.envval .cval { font-family: var(--font-code); font-weight: 600; font-variant-numeric: tabular-nums; min-width: 6ch; text-align: right; }   /* 光标离开地图时显示「—」、宽度不缩：整排不跳 */
 .cell.tzval .tzoff { min-width: 9ch; text-align: left; }   /* 最长 UTC+12:45 / UTC−9:30 */
-.cell.tzval .tzt { min-width: 12ch; }                       /* 周二 14:23:05 / Tue 14:23:05 */
+.toolbar .tbtn.tz-settings { width: 15px; padding: 0; margin-left: -3px; }
+.cell.tzval .tzt { min-width: 19ch; }                       /* 周二 14:23:05 / Tue 14:23:05 */
 .cell.tzval .tzdst.off { visibility: hidden; }
 .cell.coord { color: var(--text); }
 .cell.coord .cur { flex: none; }

@@ -269,7 +269,7 @@ function rainXpdP618(spec) {
   const db = Number.isFinite(r.rainXPD) ? r.rainXPD : null;
   if (db === null && r.rainAtten !== 0) return { error: '雨致 XPD 缺测或超出 P.618 适用范围' };
   const info = {
-    pPct: p, freqGHz: r.freq, pol: s.pol || pol, elevationDeg: r.elevation, tauDeg: r.tau, altitudeM: r.altitude,
+    pPct: p, freqGHz: r.freq, pol: s.pol || pol, elevationDeg: r.elevation, tauDeg: r.tau, altitudeM: r.altitude * 1000,
     rainRateMmH: r.rainRate, rainRateAuto: !!r.rainRateAuto, rainAttenDb: r.rainAtten, xpdDb: db
   };
   const fx2 = (v, n) => (Number.isFinite(Number(v)) ? Number(v).toFixed(n) : '—');

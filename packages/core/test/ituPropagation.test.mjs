@@ -63,7 +63,7 @@ assert.equal(clear.AT, clear.AG)
 assert.equal(clear.AS, 0)
 assert.equal(itu.propagation({ ...base, el: 4.999 }).AT, null)
 assert.throws(() => itu.propagation({ ...base, p: 0.0001 }), RangeError)
-const sat = { orbitPosition: 110.5, frequencyBand: 'Ku' }
+const sat = { orbitPosition: 95, frequencyBand: 'Ku' }
 const input = { latitude: 23, longitude: 112, altitude: 12.75, rxLatitude: 23, rxLongitude: 112, rxAltitude: 12.75,
   antennaDiameter: 1.2, rxAntennaDiameter: 1.2, antennaEfficiency: 60, rxAntennaEfficiency: 60,
   centerFrequency: 14.25, rxCenterFrequency: 14.25, uplinkPolarization: 'RHCP', downlinkPolarization: 'LHCP',
@@ -77,6 +77,42 @@ const standalone = core.calculateRainAttenuation({ lat: 23, lon: 112, altitude: 
 const regen = require('../utils/linkCalculatorRegen.js')
 const up = regen.computeRegenUplinkMode(sat, fixed, { mode: 'power', powerW: 120 }).data
 const dn = regen.computeRegenDownlinkMode(sat, fixed, { mode: 'power' }).data
+// 已保存的卫星即使选过「仅设备」，星地段也必须合成 P.618 雨致去极化。
+const legacySat = { ...sat, rainXpdMode: '仅设备' }
+const wetXpi = -10 * Math.log10(10 ** (-26 / 10) + 10 ** (-standalone.rainXPD / 10))
+const bothSides = ['effectiveXpolUplinkFactorResult', 'wetXpolDownlinkFactorResult']
+for (const [engine, keys] of [
+  [core.computeLinkMode, bothSides],
+  [core.computeLinkModeNGSO, bothSides],
+  [regen.computeRegenUplinkMode, ['effectiveXpolUplinkFactorResult']],
+  [regen.computeRegenDownlinkMode, ['effectiveXpolDownlinkFactorResult']]
+]) {
+  const r = engine(legacySat, fixed, { mode: 'power', powerW: 120 })
+  assert.ok(r.success, r.message)
+  for (const key of keys) close(r.data.exact[key], wetXpi)
+}
+// Budget rows report the AS used in AT, including extrapolation and the rain-tail boundary.
+for (const [engine, orbitType] of [[core.computeLinkMode, 'GEO'], [core.computeLinkModeNGSO, 'NGSO']]) {
+  for (const [uplinkAvailability, rxDownlinkAvailability] of [[99.995, 99.99999], [99.999, 100], [100, 99.999]]) {
+    const r = engine(sat, { ...fixed, uplinkAvailability, rxDownlinkAvailability }, { mode: 'margin' })
+    assert.ok(r.success, r.message)
+    const rows = core.buildWaterfallSegments({ results: r.data, orbitType }).flatMap(s => s.rows)
+    const row = rows.find(v => v.id === 'uplinkScintillationResult')
+    assert.ok(row, orbitType + ' scintillation row')
+    const x = r.data.exact
+    for (const [side, availability, shown, rain] of [
+      ['uplink', uplinkAvailability, row.num, x.uplinkRainAttenuation],
+      ['downlink', rxDownlinkAvailability, row.numDown, x.downlinkRainAttenuationResult]
+    ]) {
+      const as = x[side + 'ScintillationResult']
+      const p = availability === 100 ? 0 : Math.max(0.001, itu.exceedance(availability))
+      close(as, itu.scintillation({ ...base, el, p }).A)
+      close(shown, as, 0.000051)
+      close(x[side + 'TotalAttenuationResult'], x[side + 'AtmosphericAttenuationResult'] +
+        Math.hypot(rain + x[side + 'CloudAttenuation'], as))
+    }
+  }
+}
 for (const [key, term] of Object.entries({ AtmosphericAttenuationResult: 'AG', CloudAttenuation: 'AC',
   ScintillationResult: 'AS', RainAttenuation: 'AR', TotalAttenuationResult: 'AT' })) {
   const value = standalone.propagation[term]
@@ -104,13 +140,66 @@ const ground = { kind: 'es', latitude: 23, longitude: 112, altitude: 12.75, avai
   rainRate: 80, antennaDiameter: 1.2, antennaEfficiency: 60, rxAntennaEfficiency: 60, powerW: 120 }
 const hop = { frequency: 14.25, polarization: 'RHCP', elevation: el, slantRange: 39500, miscLoss: 0.3 }
 const chain = core.computeLinkChain({
-  nodes: [ground, { kind: 'regen', gt: 2, eirp: 42 }, { ...ground }],
+  nodes: [ground, { kind: 'regen', rainXpdMode: '仅设备', gt: 2, eirp: 42 }, { ...ground }],
   hops: [hop, { ...hop }], carrier: { infoRate: 2048, modulation: 'QPSK', fec: '3/4', ebno: 5.5 }
 })
 assert.ok(chain.success, chain.message)
 for (const item of chain.data.hops) {
+  assert.equal(item.propagation.xpdStatus, 'ok')
+  close(item.propagation.XPD, standalone.rainXPD)
   for (const term of ['AG','AC','AR','AS','AT']) close(item.propagation[term], standalone.propagation[term])
   close(item.propagation.AO + item.propagation.AW, item.propagation.AG)
+}
+
+// Only the failing gas prediction is zeroed. Preserve the other site, cloud,
+// scintillation, sky noise, and the normal errors outside the budget policy.
+const high = { ...fixed, altitude: 50000, rxAltitude: 60000, uplinkAvailability: 99.999, rxDownlinkAvailability: 99.99999 }
+const stats = { ...high, s8Mode: true, s8OrbitAltKm: 550, s8InclDeg: 53, s8MinElevUp: 10, s8MinElevDn: 10 }
+for (const [engine, params, orbitType, sides] of [
+  [core.computeLinkMode, high, 'GEO', ['uplink', 'downlink']],
+  [core.computeLinkModeNGSO, high, 'NGSO', ['uplink', 'downlink']],
+  [core.computeLinkModeNGSO, stats, 'NGSO', ['uplink', 'downlink']],
+  [regen.computeRegenUplinkMode, high, 'REGEN', ['uplink']],
+  [regen.computeRegenDownlinkMode, high, 'REGEN', ['downlink']]
+]) {
+  const r = engine(sat, params, { mode: 'power', powerW: 120 })
+  assert.ok(r.success, r.message)
+  const x = r.data.exact
+  const rows = core.buildWaterfallSegments({ results: r.data, orbitType }).find(s => s.id === 'propagation').rows
+  const row = rows.find(v => v.id === sides[0] + 'ScintillationResult')
+  for (const [i, side] of sides.entries()) {
+    for (const term of ['OxygenAttenuation', 'WaterVapourAttenuation', 'AtmosphericAttenuation'])
+      assert.equal(x[side + term + 'Result'], 0)
+    if (params.s8Mode) assert.ok(r.data[side + 'S8'].applied)
+    const as = x[side + 'ScintillationResult']
+    assert.ok(as > 0 && x[side + 'CloudAttenuation'] > 0)
+    close(i ? row.numDown : row.num, as, 0.000051)
+    close(x[side + 'TotalAttenuationResult'], Math.hypot(x[side + 'CloudAttenuation'], as), 1e-8)
+    close(x[side + 'ClearSkyTemperatureResult'], 2.7)
+  }
+}
+const mixed = core.computeLinkMode(sat, { ...input, rxAltitude: 60000, rxDownlinkAvailability: 100 }, { mode: 'margin' })
+assert.ok(mixed.success, mixed.message)
+close(mixed.data.exact.uplinkAtmosphericAttenuationResult, g.exact.uplinkAtmosphericAttenuationResult)
+assert.equal(mixed.data.exact.downlinkTotalAttenuationResult, 0)
+assert.equal(mixed.data.exact.downlinkScintillationResult, 0)
+const highPath = { ...base, hsKm: 60 }
+assert.equal(itu.budgetPropagation(highPath).rawGas.A, 0)
+assert.ok(itu.budgetPropagation({ ...highPath, el: 3, p: 0 }).AG > 0)
+assert.throws(() => itu.propagation(highPath), /P\.676/)
+assert.throws(() => itu.budgetPropagation({ ...highPath, el: 3, hsKm: -0.4, p: 0 }), /P\.676/)
+assert.throws(() => itu.budgetPropagation({ ...highPath, f: 351 }), /频率/)
+const highStation = { ...ground, altitude: 60000, availability: 99.99999 }
+const highChain = core.computeLinkChain({
+  nodes: [highStation, { kind: 'regen', gt: 2, eirp: 42 }, { ...highStation }],
+  hops: [hop, { ...hop }], carrier: { infoRate: 2048, modulation: 'QPSK', fec: '3/4', ebno: 5.5 }
+})
+assert.ok(highChain.success, highChain.message)
+for (const { propagation: path, scintResult } of highChain.data.hops) {
+  assert.deepEqual([path.AO, path.AW, path.AG], [0, 0, 0])
+  assert.ok(path.AS > 0)
+  close(+scintResult, path.AS, 0.00051)
+  close(path.AT, Math.hypot(path.AC, path.AS))
 }
 const keys = ['uplinkTotalAttenuationResult','downlinkTotalAttenuationResult','uplinkScintillationResult','uplinkCloudAttenuation']
 const sweep = require('../utils/linkSweep.js').sweepLink({ engine: 'geo', satParams: sat, linkParams: input,

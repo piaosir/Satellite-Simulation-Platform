@@ -89,11 +89,10 @@ const SCHEMES = [
 ]
 const PATH_MODELS = [
   { v: 'uniform', label: '均匀（雨层内全长）' },
-  { v: 'p618', label: '统计折减（ITU-R P.618 因子）' }
 ]
 const CLOUD_MODES = [
   { v: 'measured', label: '实测柱云水（模式输出）' },
-  { v: 'p840', label: 'ITU-R P.840 统计值' },
+  { v: 'p840', label: 'ITU-R P.840 统计分项' },
   { v: 'none', label: '不计云衰' }
 ]
 const MIN_ELEVS = [
@@ -119,7 +118,7 @@ const MET_COL_DEFS = [
   { key: 'rainDb', label: '雨衰', w: 78, num: true, fix: 3, unit: 'dB', sat: true, tip: 'ITU-R P.838，由该时刻该点雨强计算；雪 / 冰不适用时以破折号表示' },
   { key: 'cloudDb', label: '云衰', w: 78, num: true, fix: 3, unit: 'dB', sat: true, tip: 'ITU-R P.840；实测档由柱云水计算，统计档取长期分布' },
   { key: 'gasDb', label: '气体吸收', w: 84, num: true, fix: 3, unit: 'dB', sat: true, tip: 'ITU-R P.676，取该点实测 T / P / ρ' },
-  { key: 'scintDb', label: '闪烁 σ', w: 78, num: true, fix: 3, unit: 'dB', sat: true, tip: 'ITU-R P.618 §2.4.1 起伏标准差，非固定衰减量' },
+  { key: 'scintDb', label: '统计闪烁 σ', w: 78, num: true, fix: 3, unit: 'dB', sat: true, tip: 'ITU-R P.618 §2.4.1 起伏标准差，非固定衰减量' },
   { key: 'rainMmH', label: '雨强', w: 78, num: true, fix: 2, unit: 'mm/h' },
   { key: 'ptype', label: '相态', w: 62, tip: '雨 / 雪 / 冰 / 混合。雪与冰不适用 ITU-R P.838，雨衰列以破折号表示' },
   { key: 'cwat', label: '柱云水', w: 82, num: true, fix: 3, unit: 'kg/m²', tip: 'NCEP GFS 输出的柱云水，云衰实测档的输入（含冰相，偏高）' },
@@ -129,7 +128,7 @@ const MET_COL_DEFS = [
   { key: 'rh', label: '相对湿度', w: 80, num: true, fix: 0, unit: '%', mul: 100 },
   { key: 'pMslHpa', label: '海平面气压', w: 92, num: true, fix: 1, unit: 'hPa' },
   { key: 'rho', label: '水汽密度', w: 84, num: true, fix: 1, unit: 'g/m³', tip: 'ITU-R P.453，由实测 T / 湿度导出' },
-  { key: 'nwet', label: 'N_wet', w: 74, num: true, fix: 0, tip: 'ITU-R P.453 湿项折射率，闪烁计算的输入' },
+  { key: 'nwet', label: 'N_wet', w: 74, num: true, fix: 0, tip: 'ITU-R P.453 瞬时湿项折射率' },
   { key: 'wind', label: '风速', w: 72, num: true, fix: 1, unit: 'm/s' },
   // —— 和风按点列。★ 与上面的列是**两个数据源**：上面是 NCEP GFS 0.25° 格点场在站址的插值，
   //    这几列是和风按点产品（全球 1 km）。两边都取时间轴当前时刻，故并列可比，差值列才有意义。
@@ -140,7 +139,7 @@ const MET_COL_DEFS = [
   { key: 'oRainMmH', label: '和风雨强', w: 84, num: true, fix: 2, unit: 'mm/h', obs: true, tip: '和风天气（QWeather）按点值，对应时间轴当前时刻' },
   { key: 'oCloud', label: '和风云量', w: 84, num: true, fix: 0, unit: '%', mul: 100, obs: true },
   { key: 'oRh', label: '和风湿度', w: 84, num: true, fix: 0, unit: '%', mul: 100, obs: true },
-  { key: 'oTotalDb', label: '和风合计衰减', w: 100, num: true, fix: 3, unit: 'dB', obs: true, sat: true, tip: '按和风天气按点气象量就地计算一次瞬时衰减；该产品无柱云水，此列云衰恒取 ITU-R P.840 统计值' },
+  { key: 'oTotalDb', label: '和风合计衰减', w: 100, num: true, fix: 3, unit: 'dB', obs: true, sat: true, tip: '按和风天气按点气象量就地计算一次瞬时衰减；无实测柱云水时，计入云衰的瞬时合计留空' },
   { key: 'dRainMmH', label: '雨强 和风−模式', w: 108, num: true, fix: 2, unit: 'mm/h', obs: true, tip: '和风天气按点值 − NCEP GFS 模式值，同一时刻。0.25° 格点值为约 28 km 网格的平均，站址为单点值' },
   { key: 'oText', label: '天气', w: 84, obs: true },
   { key: 'note', label: '备注', w: 148, tip: '越界 / 不可见 / 仰角过低 / 雪冰等情形在此如实标明，不以 0 代替' }
@@ -312,7 +311,7 @@ export function useLiveField(host) {
   //   原地改动写不进 localStorage —— 「从标记 / 航迹导入」的站曾经就这样重启即丢（表窗口那头发回来的本就是整份）。
   const sites = ref([])                 // [{ id, name, lon, lat, src }]  src: manual|pt|st|traj
   const siteRows = ref([])              // 引擎回来的逐行读数（与 sites 同序，含 err 行）
-  const siteMeta = ref(null)            // { frameT, model, cloudFellBack, ms }
+  const siteMeta = ref(null)            // { frameT, model, cloudMissing, ms }
   const siteBusy = ref(false)
   const siteCols = ref([...MET_COLS_DEFAULT])
   const newSite = reactive({ lon: '', lat: '', name: '' })
@@ -409,7 +408,7 @@ export function useLiveField(host) {
   async function refreshEstimate() {
     if (!window.api?.weather?.estimate) return
     // 区域＝Polygon 却一个都没选：bbox 会回落到缺省窗，此时报预算等于诱人下载一片没要的数据
-    if (region.value === 'poly' && !polyPts.value) { est.value = { error: '未选择 Polygon' }; return }
+    if (region.value === 'poly' && !polyPts.value) { est.value = { error: '未选择多边形' }; return }
     try {
       est.value = await window.api.weather.estimate({
         bbox: bbox.value, res: Number(res.value), hours: Number(hours.value), stepH: Number(stepH.value)
@@ -423,7 +422,7 @@ export function useLiveField(host) {
   // ---- 取数 ----
   async function loadCube() {
     if (!window.api?.weather?.load) { msg.value = '气象数据通道不可用'; return }
-    if (region.value === 'poly' && !polyPts.value) { msg.value = '未选择 Polygon'; return }
+    if (region.value === 'poly' && !polyPts.value) { msg.value = '未选择多边形'; return }
     if (est.value && est.value.overHard) { msg.value = est.value.error || '本次数据体超过内存上限。'; return }
     loading.value = true; progress.done = 0; progress.total = est.value ? est.value.nt : 0
     msg.value = '获取中…'
@@ -563,7 +562,7 @@ export function useLiveField(host) {
     siteBusy.value = true
     const common = { freq: parseFloat(freq.value), pol: pol.value, pathModel: pathModel.value, cloudMode: cloudMode.value, minElev: Number(minElev.value) }
     const ptOf = (s) => ({ id: s.id, name: s.name, lat: Number(s.lat), lon: Number(s.lon) })
-    const metaOf = (r) => ({ frameT: r.frameT, model: r.model, cloudFellBack: r.cloudFellBack, ms: r.ms, minElev: r.minElev })
+    const metaOf = (r) => ({ frameT: r.frameT, model: r.model, cloudMissing: r.cloudMissing, ms: r.ms, minElev: r.minElev })
     try {
       if (!timed) {
         // 全是不带时刻的站：原口径 —— 一帧一次 IPC，跟时间轴当前时刻
@@ -934,7 +933,7 @@ export function useLiveField(host) {
       if (s.manSat) Object.assign(manSat, s.manSat)
       if (s.freq) freq.value = s.freq
       if (s.pol) pol.value = s.pol
-      if (s.pathModel) pathModel.value = s.pathModel
+      if (s.pathModel) pathModel.value = s.pathModel === 'p618' ? 'uniform' : s.pathModel
       if (s.cloudMode) cloudMode.value = s.cloudMode
       if (Number.isFinite(s.minElev)) minElev.value = s.minElev
       if (s.scheme && s.schemeLocked) { scheme.value = s.scheme; userScheme = true }

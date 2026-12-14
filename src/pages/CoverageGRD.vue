@@ -111,8 +111,10 @@ function applyFlat(v) {
       flat.setOnHover((ll) => { cursor.ll = ll })
       flat.setNameMode('zh'); flat.setWaterMode({ ocean: 'zh', sea: 'zh' })
     }
-    if (v && flat) flat.resize()
-    if (scene) scene.resize()
+    if (v !== view.flat) return
+    flat?.setScreenVisible(v)
+    if (v) { scene?.pause(); flat?.resize({ defer: true }) }
+    else { scene?.resize(); scene?.resume() }
     recompute()
   })
 }
@@ -123,7 +125,7 @@ onMounted(async () => {
   scene.setLabelMode('zh'); scene.setWaterMode({ ocean: 'zh', sea: 'zh' })
   scene.setOnHover((ll) => { cursor.ll = ll })
   if (view.flat) applyFlat(true)
-  ro = new ResizeObserver(() => { if (scene) scene.resize(); if (flat) flat.resize() })
+  ro = new ResizeObserver(() => { if (view.flat) flat?.resize(); else scene?.resize() })
   if (mapEl.value && mapEl.value.parentElement) ro.observe(mapEl.value.parentElement)
   await loadIndex()
 })

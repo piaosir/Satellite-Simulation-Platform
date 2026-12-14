@@ -167,6 +167,37 @@
       Pop $0
     FunctionEnd
 
+    ; 使用随包 Electron 跑独立解码器。首装和覆盖安装共用，退出前清掉环境变量，
+    ; 避免随后启动的主程序也进入 Node 模式。覆盖安装必须在换目录前校验完毕。
+    Function ssRestoreItu
+      Push $0
+      File "/oname=$PLUGINSDIR\itu-codec.cjs" "${BUILD_RESOURCES_DIR}\itu-codec.cjs"
+      File "/oname=$PLUGINSDIR\pako_deflate.min.js" "${BUILD_RESOURCES_DIR}\..\node_modules\pako\dist\pako_deflate.min.js"
+      System::Call 'kernel32::SetEnvironmentVariableW(w "ELECTRON_RUN_AS_NODE", w "1") i.r0'
+      ${If} $0 != 0
+        ClearErrors
+        ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "$PLUGINSDIR\itu-codec.cjs" "$INSTDIR\resources"' $0
+        ${If} ${Errors}
+          StrCpy $0 -1
+        ${EndIf}
+        System::Call 'kernel32::SetEnvironmentVariableW(w "ELECTRON_RUN_AS_NODE", p 0)'
+      ${Else}
+        StrCpy $0 -1
+      ${EndIf}
+      ${If} $0 != 0
+        ${ssLog} "ITU restore failed: $0"
+        ${If} $ssRealDir != ""
+          SetOutPath "$PLUGINSDIR"
+          RMDir /r "$ssStageDir"
+          StrCpy $INSTDIR $ssRealDir
+        ${EndIf}
+        MessageBox MB_OK|MB_ICONSTOP "ITU 数据解压校验失败。" /SD IDOK
+        SetErrorLevel 2
+        Quit
+      ${EndIf}
+      Pop $0
+    FunctionEnd
+
     ; customFiles_*：模板刚把新版解压并复制进 $INSTDIR（= 暂存目录）
     Function ssSwapInStaged
       Push $0
@@ -277,6 +308,16 @@
   !endif
 !macroend
 
+; 模板按解开 7z 后的大小检查安装盘。第 0 节为 install，另预留 ITU 展开增量
+; （当前约 175 MiB）和并行写入临时文件的空间。
+!macro customInit
+  Push $0
+  SectionGetSize 0 $0
+  IntOp $0 $0 + 204800
+  SectionSetSize 0 $0
+  Pop $0
+!macroend
+
 !macro customCheckAppRunning
   !insertmacro _CHECK_APP_RUNNING
   !ifndef BUILD_UNINSTALLER
@@ -306,6 +347,7 @@
 !macroend
 
 !macro ssAfterExtract
+  Call ssRestoreItu
   ${If} $ssRealDir != ""
     Call ssSwapInStaged
   ${EndIf}

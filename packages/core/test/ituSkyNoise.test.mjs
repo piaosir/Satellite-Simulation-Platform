@@ -75,14 +75,14 @@ function checkEngine(tag, d) {
       rxAntennaDiameter: 1.2, rxAntennaEfficiency: 65, rxFeederLoss: 0.3, rxReceiverNoiseTemp: 75,
       rxAntennaNoiseTempMode: '自动', downlinkPolarization: 'L', uplinkPolarization: 'R'
     }
-    const g = geo.calculateLinkBudget({ frequencyBand: 'Ka', orbitPosition: 110.5 }, gIn).data
+    const g = geo.calculateLinkBudget({ frequencyBand: 'Ka', orbitPosition: 95 }, gIn).data
     checkEngine('GSO 广州 Ka 99.9%', g)
     // 手填 = 晴空值：手填 35 K 原样进系统噪温，云/雨增量照样按式(69) 算
-    const gm = geo.calculateLinkBudget({ frequencyBand: 'Ka', orbitPosition: 110.5 }, Object.assign({}, gIn, { rxAntennaNoiseTempMode: '自定义', rxAntennaNoiseTemp: 35 })).data
+    const gm = geo.calculateLinkBudget({ frequencyBand: 'Ka', orbitPosition: 95 }, Object.assign({}, gIn, { rxAntennaNoiseTempMode: '自定义', rxAntennaNoiseTemp: 35 })).data
     ok('GSO 手填 35 K 原样生效', gm.antennaNoiseTempResult === 35)
     ok('GSO 手填：雨噪与自动模式同值（增量与手填值无关）', gm.rainNoiseTempResult === g.rainNoiseTempResult)
     // 可用度 100%：增量为 0
-    const g100 = geo.calculateLinkBudget({ frequencyBand: 'Ka', orbitPosition: 110.5 }, Object.assign({}, gIn, { rxDownlinkAvailability: 100 })).data
+    const g100 = geo.calculateLinkBudget({ frequencyBand: 'Ka', orbitPosition: 95 }, Object.assign({}, gIn, { rxDownlinkAvailability: 100 })).data
     ok('GSO 可用度 100%：云噪/雨噪/G/T 劣化 = 0', +g100.cloudNoiseTempResult === 0 && +g100.rainNoiseTempResult === 0 && +g100.gOverTdegradationResult === 0)
 
     // NGSO：高纬

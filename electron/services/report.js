@@ -2107,7 +2107,7 @@ function rainDetailRows(r, row, down, en) {
     [L('地球站', 'Earth station'), row.stationName || '—', ''],
     [L('地球站纬度', 'Earth station latitude'), r.lat, '°', '0.00000'],
     [L('地球站经度', 'Earth station longitude'), r.lon, '°', '0.00000'],
-    [L('海拔高度', 'Height above mean sea level'), r.altitude, 'm', '0.000'],
+    [L('海拔高度', 'Height above mean sea level'), r.altitude, 'km', '0.000000'],
     ...(s ? [
       [L('轨道高度', 'Orbital altitude'), s.orbitAltKm, 'km'],
       [L('轨道倾角', 'Orbital inclination'), s.inclDeg, '°']
@@ -2226,6 +2226,8 @@ async function buildRainAttenuationExcel(payload) {
   const lang = payload && payload.lang === 'en' ? 'en' : 'zh'
   const en = lang === 'en'
   const L = (zh, e) => (en ? e : zh)
+  const tailNote = L('超越概率低于 0.001% 时，雨衰按 Weibull 分布外推，合成闪烁取 0.001% 处的值。该区间为工程估算，超出 P.618-14 预测范围。',
+    'Below 0.001% exceedance, rain attenuation uses a Weibull tail and scintillation is held at 0.001%. These estimates are outside the P.618-14 prediction range.')
   const wb = new ExcelJS.Workbook()
   wb.creator = L('卫星仿真平台', 'Satellite Simulation Platform'); wb.created = new Date()
 
@@ -2238,14 +2240,15 @@ async function buildRainAttenuationExcel(payload) {
       { k: 'stationName', h: L('地球站', 'Earth station'), w: 14, text: true },
       { k: 'latitude', h: L('纬度 (°)', 'Latitude (°)'), w: 12 },
       { k: 'longitude', h: L('经度 (°)', 'Longitude (°)'), w: 12 },
-      { k: 'altitude', h: L('海拔高度 (m)', 'Height above mean sea level (m)'), w: 16, res: true, fmt: '0.000' },
+      { k: 'altitude', h: L('海拔高度 (km)', 'Height above mean sea level (km)'), w: 16, res: true, fmt: '0.000000' },
       { k: 'elevation', h: isNgso ? L('总大气衰减等效仰角 (°)', 'Equivalent elevation for total atmospheric attenuation (°)') : L('仰角 (°)', 'Elevation (°)'), w: 15, res: true, fmt: '0.000' },
       { k: 'frequency', h: L('频率 (GHz)', 'Frequency (GHz)'), w: 12 },
       { k: 'polarization', h: L('极化', 'Polarization'), w: 12, text: true },
       { k: 'tau', h: L('极化倾角 (°)', 'Polarization tilt angle (°)'), w: 12, res: true, fmt: '0.000' },
       { k: 'rainRate', h: L('降雨率 R₀.₀₁ (mm/h)', 'Rain rate R₀.₀₁ (mm/h)'), w: 18, res: true, fmt: '0.0000##' },
-      { k: 'availability', h: L('年可用度 (%)', 'Annual availability (%)'), w: 14, fmt: '0.000#####' },
-      { k: 'unavailPct', h: L('年超越概率 (%)', 'Annual exceedance probability (%)'), w: 16, res: true, fmt: '0.000#####' },
+      { k: 'availability', h: isNgso ? L('可见期可用度 (%)','Availability while visible (%)') : L('年可用度 (%)', 'Annual availability (%)'), w: 14, res: true, fmt: '0.000#####' },
+      ...(isNgso ? [{ k:'annualAvailability', h:L('全年系统可用度 (%)','Annual service availability (%)'),w:18,res:true,fmt:'0.000#####' }] : []),
+      { k: 'unavailPct', h: isNgso ? L('可见期超越概率 (%)','Exceedance while visible (%)') : L('年超越概率 (%)', 'Annual exceedance probability (%)'), w: 16, res: true, fmt: '0.000#####' },
       ...(down ? [{ k: 'systemNoiseTemp', h: L('晴空系统噪声温度 (K)', 'Clear-sky system noise temperature (K)'), w: 18 }] : []),
       ...rainFields.main.filter(([key]) => down || !['dnd', 'gtDegradation'].includes(key))
         .map(([k, zh, english, unit, digits]) => ({ k, h: L(zh, english) + ' (' + unit + ')', w: 18, res: true, fmt: rainFmt(digits) }))
@@ -2273,13 +2276,14 @@ async function buildRainAttenuationExcel(payload) {
     const gv = (v, d) => (v == null || !Number.isFinite(+v)) ? '—' : (+v).toFixed(d)
     const geomTxt = en
       ? (isNgso
-        ? `NGSO near-circular ${gv(gm.orbitAltKm != null ? gm.orbitAltKm : s8i.orbitAltKm, 0)} km, inclination ${gv(gm.inclDeg != null ? gm.inclDeg : s8i.inclDeg, 1)}°, minimum elevation ${gv(gm.minElevDeg != null ? gm.minElevDeg : s8i.minElevDeg, 1)}° (ITU-R P.618-14 §8 weighted exceedance probability of total atmospheric attenuation)`
+        ? `NGSO near-circular ${gv(gm.orbitAltKm != null ? gm.orbitAltKm : s8i.orbitAltKm, 0)} km, inclination ${gv(gm.inclDeg != null ? gm.inclDeg : s8i.inclDeg, 1)}°, minimum elevation ${gv(gm.minElevDeg != null ? gm.minElevDeg : s8i.minElevDeg, 1)}° (ITU-R P.618-14 §8 separate weighting of each impairment)`
         : `GEO ${gv(gm.satLon != null ? gm.satLon : firstOk.satLon, 1)}°E (elevation from orbital slot)`)
       : isNgso
-      ? `NGSO 近圆 ${gv(gm.orbitAltKm != null ? gm.orbitAltKm : s8i.orbitAltKm, 0)} km、倾角 ${gv(gm.inclDeg != null ? gm.inclDeg : s8i.inclDeg, 1)}°、最低仰角 ${gv(gm.minElevDeg != null ? gm.minElevDeg : s8i.minElevDeg, 1)}°（ITU-R P.618-14 §8 总大气衰减超越概率加权）`
+      ? `NGSO 近圆 ${gv(gm.orbitAltKm != null ? gm.orbitAltKm : s8i.orbitAltKm, 0)} km、倾角 ${gv(gm.inclDeg != null ? gm.inclDeg : s8i.inclDeg, 1)}°、最低仰角 ${gv(gm.minElevDeg != null ? gm.minElevDeg : s8i.minElevDeg, 1)}°（ITU-R P.618-14 §8 各损伤量超越概率分别加权）`
       : `GEO ${gv(gm.satLon != null ? gm.satLon : firstOk.satLon, 1)}°E（按轨位计算仰角）`
     if (en) T.note(`Orbit: ${geomTxt}; link direction: ${down ? 'downlink' : 'uplink'}; rain model: ${rainModel === 'auto' ? 'ITU-R P.837-8 automatic' : 'manual'}; ${rows.length} cases.`, ncol)
     else T.note(`轨道：${geomTxt}；链路方向：${down ? '下行' : '上行'}；降雨模型：${rainModel === 'auto' ? 'ITU-R P.837-8 自动' : '手动'}；共 ${rows.length} 个算例。`, ncol)
+    if (results.some(r => r?.extrapolated)) T.note(tailNote, ncol)
   }
 
   // —— 多站汇总 sheet（「多站汇总」打开并算出时才有 payload.div）——
@@ -2305,7 +2309,7 @@ async function buildRainAttenuationExcel(payload) {
     mws.getColumn(2).width = 24
     for (let ci = 3; ci <= mcols; ci++) mws.getColumn(ci).width = 14
     const T = tplSheet(mws, 0, lang)
-    T.heading(L('多站可用度（独立中断）', 'Multi-site availability (independent outages)'))
+    T.heading(sys.assumption === 'p618' ? 'ITU-R P.618-14 §2.2.4.1' : L('多站可用度（独立中断）', 'Multi-site availability (independent outages)'))
 
     // —— 表 1  逐站可用度 ——
     const siteHead = [L('站', 'Site')]
@@ -2317,14 +2321,14 @@ async function buildRainAttenuationExcel(payload) {
     // 小数位与结果页逐列同口径（可用度 5 位——2 位会把 99.99 与 99.999 显示成同一个数）
     const siteFmts = ['']
     if (!byAvail) siteFmts.push('0.000')
-    siteFmts.push('0.00000', '0.000', '0.000', '0.000')
+    siteFmts.push('0.00000', '0.0000000', '0.000', '0.000')
     if (down) siteFmts.push('0.000')
     dsites.forEach((s) => {
       const okS = s.solve && s.solve.state !== 'err'
       const vals = [s.name]
       if (!byAvail) vals.push(nOrDash(s.attenBudgetDb))
       vals.push(
-        okS ? nOrDash(s.solve.availability) : '—',
+        okS ? nOrDash(s.solve.annualAvailability ?? s.solve.availability) : '—',
         okS ? nOrDash(s.solve.downtimeYear) : '—',
         s.atten ? nOrDash(s.atten.rain) : '—',
         s.atten ? nOrDash(s.atten.total) : '—'
@@ -2333,7 +2337,8 @@ async function buildRainAttenuationExcel(payload) {
       T.dataRow(vals, siteFmts)
     })
     T.endTable(siteHead.length)
-    if (!byAvail) T.note(en ? `Attenuation margin referred to ${TGT[dv.target] || dv.target}; availability solved inversely from ITU-R P.618-14.` : `可承受衰减对标 ${TGT[dv.target] || dv.target}，可用度由 ITU-R P.618-14 反解。`, siteHead.length)
+    if (!byAvail) T.note(en ? `Availability inferred from ${TGT[dv.target] || dv.target}.` : `可用度由${TGT[dv.target] || dv.target}门限反解。`, siteHead.length)
+    if (dsites.some(s => s.solve?.extrapolated)) T.note(tailNote, siteHead.length)
     T.skip()
 
     // —— 表 2  系统可用度（级联：P(S≥L) 逐项 → Σ → 切换 → 合计；闭账规则与结果页一致）——
@@ -2361,7 +2366,8 @@ async function buildRainAttenuationExcel(payload) {
     if (sw && sw.unavail != null) casRow(L('切换', 'Switchover'), `${fx2(sw.nSwPerYear, 0)} × ${fx2(sw.tSwMin, 3)} min ÷ 525960`, sw.unavail)
     if (sw && sw.total != null) casRow(L('合计', 'Total'), L('站点中断 + 切换', 'site outage + switchover'), sw.total)
     T.endTable(5)
-    if (en) T.note('System unavailability = P(number of simultaneously failed sites ≥ L), L = participating sites − minimum available sites + 1; site outages are treated as independent (Poisson–binomial tail probability).'
+    if (sys.assumption === 'p618') T.note('ITU-R P.618-14 (27)–(36)', 5)
+    else if (en) T.note('System unavailability = P(number of simultaneously failed sites ≥ L), L = participating sites − minimum available sites + 1; site outages are treated as independent (Poisson–binomial tail probability).'
       + (sw ? ' Switchover U_sw = count × duration per switchover ÷ 525960 min, added to site outage as an independent term to give the total.' : ''), 5)
     else T.note('系统不可用度 = P(同时中断的站数 ≥ L)，L = 参与站数 − 最少可用站数 + 1，各站中断按相互独立计（Poisson–binomial 尾概率）。'
       + (sw ? '切换 U_sw = 次数 × 单次时长 ÷ 525960 min，作独立可加项与站点中断相加为合计。' : ''), 5)
@@ -2420,7 +2426,8 @@ async function buildRainAttenuationExcel(payload) {
     }
     if (open) T.endTable(3)
     if (r.warning) T.note(r.warning, 3)
-    if (r.propagation?.scint?.status === 'total-only') {
+    if (r.extrapolated) T.note(tailNote, 3)
+    else if (r.propagation?.scint?.status === 'total-only') {
       T.note(L('式 (48) 外推，仅用于总大气衰减。', 'Equation (48) extrapolated for total attenuation only.'), 3)
     }
   })
@@ -2661,20 +2668,27 @@ function buildSunOutageExcel(payload) {
 // 《三线表模板_TimesNewRoman_11pt.xlsx》版式，三张工作表：摘要（项目/数值/单位）、过境明细
 // （两级表头含辅助线：UTC 组与本地组各 开始/结束/峰值，真日期值 + 同列统一数字格式）、逐星汇总。
 // 时刻语义：payload 只送相对分钟（startMin…，与屏上甘特同一根相对轴）+ 时窗起点 baseMs，
-// 绝对时刻在此重建 —— UTC 列 = baseMs + 相对分；本地列再 + tzOffsetMin。xlsx 的日期序列号没有
+// 绝对时刻在此重建 —— UTC 列 = baseMs + 相对分；本地列按事件取偏移（旧 IPC 使用 tzOffsetMin）。xlsx 的日期序列号没有
 // 时区概念（exceljs 按 Date 的 UTC 分量入格），本地墙钟只能靠平移伪装，这是标准做法。
 const DT_FMT = 'yyyy-mm-dd hh:mm:ss'
-function buildVisAccessExcel(payload) {
+async function buildVisAccessExcel(payload, timeZones) {
   const p = payload || {}
   const lang = p.lang === 'en' ? 'en' : 'zh'
   const en = lang === 'en'
   const L = (zh, e) => (en ? e : zh)
-  const base = Number(p.baseMs) || 0
-  if (!base) throw new Error('缺少时窗起点。')
-  const offMs = (Number(p.tzOffsetMin) || 0) * 60000
-  const tzTag = String(p.tzTag || L('本地', 'Local'))
-  const utcAt = (min) => new Date(base + min * 60000)
-  const locAt = (min) => new Date(base + min * 60000 + offMs)
+  const base = p.baseMs == null ? NaN : Number(p.baseMs)
+  if (!Number.isFinite(base)) throw new Error('缺少时窗起点。')
+  const { tzOffMin, tzTag: tag, normTzMode, isRegion } = timeZones || await import('../../src/shared/tz.js')
+  const mode = normTzMode(p.tzMode, null)
+  const tzTag = mode === 'local' ? L('本机', 'System local') : isRegion(mode) ? mode
+    : mode != null ? tag(mode, base) : String(p.tzTag || L('本地', 'Local'))
+  const utcAt = min => new Date(base + Math.round(min * 60000))
+  const locAt = min => {
+    const ms = utcAt(min).getTime()
+    const off = mode == null ? Number(p.tzOffsetMin) || 0 : tzOffMin(mode, ms)
+    return new Date(ms + off * 60000)
+  }
+  const duration = w => (utcAt(w.endMin) - utcAt(w.startMin)) / 60000
   const sats = Array.isArray(p.sats) ? p.sats : []
   const kpi = p.kpi || {}, tgt = p.target || {}
   const H = Number(p.horizonMin) || 0
@@ -2772,7 +2786,7 @@ function buildVisAccessExcel(payload) {
       const vals = [idx + 1, s.name, s.noradId]
       if (anySlot) vals.push(s.slot || '')
       vals.push(utcAt(w.startMin), utcAt(w.endMin), utcAt(w.peakMin), locAt(w.startMin), locAt(w.endMin), locAt(w.peakMin))
-      vals.push(Number(w.durMin) || 0, Number(w.peakEl) || 0)
+      vals.push(duration(w), Number(w.peakEl) || 0)
       if (anyTrunc) vals.push(w.truncated ? L('截至时窗末', 'Cut at window end') : '')
       vals.forEach((v, i) => {
         const cell = ws.getCell(rn, i + 1)
@@ -2815,8 +2829,8 @@ function buildVisAccessExcel(payload) {
       const wl = s.windows || []
       let tot = 0, maxDur = 0, maxEl = 0, first = Infinity, last = -Infinity
       for (const w of wl) {
-        tot += Number(w.durMin) || 0
-        if (w.durMin > maxDur) maxDur = w.durMin
+        tot += duration(w)
+        maxDur = Math.max(maxDur, duration(w))
         if (w.peakEl > maxEl) maxEl = w.peakEl
         if (w.startMin < first) first = w.startMin
         if (w.endMin > last) last = w.endMin

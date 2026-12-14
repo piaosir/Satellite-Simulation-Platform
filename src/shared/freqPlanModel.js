@@ -1044,7 +1044,7 @@ export function guessBand(fMHz) {
   return 'V'
 }
 
-// 链路预算侧的频段档位（卫星表单「工作频段」下拉那 11 档，见 linkbudget/satPresets.js 的 BAND_FREQ）。
+// 链路预算侧的频段档位（按上下行频率识别）。
 // 与上面的 BANDS / guessBand 是两套，各管各的：BANDS 是计划自己的汇总行用的粗分（8 档），
 // 这一套要落进链路预算表单，多出「扩展C / 扩展Ku / Ku-BSS」三档——而这三档与 C / Ku 的分界
 // 只在上行看得出来（下行频段互相重叠：Ku-BSS 下行 11.7~12.75 与 Ku 下行是同一段），
@@ -1082,7 +1082,7 @@ const inBands = (table, fMHz) => {
 
 /**
  * 转发器上/下行频率 → 链路预算的「工作频段」。任一为空即跳过该级判定。
- * 都判不出来时退回 guessBand（其 8 档输出全是链路预算下拉的合法值）。
+ * 都判不出来时退回 guessBand（8 档粗分）。
  */
 export function guessLinkBand(upMHz, dnMHz) {
   const u = finMHz(upMHz), d = finMHz(dnMHz)

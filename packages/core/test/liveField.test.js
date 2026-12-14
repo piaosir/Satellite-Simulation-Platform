@@ -108,6 +108,7 @@ ok('isSatField 分类正确',
   && !LF.isSatField('rain') && !LF.isSatField('cloud'));
 
 const mkRain = (R) => makeCube((c) => {
+  c.vars.cwat = new Float32Array(c.vars.tC.length).fill(0.2);
   for (let t = 0; t < NT; t++) for (let ix = 0; ix < NX; ix++) for (let iy = 0; iy < NY; iy++) { at(c, 'rain', t, ix, iy, R); at(c, 'ptype', t, ix, iy, 1); }
 });
 const A = (R, f) => LF.sampleField(mkRain(R), { key: 'rainAtten', frame: 0, step: 1, satLon: 110.5, freq: f }).stats.mean;
@@ -185,7 +186,7 @@ console.log('\n=== 多站逐点读数（站点表走的那条路）===');
   ok('★ 窗外的点如实报错，不拿边界值顶替', by('out').err === '在取数范围外' && by('out').rainMmH === undefined, by('out').err);
   ok('★ 坏坐标如实报错', by('bad').err === '坐标无效', by('bad').err);
   ok('行序与入参一致（表格靠这个对上号）', r0.rows.map((x) => x.id).join(',') === 'sw,ne,out,bad');
-  ok('给了轨位就出链路量', Number.isFinite(by('sw').elev) && Number.isFinite(by('sw').totalDb));
+  ok('缺云水只出可用分项', Number.isFinite(by('sw').elev) && by('sw').totalDb === null && Number.isFinite(by('sw').gasDb));
   ok('雨大的那站雨衰更大', by('sw').rainDb > by('ne').rainDb, `${by('sw').rainDb.toFixed(3)} vs ${by('ne').rainDb.toFixed(3)}`);
 
   // ★ 值跟时间轴走：同一站换一帧，读数必须跟着变
@@ -204,9 +205,9 @@ console.log('\n=== 多站逐点读数（站点表走的那条路）===');
   const rLo = LF.samplePoints(cP, { pts: [{ id: 'a', lat: 41, lon: 119 }], frame: 0, satLon: 110.5, freq: 12.5, minElev: 89 });
   ok('低仰角闸逐点同样生效', /仰角 </.test(rLo.rows[0].err || ''), rLo.rows[0].err);
 
-  // 云衰实测档：立方体没有柱云水时如实退回统计档
-  ok('无柱云水时云衰退回统计档并标出',
-    LF.samplePoints(cP, { pts: [{ id: 'a', lat: 38, lon: 116 }], frame: 0, satLon: 110.5, cloudMode: 'measured' }).cloudFellBack === true);
+  // 云衰实测档：立方体没有柱云水时如实留空
+  ok('无柱云水时云衰留空并标出',
+    LF.samplePoints(cP, { pts: [{ id: 'a', lat: 38, lon: 116 }], frame: 0, satLon: 110.5, cloudMode: 'measured' }).cloudMissing === true);
   const cW = makeCube((c) => { c.vars.cwat = new Float32Array(c.vars.tC.length).fill(1.2); });
   const rW = LF.samplePoints(cW, { pts: [{ id: 'a', lat: 38, lon: 116 }], frame: 0, satLon: 110.5, freq: 20, cloudMode: 'measured' });
   ok('有柱云水时走实测档，云衰随它变', rW.cloudFellBack === false && rW.rows[0].cloudDb > 0,
@@ -214,15 +215,15 @@ console.log('\n=== 多站逐点读数（站点表走的那条路）===');
 
   // ★ 真正会踩的那一种：数组【在】但整片是 NaN —— 栅格 provider 的立方体是整块预分配的
   //   （gfs.js 的 mk() + fill(NaN)），源里没有 CWAT、或某个时次的报文恰好缺了它，留下的就是这个。
-  //   按「数组在不在」判会走进实测档，逐格取到 NaN||0=0 → 云衰恒 0 dB，而「已退回统计档」一句不报。
+  //   按「数组在不在」判会走进实测档，逐格取到 NaN||0=0 → 云衰恒 0 dB，而「已留空」一句不报。
   const cNaN = makeCube((c) => { c.vars.cwat = new Float32Array(c.vars.tC.length).fill(NaN); });
   const rNaN = LF.samplePoints(cNaN, { pts: [{ id: 'a', lat: 38, lon: 116 }], frame: 0, satLon: 110.5, freq: 20, cloudMode: 'measured' });
-  ok('柱云水数组在但全是 NaN → 退回统计档，不是 0 dB',
-    rNaN.cloudFellBack === true && rNaN.rows[0].cloudDb > 0,
-    `${rNaN.rows[0].cloudDb.toFixed(3)} dB`);
+  ok('柱云水数组在但全是 NaN → 留空，不是 0 dB',
+    rNaN.cloudMissing === true && rNaN.rows[0].cloudDb === null && rNaN.rows[0].totalDb === null,
+    `${rNaN.rows[0].cloudDb} dB`);
   ok('该点的柱云水读数如实留空（不拿 0 顶替）', !Number.isFinite(rNaN.rows[0].cwat));
 
-  // 逐【帧】判，不是逐立方体判：只有第 1 帧有 CWAT 时，第 0 帧必须退回统计档
+  // 逐【帧】判，不是逐立方体判：只有第 1 帧有 CWAT 时，第 0 帧必须留空
   const cF1 = makeCube((c) => {
     const a = new Float32Array(c.vars.tC.length); a.fill(NaN);
     for (let i = 0; i < N; i++) a[1 * N + i] = 1.2;      // 只有 frame=1 有值
@@ -249,14 +250,14 @@ console.log('\n=== 多站逐点读数（站点表走的那条路）===');
   }
   const cwF0 = LF.samplePoints(cF1, { pts: pt1, frame: 0, satLon: 110.5, freq: 20, cloudMode: 'measured' });
   const cwF1 = LF.samplePoints(cF1, { pts: pt1, frame: 1, satLon: 110.5, freq: 20, cloudMode: 'measured' });
-  ok('缺 CWAT 的那一帧退回统计档、有的那一帧走实测',
-    cwF0.cloudFellBack === true && cwF1.cloudFellBack === false,
-    `f0=${cwF0.rows[0].cloudDb.toFixed(3)} f1=${cwF1.rows[0].cloudDb.toFixed(3)} dB`);
+  ok('缺 CWAT 的那一帧留空、有的那一帧走实测',
+    cwF0.cloudMissing === true && cwF1.cloudFellBack === false,
+    `f0=${cwF0.rows[0].cloudDb} f1=${cwF1.rows[0].cloudDb.toFixed(3)} dB`);
 
   // 出图那一路同一条判据：note 要说出来，「柱云水」场要留白而不是画一片 0
   const fA = LF.sampleField(cNaN, { key: 'cloudAtten', frame: 0, step: 1, satLon: 110.5, freq: 20, cloudMode: 'measured', minElev: 0 });
-  ok('云衰场：全 NaN 柱云水 → 退回统计档并在 note 里说明',
-    /无柱云水/.test(fA.note || '') && fA.stats && fA.stats.max > 0, fA.note);
+  ok('云衰场：全 NaN 柱云水 → 留空并在 note 里说明',
+    /无柱云水/.test(fA.note || '') && fA.stats === null, fA.note);
   const fC = LF.sampleField(cNaN, { key: 'cwat', frame: 0, step: 1 });
   ok('柱云水场：整场留白 + note 说明数据源不提供',
     /不提供柱云水/.test(fC.note || '') && fC.stats === null, fC.note);
@@ -353,16 +354,16 @@ console.log('\n=== 目标星：任意轨道（普适性）===');
     vis.every((n, i) => i === 0 || n <= vis[i - 1]) && vis[0] === 400 && vis[vis.length - 1] === 0,
     vis.join(' → '));
 
-  // 手算锚点：GEO 轨位与「把该轨位折成星下点」两条路差 0.03° 量级 —— 刻意不折算，见 satGeom 的注释
+  // 轨位和星下点两种输入使用同一 WGS-84 几何。
   const fGeo = LF.sampleField(cR, { key: 'rainAtten', frame: 0, step: 0.5, satLon: 110.5, minElev: 0 });
   const fAsPos = LF.sampleField(cR, { key: 'rainAtten', frame: 0, step: 0.5, satPos: inst2.geoSatPos(110.5), minElev: 0 });
   const d = Math.abs(fGeo.stats.mean - fAsPos.stats.mean);
-  ok('GEO 轨位档与「同一位置按通用几何」结果相近但不等（两套几何并存的证据）',
-    d > 0 && d < 0.05, `Δ均值 ${d.toExponential(2)} dB`);
+  ok('GEO 轨位档与「同一位置按通用几何」结果一致',
+    d < 1e-12, `Δ均值 ${d.toExponential(2)} dB`);
 
   // 逐点：斜距列 + 不可见站也给几何读数
   const pts = [{ id: 'a', name: '窗心', lat: 38.5, lon: 116.5 }, { id: 'b', name: '边角', lat: 36.2, lon: 114.2 }];
-  const rp = LF.samplePoints(cR, { pts, frame: 0, satPos: OVER, minElev: 5 });
+  const rp = LF.samplePoints(cR, { pts, cloudMode:"none", frame: 0, satPos: OVER, minElev: 5 });
   ok('逐点：非静止轨道目标出链路量', Number.isFinite(rp.rows[0].totalDb));
   approx('逐点斜距与 lookAngles 一致', rp.rows[0].rangeKm,
     inst2.lookAngles({ lat: 38.5, lon: 116.5, altKm: rp.rows[0].altKm }, OVER).rangeKm, 1e-6);

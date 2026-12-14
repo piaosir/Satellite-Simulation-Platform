@@ -1,3 +1,4 @@
+import { metreHeader } from './altitudeUnits.js'
 // 表格 ⇄ Excel 的渲染端一侧：出表模型、回表的表头匹配。
 //
 // 分工：主进程 electron/services/gridXlsx.js 只管刷格子/读格子，「哪一列是经度」这类口径全在这里。
@@ -232,6 +233,8 @@ export function sheetToRecords(sheet, cols) {
   if (!rows.length) return { records: [], header: null }
   const head = findHeader(rows, cols)
   if (!head) return { records: null, header: null }
+  const heightKeys = new Set(cols.filter(c => c && c.unit === 'km' && ['altitude', 'rxAltitude', 'altM'].includes(c.key)).map(c => c.key))
+  const inMetres = head.keys.map((key, i) => heightKeys.has(key) && metreHeader(rows[head.row][i]))
   const out = []
   for (let i = head.row + 1; i < rows.length; i++) {
     const cells = rows[i] || []
@@ -241,7 +244,7 @@ export function sheetToRecords(sheet, cols) {
       if (!k) return
       const v = cells[ci]
       if (isBlank(v)) { rec[k] = ''; return }
-      rec[k] = String(v)
+      rec[k] = String(inMetres[ci] && Number.isFinite(+v) ? +v / 1000 : v)
       any = true
     })
     if (any) out.push(rec)

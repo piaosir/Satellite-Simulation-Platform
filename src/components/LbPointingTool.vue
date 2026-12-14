@@ -20,7 +20,7 @@ import { getLang, onLangChange } from '../shared/i18n/runtime.js'
 
 const props = defineProps({
   open: { type: Boolean, default: false },
-  // 初值（字符串，与表格同写法）：{ lonDeg, upGHz, dnGHz, tx: { lat, lon, altM, diameterM, effPct }, rx: { … } }
+  // 初值（字符串，与表格同写法）：{ lonDeg, upGHz, dnGHz, tx: { lat, lon, altKm, diameterM, effPct }, rx: { … } }
   seed: { type: Object, default: null }
 })
 const emit = defineEmits(['close'])
@@ -62,7 +62,7 @@ watch(() => props.open, (o) => {
   sat.lon = str(s.lonDeg)
   for (const k of ['tx', 'rx']) {
     const p = s[k] || {}, t = sta[k]
-    t.lat = str(p.lat); t.lon = str(p.lon); t.alt = str(p.altM == null || p.altM === '' ? 0 : p.altM)
+    t.lat = str(p.lat); t.lon = str(p.lon); t.alt = str(p.altKm == null || p.altKm === '' ? 0 : p.altKm)
     t.d = str(p.diameterM); t.eff = str(p.effPct)
     t.f = str(k === 'tx' ? s.upGHz : s.dnGHz)
   }
@@ -99,7 +99,7 @@ const req = computed(() => {
   const t = cur.value
   return {
     sat: { lonDeg: val(sat.lon, true), inclDeg: val(sat.incl), ecc: val(sat.ecc), boxDeg: val(sat.box) },
-    station: { latDeg: val(t.lat, true), lonDeg: val(t.lon, true), altKm: val(t.alt) / 1000, freqGHz: val(t.f, true), diameterM: val(t.d, true), efficiencyPct: val(t.eff, true) },
+    station: { latDeg: val(t.lat, true), lonDeg: val(t.lon, true), altKm: val(t.alt), freqGHz: val(t.f, true), diameterM: val(t.d, true), efficiencyPct: val(t.eff, true) },
     mode: t.mode,
     residualDeg: t.mode === 'step' ? val(t.resid) : 0,
     budgetDeg: activeItems.value.map((it) => val(t[it.k]))
@@ -170,7 +170,7 @@ const span = (a, b, dp) => (a == null || !isFinite(a) || b == null || !isFinite(
           <label class="pt-f"><span class="pt-l">站点经度</span>
             <input v-model="cur.lon" class="pt-in mono" :class="{ bad: bad.has('lon') }" inputmode="decimal" /><i class="pt-u">°E</i></label>
           <label class="pt-f"><span class="pt-l">站点海拔</span>
-            <input v-model="cur.alt" class="pt-in mono" :class="{ bad: bad.has('alt') }" inputmode="decimal" /><i class="pt-u">m</i></label>
+            <input v-model="cur.alt" class="pt-in mono" :class="{ bad: bad.has('alt') }" inputmode="decimal" /><i class="pt-u">km</i></label>
           <label class="pt-f"><span class="pt-l">天线口径</span>
             <input v-model="cur.d" class="pt-in mono" :class="{ bad: bad.has('d') }" inputmode="decimal" /><i class="pt-u">m</i></label>
           <label class="pt-f"><span class="pt-l">天线口径效率</span>

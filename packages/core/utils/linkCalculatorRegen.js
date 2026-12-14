@@ -100,7 +100,7 @@ function _regenUplinkCN(d, sat) {
 //   再生下行 = 卫星下行 EIRP（EIRPsResult）直发 → 自由空间 PFD 与余量整体平移 Δ = EIRPs − 转发器输出 EIRP，
 //     限值、参考带宽、所用行不变（PFD 只随 EIRP 平移；占用带宽与引擎 psdBandwidth 同一把尺）；
 //   再生上行 / 星间 = 没有这条星地下行 → 整组清空，免得界面拿弯管口径的数当本链路的读数。
-const ART21_NUM_KEYS = ['pfdFreeSpaceRefBwResult', 'ituPfdLimitResult', 'ituPfdMarginResult', 'ituPfdLimitPerM2', 'ituPfdRefBandwidth'];
+const ART21_NUM_KEYS = ['ituPfdBandMarginResult','ituPfdExceptionMarginResult','pfdFreeSpaceRefBwResult', 'ituPfdLimitResult', 'ituPfdMarginResult', 'ituPfdLimitPerM2', 'ituPfdRefBandwidth'];
 function _art21Clear(d) {
   for (const k of ART21_NUM_KEYS) if (k in d) d[k] = null;
   if ('ituPfdRowResult' in d) d.ituPfdRowResult = '';
@@ -111,15 +111,22 @@ function _art21RegenDownlink(d) {
   const eirp = _num(d.EIRPsResult), bp = _num(d.transponderOutputEIRP);
   if (eirp == null || bp == null) return d;
   const delta = eirp - bp;
-  const fs = _num(d.pfdFreeSpaceRefBwResult), m = _num(d.ituPfdMarginResult);
+  const fs = _num(d.pfdFreeSpaceRefBwResult);
   if (fs != null) d.pfdFreeSpaceRefBwResult = (fs + delta).toFixed(2 + FX);
-  if (m != null) d.ituPfdMarginResult = (m - delta).toFixed(2 + FX);
+  for (const k of ['ituPfdMarginResult','ituPfdBandMarginResult','ituPfdExceptionMarginResult']) {
+    if (_num(d[k]) != null) d[k] = _num(d[k]) - delta;
+  }
   return d;
 }
 
 // 把结果对象重标为再生式上行专属（合计 C/N = 直接合并的上行 C/(N+I)）。就地改写并返回。
 function _groundResult(data) {
   const d = { ...data, ...data.exact };
+  // The independent downlink always uses the wet path, regardless of
+  // which of the two transparent-transponder scenarios required more power.
+  d.effectiveXpolDownlinkFactorResult = d.wetXpolDownlinkFactorResult;
+  d.appliedDownlinkRainXpd = d.downlinkRainXpdStatus === 'equipment' ? null : d.downlinkRainXPDResult;
+  d.appliedDownlinkXpdBound = d.wetDownlinkXpdBound ?? null;
   Object.defineProperty(d, 'original', { value: data });
   return d;
 }
@@ -138,6 +145,8 @@ function _finishGround(d, side) {
     if (!Number.isFinite(x)) { d[key] = null; continue; }
     exact[key] = x;
     if (d.original.exact?.[key] === x) d[key] = d.original[key];
+    else if ((key === 'interruptionHours' || key === 'interruptionMinutes') && x > 0 && x < 1)
+      d[key] = x.toFixed(7 + FX);
     else d[key] = x.toFixed(3 + FX);
   }
   Object.defineProperty(d, 'exact', { value: exact, enumerable: true });
@@ -173,8 +182,10 @@ function _reframeUplinkOnly(d, sat) {
   }
   // 再生式：上行与下行彻底解耦，系统可用度就是上行可用度——弯管的「上行×下行」联合可用度
   // （NGSO 引擎默认口径）在再生下不成立，会低估真实可用度，须重标为上行专属并同步中断时长。
-  const upAvail = _num(d.uplinkAvailabilityResult);
-  if (upAvail != null) {
+  const upAvail = d.uplinkS8 ? d.uplinkS8.systemAvailability : _num(d.uplinkAvailabilityResult);
+  d.visibilityFactor = d.uplinkS8?.visFrac ?? 1;
+  d.sameSitePropagation = false;
+  if (upAvail != null && upAvail < 100) {
     d.systemAvailabilityResult = upAvail.toFixed(5 + FX);
     const unavail = (100 - upAvail) / 100;
     const interruptionMinutes = unavail * 365.25 * 24 * 60;
@@ -198,7 +209,8 @@ function computeRegenUplinkMode(satParams, inputs, opt) {
   opt = opt || {};
   const mode = opt.mode === 'power' ? 'power' : 'margin';
   const sp = strictNumMod.strictInputs(satParams || {}, strictNumMod.LINK_SAT_NUM_KEYS);
-  const inp = strictNumMod.strictInputs(inputs || {}, strictNumMod.LINK_INPUT_NUM_KEYS);
+  const inp = { ...strictNumMod.strictInputs(inputs || {}, strictNumMod.LINK_INPUT_NUM_KEYS),
+    groundSide:'up' };
 
   if (mode === 'power') {
     const w = strictNumMod.strictNum(opt.powerW);
@@ -358,8 +370,10 @@ function _reframeDownlinkOnly(d, sat, gtEff) {
   if (pp.pfd != null && isFinite(pp.pfd)) d.arrivalPFDAtGroundResult = pp.pfd;
   _art21RegenDownlink(d);   // RR Art.21 自由空间 PFD 与余量同样换成卫星下行 EIRP 直发
   // 再生式：上行与下行彻底解耦，系统可用度就是下行可用度（弯管的「上行×下行」联合可用度不成立）。
-  const dnAvail = _num(d.downlinkAvailabilityResult);
-  if (dnAvail != null) {
+  const dnAvail = d.downlinkS8 ? d.downlinkS8.systemAvailability : _num(d.downlinkAvailabilityResult);
+  d.visibilityFactor = d.downlinkS8?.visFrac ?? 1;
+  d.sameSitePropagation = false;
+  if (dnAvail != null && dnAvail < 100) {
     d.systemAvailabilityResult = dnAvail.toFixed(5 + FX);
     const unavail = (100 - dnAvail) / 100;
     const interruptionMinutes = unavail * 365.25 * 24 * 60;
@@ -384,7 +398,8 @@ function _reframeDownlinkOnly(d, sat, gtEff) {
 function computeRegenDownlinkMode(satParams, inputs, opt) {
   opt = opt || {};
   const sp = strictNumMod.strictInputs(satParams || {}, strictNumMod.LINK_SAT_NUM_KEYS);
-  const inp = strictNumMod.strictInputs(inputs || {}, strictNumMod.LINK_INPUT_NUM_KEYS);
+  const inp = { ...strictNumMod.strictInputs(inputs || {}, strictNumMod.LINK_INPUT_NUM_KEYS),
+    groundSide:'down' };
 
   // 跑一次 NGSO 引擎拿下行损耗/几何中间量（上行 PA 自动解，不参与）
   const base = modeSolver.computeLinkModeNGSO(sp, inp, { mode: 'margin', captureInputs: opt.captureInputs });

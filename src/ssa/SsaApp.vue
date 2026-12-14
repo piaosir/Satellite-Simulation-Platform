@@ -1,4 +1,5 @@
 <script setup>
+import WallTimeInput from '../components/WallTimeInput.vue'
 // 空间态势报告 独立窗口 —— CelesTrak 卫星编目（SATCAT）与 GP 星历的统计报告。
 //
 // 三栏（照四个链路预算窗口的 .lb-* 外壳）：左「配置列表」（configs.ssa.json，ns='ssa'）、
@@ -36,7 +37,7 @@ import { OWNER, ownerName, objectTypeName } from '../shared/satcatCodes.js'
 import { byLang, curLang } from '../shared/i18n/lang.js'
 import { onLangChange } from '../shared/i18n/runtime.js'
 import { normTzMode, tzParts, tzTag } from '../shared/tz.js'
-import { normGeoT0ISO, t0InputValue, parseT0Input } from '../shared/geoT0.js'   // datetime-local ⇄ ISO（按显示时区），与 NGSO「起点 = 指定」同一对咽喉
+import { normGeoT0ISO, t0InputValue } from '../shared/geoT0.js'   // datetime-local ⇄ ISO（按显示时区），与 NGSO「起点 = 指定」同一对咽喉
 import { composeReportFonts, normReportFontSel } from '../shared/lbReportFont.js'
 import { loadLogo } from '../shared/reportLogo.js'   // 台标（全局键 lb/report/logo）：与导出对话框读同一枚
 import { halfStr } from '../shared/num.js'
@@ -175,21 +176,13 @@ function commitArc() {
 // 下界 1957-10-04（编目第一个对象），上界此刻：晚于此刻的「未来报告」没有数据可报，提交时就夹回此刻。
 const REF_MIN_MS = Date.UTC(1957, 9, 4)
 const refTime = reactive({ mode: 'now', iso: '' })
-const refDraft = ref(null)
-const floorMin = (ms) => new Date(Math.floor(ms / 60000) * 60000).toISOString()
-function clampRef(iso) {
-  const ms = Date.parse(iso)
-  if (!Number.isFinite(ms)) return ''
-  return floorMin(Math.min(Date.now(), Math.max(REF_MIN_MS, ms)))
-}
-const refVal = computed(() => (refDraft.value != null ? refDraft.value : t0InputValue(refTime.iso, tzMode.value)))
+const refVal = computed(() => t0InputValue(refTime.iso, tzMode.value))
 function setRefMode(m) {
   if (m === 'fixed' && !refTime.iso) refTime.iso = floorMin(Date.now())
   refTime.mode = m === 'fixed' ? 'fixed' : 'now'
 }
-function refCommit() {
-  const typed = refDraft.value; refDraft.value = null
-  const iso = typed == null ? null : parseT0Input(typed, tzMode.value)
+function refCommit(ms) {
+  const iso = new Date(ms).toISOString()
   if (iso) refTime.iso = clampRef(iso)
 }
 // 这一次生成的基准时刻（genAt＝生成那一刻）：指定档晚于生成时刻的按生成时刻（夹的是存档里手改出来的未来时刻）
@@ -613,7 +606,6 @@ function applyState(st) {
   const rt = (st.refTime && typeof st.refTime === 'object') ? st.refTime : null
   refTime.iso = normGeoT0ISO(rt && rt.iso)
   refTime.mode = (rt && rt.mode === 'fixed' && refTime.iso) ? 'fixed' : 'now'
-  refDraft.value = null
   scope.value = st.scope === 'groups' ? 'groups' : 'all'
   groupIds.value = Array.isArray(st.groupIds) ? st.groupIds.filter((x) => typeof x === 'string') : []
   const secs = (st.sections && typeof st.sections === 'object') ? st.sections : null
@@ -893,7 +885,7 @@ onMounted(async () => {
             </div>
           </div>
           <div v-if="refTime.mode === 'fixed'" class="srow ssa-under">
-            <input type="datetime-local" step="60" class="ci ssa-dt" title="基准时刻（按显示时区；晚于此刻的按此刻）" :value="refVal" @input="refDraft = $event.target.value" @blur="refCommit" @keyup.enter="refCommit" />
+            <WallTimeInput :tz="tzMode" step="60" class="ci ssa-dt" title="基准时刻（按显示时区；晚于此刻的按此刻）" :value="refVal" @commit="refCommit" />
           </div>
           <div class="srow"><label title="报告与本窗口里所有时刻的显示时区，也是「指定」时刻的输入时区；统计口径不随它变（按 UTC 日历日）">显示时区</label>
             <TzPicker v-model="tzMode" class="ssa-tz" title="本机 / UTC / UTC±N">

@@ -9,6 +9,7 @@
 //
 // 规则表格式（tzRules.json）：{ v, zones: [名], data: [[off0, dst0, Δt1, off1, dst1, Δt2, …]], foot: [脚注串], fs: [脚注生效时刻] }
 //   首段是 1970-01-01 时所处状态（起点 −∞）；Δt 为相邻跃迁的秒差（第一个 Δt 是自 1970 起的绝对秒）；off / dst 单位分钟。
+import data from './tz/tzRules.json' with { type: 'json' }
 import { parsePosixTz, posixAt, posixStdBase } from './tzPosix.js'
 
 let R = null
@@ -31,13 +32,9 @@ export function setRules(json) {
   return R
 }
 
-// 规则表懒加载（★ 不带 with { type: 'json' }：dev 期浏览器按 MIME 核对导入属性会整个拒掉）
-let loading = null
-export function loadRules() {
-  if (R) return Promise.resolve(R)
-  if (!loading) loading = import('./tz/tzRules.json').then((m) => setRules(m.default || m))
-  return loading
-}
+// 时间轴在地图加载前就需要恢复地区档。共用同一份规则，保留图层的异步入口。
+export function ensureRules() { return R || setRules(data) }
+export async function loadRules() { return ensureRules() }
 
 export const rulesReady = () => !!R
 export const rulesVersion = () => (R ? R.v : '')

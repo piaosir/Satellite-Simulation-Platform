@@ -130,13 +130,13 @@ const SITE = {
   ok('★ 目标低于 A(5%) → state=below，不返回边界冒充可用度',
     below.state === 'below' && below.availability === null && below.bounds.pctMax === 5,
     `(A(5%)=${a5.toFixed(4)} dB)`);
-  const a0 = core.calculateRainAttenuation(Object.assign({}, SITE, { availability: 99.999 })).rainAtten;
+  const a0 = core.calculateRainAttenuation(Object.assign({}, SITE, { availability: 99.99999 })).rainAtten;
   const above = RA.solveAvailabilityForAtten(SITE, a0 * 2);
-  ok('目标高于 A(0.001%) → state=above，不外推',
-    above.state === 'above' && above.availability === null && above.bounds.pctMin === 0.001);
+  ok('目标高于 A(0.00001%) → state=above，不再外推',
+    above.state === 'above' && above.availability === null && above.bounds.pctMin === 0.00001);
   ok('域外门限有告警', below.warn.includes('belowRange') && above.warn.includes('aboveRange'));
   for (const target of ['rainAtten', 'totalAtten', 'dnd']) {
-    for (const availability of target === 'rainAtten' ? [95, 99.999] : [50, 70, 90, 95, 99.999]) {
+    for (const availability of [...(target === 'rainAtten' ? [95] : [50, 70, 90, 95]), 99.999, 99.9999, 99.99999]) {
       const direct = RA.calculateRainAttenuation({ ...SITE, availability });
       const solved = RA.solveAvailabilityForAtten(SITE, direct[target], { target });
       ok(target + ' 边界正反解 ' + availability, solved.state === 'ok' && Math.abs(solved.availability - availability) < 1e-5);
@@ -151,17 +151,17 @@ const SITE = {
     ok(target + ' 的 5% 间断无伪根', left > right && gap.state === 'err');
   }
 }
-// ④ A(p) 在定义域内单调（GEO 路径），且反解不越出 [0.001, 5]
+// ④ 含工程外推区，反解不越出 [0.00001, 5]
 {
   let mono = true, prev = Infinity;
   for (let i = 0; i <= 200; i++) {
-    const pct = 0.001 * Math.pow(5000, i / 200);
+    const pct = 0.00001 * Math.pow(500000, i / 200);
     const a = core.calculateRainAttenuation(Object.assign({}, SITE, { availability: 100 - pct })).rainAtten;
     if (a > prev + 1e-12) mono = false;
     prev = a;
   }
-  ok('GEO 路径 A(p) 在 [0.001%, 5%] 上单调递减', mono);
-  ok('PCT 定义域常数与 P.618-14 式(8) 一致', RA.PCT_MIN === 0.001 && RA.PCT_MAX === 5);
+  ok('GEO 路径 A(p) 在 [0.00001%, 5%] 上单调递减', mono);
+  ok('工程可用度上限七个九', RA.PCT_MIN === 0.00001 && RA.PCT_MAX === 5);
 }
 // ⑤ 无雨算例：A(p) 是平的，不能给一个假的可用度
 {

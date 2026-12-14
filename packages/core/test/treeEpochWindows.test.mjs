@@ -141,7 +141,7 @@ for (const [name, text] of [['NGSO', NGSO], ['再生式', REGEN], ['端到端', 
   ok(/import \{[^}]*\bresolveGeoT0ISO\b[^}]*\} from '\.\.\/shared\/geoT0\.js'/.test(text) && text.includes("const geoT0Mode = ref('scene')"), `${name} 起点缺省档＝时间轴`)
   ok(!/t0ISO = new Date\(\)\.toISOString\(\)|return new Date\(\)\.toISOString\(\)/.test(text), `${name} 不再以系统钟作搜索起点`)
 }
-ok(ISL.includes("function nowT0() { t0Local.value = inputText(sceneNowMs(), 'local') }"), '星间距离工具「此刻」＝场景时刻')
+ok(ISL.includes("function nowT0() { origin.value = Math.floor(sceneNowMs()/60000)*60000 }"), '星间距离工具「此刻」＝场景时刻')
 ok(!/new Date\(\)/.test(ISL), '星间距离工具不再取系统钟（含起点留空的兜底）')
 // 星间几何：手动圆轨道历元钉到本批 t0（主进程 _islNode 缺历元按计算那一刻补，与时间轴 t0 不同步）
 const rIsl = REGEN.split('\n').filter((l) => l.includes('api.linkBudget.islGeometry('))
@@ -152,7 +152,7 @@ ok(ngp.includes('const startMs = ngso.startIso ? Date.parse(ngso.startIso) : sce
 ok(ngp.includes('epoch: ngso.startIso || new Date(startMs).toISOString()'), '干扰分析 walker 设计历元与起点同一刻')
 ok(!/Date\.now\(\)|new Date\(\)\./.test(ngp.replace(/\/\/.*$/gm, '')), '干扰分析 NGSO 载荷里没有系统钟（注释除外）')
 for (const [name, text] of [['对地性能表', GPW], ['气象指标表', MET]]) {
-  ok(text.includes("const sceneBaseMs = () => { const t = Number(st.nowMs); return Number.isFinite(t) && t > 0 ? t : sceneNowMs() }"), `${name}：日期基准＝宿主 nowMs > 场景时刻镜像`)
+  ok(text.includes("const sceneBaseMs = () => { const t = Number(st.nowMs); return Number.isFinite(t) && st.nowMs != null ? t : sceneNowMs() }"), `${name}：日期基准＝宿主 nowMs > 场景时刻镜像`)
   ok(!/parseTzText\([^)]*Date\.now\(\)\)/.test(text), `${name}：只敲时分不再落在系统今天`)
   // parseTzText 的基准缺省会隐式落到 Date.now()（tzText.js）：每处调用都得显式给场景基准（行内已有时刻的沿用该行那天）
   const calls = text.split('\n').filter((l) => l.includes('parseTzText(') && !/^\s*import /.test(l))

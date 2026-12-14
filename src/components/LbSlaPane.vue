@@ -14,7 +14,7 @@
 // var(--font-ui)（设置 → 界面字体），不走报告那条衬线栈：这是填条款的界面，不是交付文档。
 import { computed } from 'vue'
 import NumBox from './NumBox.vue'
-import { slaRows, fixed, worstMonthAvail, MIN_PER_YEAR, MIN_PER_MONTH } from '../shared/lbSla.js'
+import { slaRows, fixed, scanAvailability, MIN_PER_YEAR, MIN_PER_MONTH } from '../shared/lbSla.js'
 import { fmtQtyParts } from '../shared/adaptUnits.js'
 
 const props = defineProps({
@@ -80,7 +80,7 @@ const eqFactor = computed(() => {
 const compOf = (r) => {
   const t = parseFloat(r && r.tier)
   if (!isFinite(t)) return NaN
-  const base = monthly.value ? worstMonthAvail(t) : t
+  const base = scanAvailability(r, monthly.value)
   return base === null ? NaN : base * eqFactor.value
 }
 const periodMin = computed(() => (monthly.value ? MIN_PER_MONTH : MIN_PER_YEAR))

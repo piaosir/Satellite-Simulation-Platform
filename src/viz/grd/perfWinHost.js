@@ -171,13 +171,13 @@ export function createPerfWinHost(D) {
     }
   }
   function polygonsSnap() {
-    return (D.polygons?.() || []).map(pg => ({ id: pg.id, name: pg.name || 'Polygon', color: pg.color, n: pg.pts.length }))
+    return (D.polygons?.() || []).map(pg => ({ id: pg.id, name: pg.name || byLang('未命名多边形', 'Unnamed polygon'), color: pg.color, n: pg.pts.length }))
   }
   function groundCtxSnap(key) {
     const ctx = D.grd.getPerfContext(antennaOf(key))
     if (!ctx) return { ctx: null, ctxBeams: [] }
     return {
-      ctx: { key, satName: ctx.satName, antName: ctx.antName, beams: ctx.beams.length, satNo: ctx.satNo, antNo: ctx.antNo },
+      ctx: { key, pol: ctx.settings?.pol, satName: ctx.satName, antName: ctx.antName, beams: ctx.beams.length, satNo: ctx.satNo, antNo: ctx.antNo },
       ctxBeams: ctx.beams.map((b) => ({ bi: b.bi, seq: b.seq || b.bi + 1, name: b.name, peakDb: b.peakDb }))
     }
   }
@@ -294,6 +294,15 @@ export function createPerfWinHost(D) {
     const key = w.key, p = m.payload
     switch (m.type) {
       case 'ready': w.ready = true; pushGroundFull(w); break
+      case 'locate': D.locate?.(p); break
+      case 'statistics': {
+        const ctx = D.grd.getPerfContext(antennaOf(key))
+        const opts = { ...D.perf.getOpts(key), filterOn: false }
+        const stations = D.perf.stationsOf(key)
+        const ca = ctxAtOf(ctx, stations, opts)
+        reply(w.id, m.reqId, D.perf.computeRows(ctx, opts, stations, ca?.at).rows)
+        break
+      }
       case 'stations': D.perf.setStationsOf(key, p || []); refreshGround(key); pushBoxes(); break
       case 'opts': D.perf.setOptsOf(key, p || {}); D.perf.rememberOpts(key); refreshGround(key); pushBoxes(); break
       case 'cityGroups':
@@ -303,7 +312,7 @@ export function createPerfWinHost(D) {
       case 'polygonPts': {
         const ids = new Set(p?.ids || [])
         const rows = (D.polygons?.() || []).filter(pg => ids.has(pg.id)).flatMap(pg =>
-          pg.pts.map(([lon, lat], i) => ({ city: (pg.name || 'Polygon') + '#' + (i + 1), lon, lat })))
+          pg.pts.map(([lon, lat], i) => ({ city: (pg.name || byLang('未命名多边形', 'Unnamed polygon')) + '#' + (i + 1), lon, lat })))
         reply(w.id, m.reqId, rows)
         break
       }
@@ -379,7 +388,7 @@ export function createPerfWinHost(D) {
       // 推送 watcher 只绑一次：认领来的窗由宿主补过一次就绪（adopt），窗口自己重载又会再发一次
       case 'ready': if (!w.ready) { w.ready = true; bindShell(w) } pushShellFull(w); refreshShell(key); break
       case 'picks:add': D.satPerf.addTarget(p, key); refreshShell(key); break
-      case 'picks:addMany': { const n = D.satPerf.addTargets(p || [], key); if (!n) push(w.id, { note: '这些卫星都已在目标卫星列表里' }); refreshShell(key); break }
+      case 'picks:addMany': { const n = D.satPerf.addTargets(p || [], key); if (!n) push(w.id, { note: '所选卫星均已在目标列表中。' }); refreshShell(key); break }
       case 'picks:remove': D.satPerf.removeTarget(p && p.id, key); refreshShell(key); break
       case 'picks:removeMany': D.satPerf.removeTargets(p, key); refreshShell(key); break   // { ids } 来自名单表、{ keys } 来自结果表
       case 'picks:clear': D.satPerf.clearTargets(key); refreshShell(key); break

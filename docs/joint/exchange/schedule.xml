@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<simpleSchedule xmlns="urn:ccsds:schema:cssm:1.0.0">
+  <simpleScheduleHeader originatingOrganization="TEST" generationTime="2026-229T00:00:00Z" version="1" status="TEST" inclusionType="OVERLAP_INCLUSION"/>
+  <scheduledPackage scheduledPackageId="PKG-A" user="ISS">
+    <scheduledActivity scheduledActivityId="ACT-1" activityStatus="TENTATIVE" siteRef="Relay-A" apertureRef="AP-1" beginningOfTrack="2026-230T23:59:57.000Z" endOfTrack="2026-231T00:01:10.155Z">
+      <serviceInfo serviceType="TELEMETRY" frequencyBand="S-NE"/>
+    </scheduledActivity>
+  </scheduledPackage>
+</simpleSchedule>

@@ -73,7 +73,7 @@ console.log('\n=== instantAtten：瞬时衰减 ===');
 // 基准算例：北京站、Ku 12.5 GHz 圆极化、GEO 110.5°E、中雨 12 mm/h
 const BASE = {
   lat: 39.9042, lon: 116.4074, altKm: 0.045, freq: 12.5, pol: 'C', satLon: 110.5,
-  diameter: 3.7, efficiency: 60, cloudMode: 'p840', cloudP: 1
+  diameter: 3.7, efficiency: 60, cloudMode: 'measured', cloudLKgM2: 0.32
 };
 const M_RAIN = { t: 0, kind: 'obs', tC: 24, pMslHpa: 1004, rh: 0.88, rainMmH: 12, precipType: 'rain', cloud: 0.95, src: 'test' };
 const M_DRY = { t: 0, kind: 'obs', tC: 24, pMslHpa: 1004, rh: 0.45, rainMmH: 0, precipType: 'none', cloud: 0.1, src: 'test' };
@@ -87,17 +87,19 @@ ok('气体 / 雨 / 云 / 合计均为有限正数',
   rRain.gasDb > 0 && rRain.rainDb > 0 && rRain.cloudDb >= 0 && rRain.totalDb > 0);
 ok('合计 = 气体 + 云 + 雨（闪烁不并入，它是起伏不是台阶）',
   Math.abs(rRain.totalDb - (rRain.gasDb + rRain.cloudDb + rRain.rainDb)) < 1e-9);
-ok('闪烁给 σ 与 1% 深度两个数，且 A(1%) = 3σ',
-  Math.abs(rRain.scintDb1pct - 3 * rRain.scintSigmaDb) < 1e-9);
+const monthly = inst.computeInstant({...BASE, met:M_RAIN, meanNwet:42});
+ok('月均湿项输入下 A(1%) = 3σ', monthly.scintSigmaDb > 0 &&
+  Math.abs(monthly.scintDb1pct - 3 * monthly.scintSigmaDb) < 1e-9);
 
 const instant = (opts) => inst.computeInstant({ ...BASE, met: M_RAIN, ...opts });
 ok('海拔留空查图', instant({ altKm: '' }).altKm === core.geoAutoFill(BASE.lat, BASE.lon).altitude / 1000);
 ok('海拔显式零优先', instant({ altKm: 0 }).altKm === 0);
 ok('P.676 附件二频率超域不返回伪值', instant({ freq: 351 }).gasDb === null);
-const rawCloud = instant({ cloudP: 0.1 });
-approx('P.840-9 直接查询 0.1% 档', rawCloud.cloudDb, 0.20199361590170248, 1e-10);
-ok('P.840 0.1% 不封顶到 1%', rawCloud.cloudDb > rRain.cloudDb);
-for (const opts of [{ cloudP: 0.005 }, { cloudMode: 'measured' }, { cloudMode: 'manual', cloudLKgM2: -1 }]) {
+const rawCloud = instant({ cloudMode:'p840', cloudP: 0.1 });
+ok('统计云衰仅供分项对照', rawCloud.totalDb === null);
+approx('P.840-9 直接查询 0.1% 档', rawCloud.cloudDb, lc.calculateCloudAttenuation(BASE.freq, rawCloud.elevation, 0.1, BASE.lat, BASE.lon), 1e-10);
+ok('P.840 0.1% 不封顶到 1%', rawCloud.cloudDb > instant({cloudMode:'p840',cloudP:1}).cloudDb);
+for (const opts of [{ cloudMode:'p840', cloudP: 0.005 }, { cloudMode: 'measured', cloudLKgM2: null }, { cloudMode: 'manual', cloudLKgM2: -1 }]) {
   const r = instant(opts);
   ok('云衰输入缺失或超域 ' + JSON.stringify(opts), r.cloudDb === null && r.totalDb === null);
 }
@@ -106,7 +108,7 @@ ok('实测无云', clearCloud.cloudDb === 0 && clearCloud.totalDb === clearCloud
 const low = instant({ elevation: 3 });
 ok('低仰角缺参不返回虚假 σ、云衰或合计', low.gasDb > 0 && low.scintDb1pct === null &&
   low.scintSigmaDb === null && low.cloudDb === null && low.totalDb === null);
-const shallow = instant({ elevation: 3, pL: 3, waterFraction: 0 });
+const shallow = instant({ meanNwet:42, elevation: 3, pL: 3, waterFraction: 0 });
 ok('低仰角闪烁没有高仰角 σ', shallow.scintDb1pct > 0 && shallow.scintSigmaDb === null);
 const noHumidity = instant({ met: { ...M_RAIN, rh: null } });
 ok('气象数据缺失不替入气候值', noHumidity.gasDb === null && noHumidity.scintSigmaDb === null && noHumidity.totalDb === null);
@@ -136,22 +138,8 @@ ok('无雨：雨衰为 0、气体项仍有值', rDry.rainDb === 0 && rDry.gasDb 
 const pUni = inst.computeInstant({ ...BASE, met: M_RAIN, pathModel: 'uniform' });
 const p618 = inst.computeInstant({ ...BASE, met: M_RAIN, pathModel: 'p618' });
 ok('uniform 的有效路径 = 雨层斜路径 L_s', Math.abs(pUni.leffKm - pUni.Ls) < 1e-9);
-ok('p618 档与 uniform 不同且被告警标注为口径外用',
-  Math.abs(p618.rainDb - pUni.rainDb) > 1e-6 && p618.warn.some((w) => /口径外用/.test(w)),
-  `uniform=${pUni.rainDb.toFixed(2)} p618=${p618.rainDb.toFixed(2)} dB`);
-
-// ★ 回归钉：P.618 的 v0.01 **不是**单向折减 —— 小雨抬高、大雨压低，故 p618 档在两个方向上都不是界。
-//   这条断言把这个事实钉住：将来谁把 p618 改成缺省档，或据此宣称「保守」，测试会立刻拦下。
-const pLight = inst.computeInstant({ ...BASE, met: { ...M_RAIN, rainMmH: 5 }, pathModel: 'p618' });
-const uLight = inst.computeInstant({ ...BASE, met: { ...M_RAIN, rainMmH: 5 }, pathModel: 'uniform' });
-const pHeavy = inst.computeInstant({ ...BASE, met: { ...M_RAIN, rainMmH: 80 }, pathModel: 'p618' });
-const uHeavy = inst.computeInstant({ ...BASE, met: { ...M_RAIN, rainMmH: 80 }, pathModel: 'uniform' });
-ok('p618 在小雨时反而抬高（v0.01 > 1），大雨时才压低 —— 两个方向都不是界',
-  pLight.rainDb > uLight.rainDb && pHeavy.rainDb < uHeavy.rainDb,
-  `5 mm/h: ${uLight.rainDb.toFixed(2)}→${pLight.rainDb.toFixed(2)} dB（×${(pLight.leffKm / uLight.leffKm).toFixed(2)}）；` +
-  `80 mm/h: ${uHeavy.rainDb.toFixed(2)}→${pHeavy.rainDb.toFixed(2)} dB（×${(pHeavy.leffKm / uHeavy.leffKm).toFixed(2)}）`);
-ok('p618 的告警里带上实测的 L_eff/L_s 比值（让人一眼看出方向）',
-  pLight.warn.some((w) => /L_eff\/L_s/.test(w)));
+ok('历史 p618 输入迁移到瞬时均匀雨强路径并告警',
+  p618.pathModel === 'uniform' && p618.rainDb === pUni.rainDb && p618.warn.some(w => /均匀雨强/.test(w)));
 
 const LEFF = 3.0;
 const pMan = inst.computeInstant({ ...BASE, met: M_RAIN, pathModel: 'manual', leffKm: LEFF });
@@ -185,11 +173,9 @@ const rHumid = inst.computeInstant({ ...BASE, met: { ...M_DRY, rh: 0.95 } });
 ok('湿度 0.45 → 0.95：气体吸收单调增', rHumid.gasDb > rDry.gasDb,
   `${rDry.gasDb.toFixed(3)} → ${rHumid.gasDb.toFixed(3)} dB`);
 
-// 实测 Nwet 与固定对照值的差异
+ok('瞬时 Nwet 不替代长期平均值', rRain.scintDb1pct === null && rRain.scintSigmaDb === null);
 const scint42 = lc.calculateScintillationFading(BASE.freq, rRain.elevation, BASE.diameter, 99, 0.6, 42);
-ok('闪烁用实测 N_wet 而非写死的 42',
-  Math.abs(rRain.scintDb1pct - scint42) > 1e-6,
-  `实测 N_wet=${rRain.nWet.toFixed(1)} → ${rRain.scintDb1pct.toFixed(4)} dB；对照 42 → ${scint42.toFixed(4)} dB`);
+approx('显式月均 Nwet 进入闪烁计算',instant({meanNwet:42}).scintDb1pct,scint42,1e-10);
 
 // 仰角 ≤ 0：该点对这颗星没有链路，必须报错而不是画成 0 dB
 const rBelow = inst.computeInstant({ ...BASE, lat: -60, lon: -60, met: M_RAIN });
@@ -232,11 +218,10 @@ approx('星下点正上方仰角 90°', zen.elevation, 90, 1e-9);
 approx('星下点正上方斜距 = 轨道高度', zen.rangeKm, 550, 1e-9);
 
 // 两条几何刻意不互相折算：GEO 闭式（球面）与通用式（椭球）差 0.03° 量级。
-// 这条断言钉住的是「差得很小、但确实不同」——哪天有人把 satLon 折成星下点走通用式，这里会亮。
 const geoClosed = lc.calculateSatelliteAngle(39.9042, 116.4074, 110.5).elevation;
 const geoWgs = inst.lookAngles({ lat: 39.9042, lon: 116.4074, altKm: 0 }, inst.geoSatPos(110.5)).elevation;
-ok('GEO 闭式与 WGS-84 通用式同量级但不相等（两套几何，不互相折算）',
-  Math.abs(geoClosed - geoWgs) > 1e-4 && Math.abs(geoClosed - geoWgs) < 0.1,
+ok('GEO 与 WGS-84 通用式一致',
+  Math.abs(geoClosed - geoWgs) < 1e-10,
   `闭式 ${geoClosed.toFixed(4)}° vs 椭球 ${geoWgs.toFixed(4)}°`);
 
 // computeInstant 认 satPos：LEO 目标同样算得出衰减，且与「直接填仰角」逐位相同

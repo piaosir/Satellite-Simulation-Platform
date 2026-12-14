@@ -87,6 +87,12 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const MONTH_IX = {}
 MONTHS.forEach(function (m, i) { MONTH_IX[m.toUpperCase()] = i })
 
+// Date.UTC 会接受 2 月 31 日、25:00 等输入并自动进位。外部轨道时标须先校验。
+function validCalendar(y, m, d, h, min, s) {
+  return m >= 1 && m <= 12 && d >= 1 && d <= new Date(Date.UTC(y, m, 0)).getUTCDate() &&
+    h >= 0 && h < 24 && min >= 0 && min < 60 && s >= 0 && s < 60
+}
+
 // STK UTCG：dd mmm yyyy hh:mm:ss.sss（日可 1-2 位、秒小数位任意；月份英文三字母大小写不敏感）
 function parseUtcg(s) {
   const m = /^\s*(\d{1,2})\s+([A-Za-z]{3})[A-Za-z]*\s+(\d{4})\s+(\d{1,2}):(\d{1,2}):(\d{1,2}(?:\.\d+)?)\s*$/.exec(String(s == null ? '' : s))
@@ -94,6 +100,7 @@ function parseUtcg(s) {
   const mon = MONTH_IX[m[2].toUpperCase()]
   if (mon === undefined) return NaN
   const sec = parseFloat(m[6])
+  if (!validCalendar(+m[3], mon + 1, +m[1], +m[4], +m[5], sec)) return NaN
   return Date.UTC(+m[3], mon, +m[1], +m[4], +m[5], 0) + sec * 1000
 }
 // 年积日：yyyy-dddThh:mm:ss.sss（CCSDS 502.0-B 与 OEM 里明文允许的另一种历元写法）。
@@ -106,6 +113,7 @@ function parseIsoDoy(s) {
   const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0
   if (ddd < 1 || ddd > (leap ? 366 : 365)) return NaN
   const sec = m[5] === undefined ? 0 : parseFloat(m[5])
+  if (+m[3] > 23 || +m[4] > 59 || sec >= 60) return NaN
   return Date.UTC(y, 0, 1, +(m[3] || 0), +(m[4] || 0), 0) + (ddd - 1) * DAY_MS + sec * 1000
 }
 // ISO-YMD：yyyy-mm-ddThh:mm:ss.sss（T 可为空格，尾部 Z 可有可无；一律按所在时标读，不做时区偏移）。
@@ -114,11 +122,12 @@ function parseIsoYmd(s) {
   const m = /^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{1,2})(?::(\d{1,2}(?:\.\d+)?))?)?\s*Z?\s*$/.exec(String(s == null ? '' : s))
   if (!m) return parseIsoDoy(s)
   const sec = m[6] === undefined ? 0 : parseFloat(m[6])
+  if (!validCalendar(+m[1], +m[2], +m[3], +(m[4] || 0), +(m[5] || 0), sec)) return NaN
   return Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), 0) + sec * 1000
 }
 // 儒略日按数字解
 function parseJDate(s) {
-  const v = parseFloat(String(s == null ? '' : s).trim())
+  const v = Number(String(s == null ? '' : s).trim() || NaN)
   return Number.isFinite(v) ? msFromJd(v) : NaN
 }
 
@@ -129,7 +138,7 @@ function parseTimeToken(tok, format, epochMs) {
   const s = String(tok == null ? '' : tok).trim()
   switch (f) {
     case 'EPSEC': {
-      const v = parseFloat(s)
+      const v = Number(s || NaN)
       return Number.isFinite(v) && Number.isFinite(epochMs) ? epochMs + v * 1000 : NaN
     }
     case 'UTCG': return parseUtcg(s)
@@ -139,6 +148,7 @@ function parseTimeToken(tok, format, epochMs) {
       const m = /^(\d{2})(\d{3})(?:\.(\d+))?$/.exec(s)
       if (!m) return NaN
       const yr = +m[1] < 57 ? 2000 + +m[1] : 1900 + +m[1]
+      if (!Number.isFinite(parseIsoDoy(yr + '-' + m[2]))) return NaN
       const frac = m[3] ? parseFloat('0.' + m[3]) : 0
       return Date.UTC(yr, 0, 1) + ((+m[2]) - 1 + frac) * DAY_MS
     }
@@ -152,7 +162,7 @@ function parseEpochLoose(s) {
   if (Number.isFinite(v)) return v
   v = parseUtcg(txt)
   if (Number.isFinite(v)) return v
-  const n = parseFloat(txt)
+  const n = Number(txt)
   return Number.isFinite(n) && n > 2e6 ? msFromJd(n) : NaN
 }
 
@@ -195,7 +205,7 @@ module.exports = {
   LEAP_SECONDS, SYSTEMS, TT_MINUS_TAI, TAI_MINUS_GPS, GPS_EPOCH_MS, WEEK_MS, MONTHS, DAY_MS,
   taiMinusUtc, utcMsFrom, msInSystem,
   jdFromMs, msFromJd, julianCenturiesTT,
-  parseUtcg, parseIsoYmd, parseIsoDoy, parseJDate, parseTimeToken, parseEpochLoose,
+  validCalendar, parseUtcg, parseIsoYmd, parseIsoDoy, parseJDate, parseTimeToken, parseEpochLoose,
   gpsWeekSecToUtcMs, unrollGpsWeek,
   formatUtcg, formatCcsds
 }

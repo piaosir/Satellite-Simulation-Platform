@@ -487,6 +487,11 @@ contextBridge.exposeInMainWorld('api', {
   onPfdProgress: (cb) => subscribe('pfd:progress', (_e, p) => cb(p)),
   // 批量落盘到一个目录（mask 分文件 + 参数存档）
   exportFiles: (payload) => ipcRenderer.invoke('file:saveMany', payload),
+  coverageBatch: {
+    begin: opts => ipcRenderer.invoke('coverageBatch:begin', opts),
+    write: (token, stem, bytes) => ipcRenderer.invoke('coverageBatch:write', token, stem, bytes),
+    end: token => ipcRenderer.invoke('coverageBatch:end', token)
+  },
   pdfFonts: () => ipcRenderer.invoke('font:pdf'),
   adm: {
     // 行政边界包（resources/adm）：lvl=1|2、iso=ISO3；没有该国的包返回 null

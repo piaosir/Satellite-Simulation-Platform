@@ -51,7 +51,13 @@ function parseSp3(text) {
   const declaredEpochs = colNum(lines[0], 32, 39)
   const coordSys = (lines[0].slice(46, 51) || '').trim()
 
-  let timeSys = 'GPS', timeSysSeen = false
+  // 已知地固实现。部分文件把坐标系书写成较长的 ITRF20xx，按完整字段检查。
+  const frame = lines[0].slice(46).trim().split(/\s+/)[0]
+  if (!/^(?:IG[Sb]\d{2}|ITRF(?:\d{2}|\d{4})?|ITR\d{2}|WGS84|PZ90|CGCS2000|GTRF|ECEF)$/i.test(frame)) {
+    errors.push('SP3 第 1 行坐标系不受支持 ' + (frame || '(缺)'))
+  }
+  if (!/^#[cd][PV]/.test(lines[0])) errors.push('SP3 第 1 行缺少 P/V 标志')
+  let timeSys = '', timeSysSeen = false, intervalMs = 0, index = 0, precision = 0, scale = ''
   const ids = []
   const rows = new Map()          // 卫星 id -> [{ ms, x, y, z, vx, vy, vz, hasV }]
   let epochMs = NaN, dropped = 0, badClock = 0
@@ -62,7 +68,7 @@ function parseSp3(text) {
     if (/^EOF/.test(line)) break
     const h2 = line.slice(0, 2)
 
-    if (h2 === '##') continue                       // GPS 周 / 周内秒 / 间隔 / MJD：时刻以 * 行为准
+    if (h2 === '##') { intervalMs = Number(line.trim().split(/\s+/)[3]) * 1000; continue }
     if (h2 === '++') continue                       // 精度指数
     if (line[0] === '+') {                          // 卫星表（c 固定 5 行、d 不定行）
       const m = line.slice(9).match(/[A-Z]\d{2}/g) || []
@@ -73,8 +79,8 @@ function parseSp3(text) {
       const tok = (line.slice(9, 12) || '').trim().toUpperCase()
       if (tok && !timeSysSeen) {
         timeSysSeen = true
-        if (SP3_TIME[tok]) timeSys = SP3_TIME[tok]
-        else warnings.push('未知时间系统 ' + tok + '，按 GPS 处理')
+        if (SP3_TIME[tok]) { timeSys = SP3_TIME[tok]; scale = tok }
+        else errors.push('SP3 第 ' + (li + 1) + ' 行时间系统不受支持 ' + tok)
       }
       continue
     }
@@ -83,12 +89,18 @@ function parseSp3(text) {
     if (h2 === 'EP' || h2 === 'EV') continue        // 标准差 / 相关性记录
 
     if (line[0] === '*') {                          // 历元：*  yyyy mm dd hh mm ss.ssssssss
-      const f = line.slice(1).trim().split(/\s+/).map(Number)
-      if (f.length < 6 || f.slice(0, 6).some((x) => !Number.isFinite(x))) {
+      if (!timeSys) {
+        if (!timeSysSeen) errors.push('SP3 缺少 %c 时间系统')
+        return { sats: [], errors, warnings }
+      }
+      const cols = line.slice(1).trim().split(/\s+/), f = cols.map(Number)
+      index++
+      if (f.length < 6 || !f.slice(0, 5).every(Number.isInteger) || !T.validCalendar(...f)) {
         warnings.push('第 ' + (li + 1) + ' 行历元无法解析，其后的记录一并跳过')
         epochMs = NaN
         continue
       }
+      precision = Math.max(precision, (cols[5].split('.')[1] || '').length)
       const read = Date.UTC(f[0], f[1] - 1, f[2], f[3], f[4], 0) + f[5] * 1000
       epochMs = T.utcMsFrom({ system: timeSys, ms: read })
       continue
@@ -111,7 +123,7 @@ function parseSp3(text) {
         if (x === 0 && y === 0 && z === 0) { dropped++; continue }
         const clk = colNum(line, 46, 60)
         if (Number.isFinite(clk) && Math.abs(clk - SP3_BAD_CLOCK) < 1e-6) badClock++
-        arr.push({ ms: epochMs, x, y, z, vx: 0, vy: 0, vz: 0, hasV: false })
+        arr.push({ ms: epochMs, index, x, y, z, vx: 0, vy: 0, vz: 0, hasV: false })
       } else {
         // V 行是 dm/s（÷1e4 → km/s），总跟在同一颗星的 P 行之后
         const last = arr[arr.length - 1]
@@ -120,6 +132,7 @@ function parseSp3(text) {
     }
   }
 
+  if (errors.length) return { sats: [], errors, warnings }
   if (!rows.size) { errors.push('SP3 里没有可用的位置记录'); return { sats: [], errors, warnings } }
   if (dropped) warnings.push('剔除 ' + dropped + ' 个缺样本（位置哨兵 0.000000 或数值无效）')
   if (badClock) warnings.push(badClock + ' 个历元的钟差是 999999.999999（无数据）；本平台不用钟差，不影响轨道')
@@ -141,16 +154,31 @@ function parseSp3(text) {
     const t = new Float64Array(n), p = new Float64Array(3 * n)
     const withV = hasVelFlag && arr.every((r) => r.hasV)
     const v = withV ? new Float64Array(3 * n) : null
+    // 分星切断缺测。既处理单颗星的哨兵或漏行，也处理整个文件缺历元。
+    const spans = [], gaps = []
+    let first = arr[0].ms
     for (let i = 0; i < n; i++) {
       t[i] = arr[i].ms
+      if (i && t[i] <= t[i - 1]) { errors.push(id + ' 存在重复或逆序历元 ' + t[i]); break }
+      if (i && (arr[i].index !== arr[i - 1].index + 1 || (intervalMs > 0 && t[i] - t[i - 1] > intervalMs * 1.5))) {
+        spans.push([first, t[i - 1]])
+        gaps.push({ t0: t[i - 1], t1: t[i], dtS: (t[i] - t[i - 1]) / 1000, split: true })
+        first = t[i]
+      }
       p[3 * i] = arr[i].x; p[3 * i + 1] = arr[i].y; p[3 * i + 2] = arr[i].z
       if (v) { v[3 * i] = arr[i].vx; v[3 * i + 1] = arr[i].vy; v[3 * i + 2] = arr[i].vz }
+    }
+    if (errors.length) return { sats: [], errors, warnings }
+    if (spans.length) {
+      spans.push([first, t[n - 1]])
+      warnings.push(id + ' 缺测区间 ' + gaps.length + ' 段')
     }
     sats.push({
       name: prnName(id), objectId: id, frame: 'FIXED', timeSystem: timeSys,
       interp: { method: 'lagrange', samples: Math.min(10, n) },
-      t, p, v, spans: null,
-      meta: { sp3Version: version, coordSys, prn: id, system: SP3_SYS[id[0]] || '' }
+      t, p, v, spans: spans.length ? spans : null,
+      meta: { sp3Version: version, coordSys, prn: id, system: SP3_SYS[id[0]] || '',
+        gaps, timeScale: scale, unitPos: 'km', unitVel: withV ? 'dm/s' : '', sourceTimeDigits: precision }
     })
   }
   if (!sats.length) errors.push('SP3 里每颗星的有效历元都不足 2 个')

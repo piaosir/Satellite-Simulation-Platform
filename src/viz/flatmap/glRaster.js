@@ -113,7 +113,7 @@ export function createGlRaster() {
   let countT = 0, meshKeyT = ''
   let aniso = null, anisoMax = 1
   const tileTexes = new Map()        // 纹理键 -> WebGLTexture（Map 的插入序即 LRU 序）
-  let tileSeq = 0                    // 给 HTMLImageElement 派发的键（祖先片回退时拿不到 (z,r,c)，按图元身份记）
+  // 解码图跨视图共用，纹理只在当前 GL 上下文有效。直接用图元作键，避免重建视图后编号碰撞。
   let skipped = 0                    // 上一次 renderBins 因上传限额没画成的片数
 
   const ATTRS = { alpha: true, premultipliedAlpha: true, antialias: true, preserveDrawingBuffer: false, depth: false, stencil: false }
@@ -167,8 +167,7 @@ export function createGlRaster() {
   // 片纹理：按图元身份取 / 传（祖先片回退时 getTileOrParent 只给图元，拿不到它的 (z,r,c)）。
   // ★ 逐出时【不能】碰到在用的就 break（3D 那条注释）：跳过在用的继续往后扫。
   function tileTexture(img, inUse) {
-    if (!img.__glTileId) img.__glTileId = ++tileSeq
-    const key = img.__glTileId
+    const key = img
     let t = tileTexes.get(key)
     if (t) { tileTexes.delete(key); tileTexes.set(key, t); return t }
     t = gl.createTexture()
@@ -181,13 +180,13 @@ export function createGlRaster() {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-    if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, anisoMax)   // 极区 / 对跖圈压缩极大
+    if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(4, anisoMax))
     gl.generateMipmap(gl.TEXTURE_2D)                                                         // 514² 非 2 的幂：WebGL2 允许
     gl.bindTexture(gl.TEXTURE_2D, null)
     tileTexes.set(key, t)
     if (tileTexes.size > TILE_TEX_LIMIT) {
       let over = tileTexes.size - TILE_TEX_LIMIT
-      for (const k of [...tileTexes.keys()]) {
+      for (const k of tileTexes.keys()) {
         if (over <= 0) break
         if (k === key || (inUse && inUse.has(k))) continue
         gl.deleteTexture(tileTexes.get(k)); tileTexes.delete(k); over--
@@ -282,7 +281,7 @@ export function createGlRaster() {
       // 本帧要用的图元先登记，逐出时跳过它们
       const inUse = new Set()
       const hits = new Array(bins.length)
-      const reg = (img) => { if (img && img.__glTileId) inUse.add(img.__glTileId) }
+      const reg = (img) => { if (img) inUse.add(img) }
       for (let i = 0; i < bins.length; i++) {
         const h = lookup(bins[i]); hits[i] = h
         if (!h) continue
@@ -292,14 +291,13 @@ export function createGlRaster() {
       let uploads = 0
       const getTex = (img) => {
         if (!img) return null
-        const had = !!(img.__glTileId && tileTexes.has(img.__glTileId))
+        const had = tileTexes.has(img)
         if (!had && uploads >= budget) { skipped++; return null }
         const t = tileTexture(img, inUse)
         if (t && !had) uploads++
         return t
       }
       const drawOne = (h, d, t) => {
-        inUse.add(d.img.__glTileId)
         gl.bindTexture(gl.TEXTURE_2D, t)
         gl.uniform2f(uniT.uWin, h.fx, h.fy)
         gl.uniform2f(uniT.uUvOff, d.u0, d.v0)

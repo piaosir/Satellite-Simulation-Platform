@@ -167,6 +167,8 @@ export function toMiniParams(P, { satForm, carrierForm, txStation, rxStation, tx
   const mapPol = (v) => (v === 'L' ? 'LHCP' : v === 'R' ? 'RHCP' : v)
   if (link.uplinkPolarization !== undefined) link.uplinkPolarization = mapPol(link.uplinkPolarization)
   if (link.downlinkPolarization !== undefined) link.downlinkPolarization = mapPol(link.downlinkPolarization)
+  // 小程序的配置格式仍以米存储海拔。
+  for (const k of ['altitude', 'rxAltitude']) if (isNum(link[k])) link[k] = Number(link[k]) * 1000
   return { satParams: sat, linkParams: link, op }
 }
 

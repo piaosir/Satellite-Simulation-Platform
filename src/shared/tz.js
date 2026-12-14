@@ -1,32 +1,21 @@
-// 显示时区 —— 全平台唯一一份口径与格式化。
-//
-// ★ 只改【显示】：Date 内部是 UTC 毫秒数，SGP4 / 晨昏线 / 过境窗口全程走 getUTC*，
-//   换档位不改变任何计算结果（时区不参与任何计算这条已逐功能核实过，勿再重查）。
-//
-// 档位（mode）三种取值，一律由本文件解释，各窗口不再自己判 'utc' / 'local'：
-//   'local'  本机时区 —— 跟 Windows「时间和语言 → 时区」，含夏令时，逐时刻取
-//   'utc'    UTC
-//   数字      相对 UTC 的【固定偏移】(分钟)：480 = UTC+8、−300 = UTC−5
-// ★ 固定档是纯偏移、不是某个国家的时区：不含夏令时、不随日期变化（与 STK 的 UTC offset 同口径）。
-//   要跟夏令时走请选本机档。
-//
-// 取分量与反解一律走这里两个咽喉：
-//   tzParts(ms, mode)                      绝对时刻 → 该档位的墙钟分量
-//   tzToMs(mode, Y, Mo, D, h, mi, s)       该档位的墙钟 → 绝对时刻
-// 自己写 `utc ? getUTCHours() : getHours()` 那种两分支的写法在固定偏移档下必然算错。
+// 显示档只参与墙钟读写。地区存 IANA 名，启动时同步初始化规则，恢复存档无需等地图加载。
+import { ensureRules, zoneIndex, zoneOffset } from '../viz/geo/tzRules.js'
 
+const rules = ensureRules()
+export const TZ_REGIONS = Object.freeze([...rules.zones].sort())
+export const isRegion = mode => zoneIndex(mode) >= 0
 // 可选固定偏移的整点范围（真实存在的时区跨度：UTC−12 ~ UTC+14）
 export const TZ_HOUR_MIN = -12
 export const TZ_HOUR_MAX = 14
 
-export function isFixedTz(mode) { return Number.isFinite(mode) }
+export function isFixedTz(mode) { return Number.isInteger(mode) && mode >= TZ_HOUR_MIN * 60 && mode <= TZ_HOUR_MAX * 60 }
 
 // 存档 / 旧值 → 规范档位。'beijing'（NGSO 老档）折成固定 +8；越界或无法解释时退回 def。
 export function normTzMode(v, def = 'local') {
-  if (v === 'utc' || v === 'local') return v
+  if (v === 'utc' || v === 'local' || isRegion(v)) return v
   if (v === 'beijing') return 480
   const n = Number(v)
-  if (v !== '' && v != null && Number.isFinite(n) && Math.abs(n) <= TZ_HOUR_MAX * 60) return Math.round(n)
+  if ((typeof v === 'number' || (typeof v === 'string' && /^[-+]?\d+$/.test(v))) && isFixedTz(n)) return n || 'utc'
   return def
 }
 
@@ -35,7 +24,9 @@ export function normTzMode(v, def = 'local') {
 export function tzOffMin(mode, ms) {
   if (mode === 'utc') return 0
   if (Number.isFinite(mode)) return mode
-  return -new Date(Number.isFinite(ms) ? ms : Date.now()).getTimezoneOffset()
+  const t = Number.isFinite(ms) ? ms : Date.now()
+  if (isRegion(mode)) return zoneOffset(zoneIndex(mode), t, true)
+  return -new Date(t).getTimezoneOffset()
 }
 
 // 偏移(分钟) → 角标：0→'UTC'、480→'UTC+8'、−330→'UTC−5:30'（负号用 U+2212，与平台读数一致）
@@ -58,27 +49,66 @@ export function tzParts(ms, mode) {
   return { y: d.getUTCFullYear(), mo: d.getUTCMonth() + 1, d: d.getUTCDate(), h: d.getUTCHours(), mi: d.getUTCMinutes(), s: d.getUTCSeconds(), ms: d.getUTCMilliseconds() }
 }
 
-// 该档位的墙钟分量 → 绝对时刻(ms)。
-// 本机档走 new Date(...) 而不是「减偏移」：夏令时切换那两天里同一墙钟的偏移前后不同，
-// 只有构造器认得当地日历（跳过 / 重复的那一小时也由它按平台规则落定）。
-export function tzToMs(mode, Y, Mo, D, h, mi, s) {
-  const y = Number(Y), mo = Number(Mo), d = Number(D)
-  const hh = Number(h) || 0, mm = Number(mi) || 0, ss = Number(s) || 0
-  if (!Number.isFinite(y) || !Number.isFinite(mo) || !Number.isFinite(d)) return NaN
-  if (mode === 'local') return new Date(y, mo - 1, d, hh, mm, ss).getTime()
-  return Date.UTC(y, mo - 1, d, hh, mm, ss) - (mode === 'utc' ? 0 : Number(mode) || 0) * 60000
+
+// 从同一份规则取显式历史段和延伸段的所有可能偏移，供反解和稳定的候选列表共用。
+const zoneOffsets = rules.segs.map(({ off, dst, tz }) => {
+  const set = new Set(off)
+  off.forEach((v, i) => set.add(v - dst[i]))
+  if (tz) { set.add(tz.std.utoff / 60); set.add(tz.dst.utoff / 60) }
+  return [...set]
+})
+export const TZ_OFFSETS = Object.freeze([...new Set([
+  ...Array.from({ length: TZ_HOUR_MAX - TZ_HOUR_MIN + 1 }, (_, i) => (i + TZ_HOUR_MIN) * 60),
+  ...zoneOffsets.flat().filter(isFixedTz)
+])].sort((a, b) => a - b))
+
+export const shortOffset = m => m ? tzOffLabel(m).slice(3) : '0'
+export function parseOffset(text) {
+  const v = String(text).trim().replace(/^UTC/i, '').replace('−', '-')
+  if (/^utc$/i.test(String(text).trim()) || v === '0') return 0
+  const m = /^([+-])(\d{1,2})(?::?(\d{2}))?$/.exec(v)
+  if (!m || +m[3] >= 60) return null
+  const n = (m[1] === '-' ? -1 : 1) * (+m[2] * 60 + Number(m[3] || 0))
+  return isFixedTz(n) ? n || 0 : null
 }
 
-// 时区菜单项：本机 / UTC / UTC−12…UTC+14（跳过 0，UTC 已单列一项）。
-// value 直接就是档位，label 是名字、tag 是偏移角标（本机档的角标随 ms 变）。
+// 按每个候选偏移反推 UTC，再正算核对。无解为跳时，多解为回拨，不能由 Date 代选。
+// 本机取墙钟附近的系统偏移，覆盖半小时切换和整日改历。
+export function wallCandidates(mode, Y, Mo, D, h = 0, mi = 0, s = 0, ms = 0) {
+  const d = new Date(0)
+  d.setUTCFullYear(+Y, Mo - 1, +D)
+  d.setUTCHours(+h, +mi, +s, +ms)
+  const wall = d.getTime()
+  if (!Number.isFinite(wall) || d.getUTCFullYear() !== +Y || d.getUTCMonth() + 1 !== +Mo || d.getUTCDate() !== +D) return []
+  const offsets = mode === 'local'
+    ? new Set([-36,-12,0,12,36].map(hr => tzOffMin(mode, wall + hr * 3600000)))
+    : zoneOffsets[zoneIndex(mode)] || [tzOffMin(mode, wall)]
+  return [...offsets].map(off => wall - off * 60000)
+    .filter(t => t + tzOffMin(mode, t) * 60000 === wall).sort((a, b) => a - b)
+}
+export function tzToMs(mode, ...parts) {
+  const times = wallCandidates(mode, ...parts)
+  return times.length === 1 ? times[0] : NaN
+}
+
+// 日历轴允许日期溢出，跳时日取当地首个存在的刻度。
+export function dayStart(mode, y, mo, day) {
+  const d = new Date(Date.UTC(y, mo - 1, day))
+  for (let i = 0; i <= 1440; i++, d.setUTCMinutes(d.getUTCMinutes()+1)) {
+    const [t] = wallCandidates(mode, d.getUTCFullYear(), d.getUTCMonth()+1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes())
+    if (Number.isFinite(t)) return t
+  }
+  return NaN
+}
+
 export function tzOptions(ms) {
   const out = [
     { value: 'local', label: '本机', tag: tzOffLabel(tzOffMin('local', ms)), fixed: false },
     { value: 'utc', label: 'UTC', tag: '', fixed: false }
   ]
-  for (let h = TZ_HOUR_MIN; h <= TZ_HOUR_MAX; h++) {
+  for (const h of TZ_OFFSETS) {
     if (!h) continue
-    out.push({ value: h * 60, label: tzOffLabel(h * 60), tag: '', fixed: true })
+    out.push({ value: h, label: tzOffLabel(h), tag: '', fixed: true })
   }
   return out
 }

@@ -32,7 +32,28 @@ export const BORDER_DEF = {
   fade: true
 }
 // 经纬网可选间隔（度）。3D 的网格几何按它重建，2D 是画线时的步长。
-export const GRID_STEPS = [5, 10, 15, 30]
+export const GRID_STEPS = [1, 2, 5, 10, 15, 20, 30, 45, 60, 90]
+export const AUTO_GRID_STEPS = [0.1, 0.2, 0.5, ...GRID_STEPS]
+// 0 表示自动。按屏幕比例选档，平移或改变输出分辨率不另选一档。
+export function gridSpacing(step, pxPerDeg) {
+  if (step !== 0) return GRID_STEPS.includes(step) ? step : BORDER_DEF.gridStep
+  return AUTO_GRID_STEPS.find(s => s * pxPerDeg >= 64) || 90
+}
+
+// 经纬线以 0° 为基准，与图框主刻度一致。20°、60° 不整除 90°，不能从南极起算。
+export function gridLatitudes(step) {
+  const n = Math.ceil(90 / step) - 1
+  return Array.from({ length: 2 * n + 1 }, (_, i) => (i - n) * step)
+}
+
+// 旧版图框有自己的间隔和网格开关。优先沿用经纬网，未自定义间隔时接收图框的手选值。
+export function savedGridSettings(style, frame) {
+  const step = style?.gridStep
+  const gridStep = step === 0 || (GRID_STEPS.includes(step) && step !== BORDER_DEF.gridStep)
+    ? step : GRID_STEPS.includes(frame?.step) ? frame.step : BORDER_DEF.gridStep
+  const gridOn = typeof style?.gridOn === 'boolean' ? style.gridOn : frame?.lines !== false
+  return { gridStep, gridOn }
+}
 
 // 线型的【屏幕像素】图案（画-空交替，长度任意）。3D 按相机距离、2D 按缩放各自反推成自身单位 →
 // 任意缩放下虚线视觉周期恒定，且两个视图看起来是同一种线。

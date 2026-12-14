@@ -10,11 +10,21 @@
 //     （ExcelGrid 的回调要当场拿到行数），改完把整份城市列表 / 选项发回宿主。
 //   两处共用同一份代码，口径不会岔开；宿主侧靠 stationsOf / setStationsOf / setOptsOf 逐 key 读写桶，
 //   不再借 activeKey 切表。
+import { kmToMetres, metreHeader } from '../../shared/altitudeUnits.js'
 import { ref, computed } from 'vue'
+import { sourceSatellite, antennaName, satelliteAngles, performanceMetrics, visiblePerfColumns } from './perfColumns.js'
 import { sampleBeamAt, perturbSpacecraft, dirToAzEl, groundLookAngles, axialRatioDb, refinedPeakDb, gridDir } from './coverage.js'
 import { coPolIndexOf, peakTiltRad, xpdAt } from './polKernel.js'   // 极化内核（E-03）：Xpol 的共极化判定 / τ 旋转
 import { cityNameKeys } from '../../shared/cityName.js'   // 城市名反查中英两名都收（英文界面填的是 Beijing）
 import { lonLatPasteKeys } from '../../shared/pasteLonLat.js'
+import { AP_MODEL } from './apertureModel.js'
+
+// Scalar imports may contain zero-padded complex arrays. These do not encode
+// a measured cross component. Analytic Gaussian models are scalar as well.
+export function scalarPattern(meta,beam) {
+  return ['acp4','eutelsat'].includes(meta?.src) || meta?.ncomp === 1 ||
+    !!(beam.an && beam.an.kind !== AP_MODEL)
+}
 
 let _seq = 1
 const newId = () => 'st' + Date.now().toString(36) + (_seq++)
@@ -31,11 +41,11 @@ const num = (v) => { if (v == null) return null; const s = toHalf(v).trim(); if 
 
 // 全列定义（顺序即列序）。num=右对齐数字列，fix=小数位。默认显示集见 defaultOpts。
 const COL_DEFS = [
-  { key: 'no', label: 'No.', w: 44, num: true },
-  { key: 'satNo', label: 'Sat No', w: 52, num: true },
-  { key: 'satName', label: 'Satellite', w: 96 },
-  { key: 'antNo', label: 'Ant No', w: 52, num: true },
-  { key: 'antName', label: 'Antenna', w: 110 },
+  { key: 'no', label: '序号', w: 44, num: true },
+  { key: 'satNo', label: '卫星号', w: 60, num: true },
+  sourceSatellite,
+  { key: 'antNo', label: '天线号', w: 60, num: true },
+  antennaName,
   { key: 'beamNo', label: '波束号', w: 56, num: true },
   { key: 'stationNo', label: '站号', w: 48, num: true },
   { key: 'country', label: '国家', w: 76 },
@@ -44,23 +54,15 @@ const COL_DEFS = [
   // 时间 / 高度（2026-09-24，航迹航点导入带进来，也可手填）：有时刻的行按那一刻的星位 / 指向取值，有高度的行按空中那一点取值。
   // 两列插在经纬度【之前】—— 粘贴解析按「末两列 = 经度、纬度」认坐标，列序不能破
   { key: 'tMs', label: '时间', w: 148, time: true, tip: '经过该点的时刻（显示时区）；有时刻的行按该时刻的星位与指向取值，留空按当前仿真时刻' },
-  { key: 'altM', label: '高度', w: 72, num: true, fix: 0, unit: 'm', tip: '点的大地高（航迹航点为实际高度）；方向图取值与 G/S、S/C 视角都按该高度，留空为地面' },
+  { key: 'altM', label: '高度', w: 84, num: true, fix: 4, unit: 'km', tip: '点的大地高（航迹航点为实际高度）；方向图取值与 G/S、S/C 视角都按该高度，留空为地面' },
   { key: 'lon', label: '经度', w: 128, num: true, fix: 2, unit: '°E', tip: '东经为正，负值表示西经' },
   { key: 'lat', label: '纬度', w: 128, num: true, fix: 2, unit: '°N', tip: '北纬为正，负值表示南纬' },
-  { key: 'scAz', label: 'S/C Az', w: 64, num: true, fix: 2, unit: '°', tip: '卫星（航天器）天线系下、指向该地面点的方位角（boresight=星下点为 0）' },
-  { key: 'scEl', label: 'S/C El', w: 64, num: true, fix: 2, unit: '°', tip: '卫星（航天器）天线系下、指向该地面点的俯仰角（boresight=星下点为 0）' },
-  { key: 'gsAz', label: 'G/S Az', w: 64, num: true, fix: 2, unit: '°', tip: '地球站看卫星的方位角（自正北顺时针 0–360°）' },
-  { key: 'gsEl', label: 'G/S El', w: 64, num: true, fix: 2, unit: '°', tip: '地球站看卫星的仰角（当地水平面以上；<0 表示卫星在地平线下不可见）' },
+  ...satelliteAngles(2),
+  { key: 'gsAz', label: '站端方位角', w: 100, num: true, fix: 2, unit: '°', tip: '从站点看卫星的方位角（G/S Az），从正北顺时针量取' },
+  { key: 'gsEl', label: '站端仰角', w: 90, num: true, fix: 2, unit: '°', tip: '从站点看卫星的仰角（G/S El），低于当地水平面时为负值' },
   { key: 'u', label: 'u', w: 62, num: true, fix: 4 },                    // 方向余弦，无量纲
   { key: 'v', label: 'v', w: 62, num: true, fix: 4 },                    // 方向余弦，无量纲
-  // dir/xpol/slope/ar 的单位从 label 内联改为 unit 字段（单一来源，供表头/复制/选项弹窗统一渲染）
-  { key: 'dir', label: 'Dir', w: 74, num: true, fix: 2, unit: 'dB' },
-  { key: 'param', label: 'Parameter', w: 84, num: true, fix: 2, unit: 'dB' },   // 单位随口径动态（dB/功率/电压），见组件 perfColUnit
-  { key: 'minPt', label: 'Min Pointing', w: 92, num: true, fix: 2, unit: 'dB' },
-  { key: 'maxPt', label: 'Max Pointing', w: 92, num: true, fix: 2, unit: 'dB' },
-  { key: 'xpol', label: 'Xpol C/I', w: 92, num: true, fix: 2, unit: 'dB' },
-  { key: 'slope', label: 'Slope', w: 86, num: true, fix: 2, unit: 'dB/°' },
-  { key: 'ar', label: 'AR', w: 70, num: true, fix: 2, unit: 'dB' }   // 由复场相位算；预置烘焙天线无相位 → 显示 —
+  ...performanceMetrics
 ]
 
 // 列分组（仅供选项弹窗排版）
@@ -68,7 +70,7 @@ const COL_GROUPS = [
   { title: '标识', keys: ['satNo', 'satName', 'antNo', 'antName', 'beamNo', 'stationNo'] },
   { title: '站点', keys: ['country', 'city', 'desig', 'tMs', 'altM', 'lon', 'lat'] },
   { title: '几何', keys: ['scAz', 'scEl', 'gsAz', 'gsEl', 'u', 'v'] },
-  { title: '性能', keys: ['dir', 'param', 'minPt', 'maxPt', 'xpol', 'slope', 'ar'] }
+  { title: '性能', keys: performanceMetrics.map(c => c.key) }
 ]
 
 // 城市输入网格的可编辑列（弹窗与粘贴解析共用同一份列序；末两列恒为经纬度）
@@ -111,7 +113,7 @@ export const PERF_COL_DEFS = COL_DEFS
 export const PERF_COL_GROUPS = COL_GROUPS
 export const PERF_EDIT_COLS = EDIT_COLS
 export const perfDefaultOpts = defaultOpts
-export const perfVisibleColumns = (o) => COL_DEFS.filter((c) => o && o.cols && o.cols[c.key])
+export const perfVisibleColumns = (o, defs = COL_DEFS) => visiblePerfColumns(defs, o)
 // 波束筛选：纯序号语法（"1-62"/"1,3,5"/"1-10,20-30"）→ 1-based 序号集合，否则 null（当作波束名文字搜索）
 function parseBeamSeq(q) {
   const set = new Set()
@@ -391,16 +393,17 @@ export function usePerfTable() {
   // 之前的列依次填 国家/城市/代号/时间/高度（与网格同序，从本表复制出来的整行原样粘得回去）。
   // 末两列非数字的行（表头/无效）自动跳过。返回新增条数。
   function parsePasted(text) {
+    let inMetres = false
     const out = []
     for (const line of String(text || '').split(/\r?\n/)) {
       const t = line.trim(); if (!t) continue
       const c = (t.includes('\t') ? t.split('\t') : (t.includes(',') ? t.split(',') : t.split(/\s+/))).map((x) => x.trim())
       if (c.length < 2) continue
       const lon = num(c[c.length - 2]), lat = num(c[c.length - 1])
-      if (lon == null || lat == null) continue
+      if (lon == null || lat == null) { if (metreHeader(c[4])) inMetres = true; continue }
       const head = c.slice(0, c.length - 2)
       const tm = timeOf(head[3])
-      out.push({ country: head[0] || '', city: head[1] || '', desig: head[2] || '', lon, lat, tMs: tm == null ? null : tm, altM: num(head[4]) })
+      out.push({ country: head[0] || '', city: head[1] || '', desig: head[2] || '', lon, lat, tMs: tm == null ? null : tm, altM: inMetres ? num(head[4]) : kmToMetres(num(head[4])) })
     }
     return out
   }
@@ -421,7 +424,7 @@ export function usePerfTable() {
       .map((l) => l.split('\t').map((x) => x.trim()))
   }
   function setStationCell(s, key, val) {
-    if (key === 'lon' || key === 'lat' || key === 'altM') setCoord(s, key, val)
+    if (key === 'lon' || key === 'lat' || key === 'altM') setCoord(s, key, key === 'altM' ? kmToMetres(val) : val)
     else if (key === 'tMs') { const t = timeOf(val); if (t !== undefined) s.tMs = t }
     else s[key] = String(val == null ? '' : val)
   }
@@ -600,7 +603,8 @@ export function usePerfTable() {
         if (g && g.basis && g.meta) { B = g.basis; M = g.meta } else blank = true
       }
       const hKm = altM != null ? altM / 1000 : 0
-      const dOpts = hKm ? { ...dirOpts, hKm } : dirOpts, pOpts = hKm ? { ...parOpts, hKm } : parOpts
+      const dOpts = hKm ? { ...dirOpts, hKm } : dirOpts
+      const pOpts = { ...parOpts, hKm, hNadir:M?.satAlt }
       const geo = wantGeo && !blank ? dirToAzEl(M.satLon, M.satLat || 0, M.satAlt, s.lon, s.lat, hKm) : null
       const gls = wantGS && !blank ? groundLookAngles(M.satLon, M.satLat || 0, M.satAlt, s.lon, s.lat, hKm) : null   // 地球站看卫星的方位/仰角
       for (const bm of ctx.beams) {
@@ -618,18 +622,24 @@ export function usePerfTable() {
         // 线极化基（icomp 1/3）先统一到 Ludwig-3 再按 τ 旋转：E1 = P1·cosτ + P2·sinτ、E2 = P2·cosτ − P1·sinτ（polKernel.xpdAt）。
         // 旧实现恒取 P1 − P2：共极化在分量 2 的文件（EIRP_OK1 / 300_X02G 全部波束）报成 −45 dB（E-03）。
         let xpol = null
-        if (want('xpol') && !blank) xpol = xpolAt(bm.beam, igrid, icomp, B, s, hKm, d, o)
-        // Slope = 方向性对指向角的梯度幅值（中心差分，δ=0.1°）
+        const scalar = scalarPattern(meta,bm.beam)
+        // A component null can coexist with a valid orthogonal field.
+        const ratio = polD === 'P1/P2' || polD === 'P2/P1'
+        const vector = !blank && (ratio || want('xpol') || want('ar'))
+          ? polD === 'RSS' ? d : sampleBeamAt(bm.beam, igrid, B, s.lon, s.lat, { pol:'RSS', wantComp:!scalar, hKm })
+          : null
+        if (want('xpol') && !blank && !scalar) xpol = xpolAt(bm.beam, igrid, icomp, B, s, hKm, vector, o)
+        // Slope = 方向性对指向角的梯度幅值（前向差分，δ=0.1°）
         let slope = null
         if (want('slope') && dir != null) { const dd = 0.1; const ga = sampleBeamAt(bm.beam, igrid, perturbSpacecraft(B, dd, 0, 0), s.lon, s.lat, dOpts); const ge = sampleBeamAt(bm.beam, igrid, perturbSpacecraft(B, 0, dd, 0), s.lon, s.lat, dOpts); if (ga && ge) slope = Math.hypot(ga.db - dir, ge.db - dir) / dd }
         // AR 轴比：由复场相位算（预置烘焙天线无 comp → null）
-        const ar = (want('ar') && d && d.comp) ? axialRatioDb(d.comp, icomp) : null
+        const ar = !scalar && want('ar') && vector?.comp ? axialRatioDb(vector.comp, icomp) : null
         const v = {
           beamNo: bm.seq || bm.bi + 1,   // 波束号=原始 GRD 序号（删除波束后不重排）
           scAz: geo ? geo.az : null, scEl: geo ? geo.el : null,
           gsAz: gls ? gls.az : null, gsEl: gls ? gls.el : null, u: d ? d.u : null, v: d ? d.v : null,
           dir, param: param == null ? null : unitOf(param), minPt: pt.min, maxPt: pt.max, xpol, slope, ar,
-          inPattern: d != null
+          inPattern: d != null, serviceRss: vector?.db ?? null, ratio
         }
         if (vals) vals.push({ bi: bm.bi, vals: v })
         out.push({ id: s.id + '#' + bm.bi, no: no++, ...head, ...v })

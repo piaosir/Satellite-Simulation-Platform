@@ -18,7 +18,7 @@ const F = {
   stationName: { key: 'stationName', label: '地球站', resourceKind: 'station', type: 'text', def: '北京', city: true, group: 'site' },
   longitude: { key: 'longitude', label: '经度', unit: '°E', type: 'num', def: '116.4074', group: 'site' },
   latitude: { key: 'latitude', label: '纬度', unit: '°N', type: 'num', def: '39.9042', group: 'site' },
-  altitude: { key: 'altitude', label: '海拔高度', unit: 'm', type: 'num', def: '', auto: 'elev', group: 'site' },
+  altitude: { key: 'altitude', label: '海拔高度', unit: 'km', type: 'num', def: '', auto: 'elev', group: 'site' },
   frequency: { key: 'frequency', label: '频率', unit: 'GHz', type: 'num', def: '12.5', group: 'rf' },
   polarization: { key: 'polarization', label: '极化', type: 'select', options: ['V', 'H', 'RHCP', 'LHCP'], def: 'RHCP', group: 'rf' },
   tau: { key: 'tau', label: '极化倾角', unit: '°', type: 'num', def: '', group: 'rf',
@@ -27,7 +27,9 @@ const F = {
     title: 'ITU-R P.618-14 §2.4.2 表 3，含沿岸路径。' },
   antennaDiameter: { key: 'antennaDiameter', label: '天线口径', unit: 'm', type: 'num', def: '3.7', group: 'rf' },
   antennaEfficiency: { key: 'antennaEfficiency', label: '天线口径效率', unit: '%', type: 'num', def: '60', group: 'rf' },
-  availability: { key: 'availability', label: '年可用度', unit: '%', type: 'num', def: '99.9', group: 'met' },
+  availability: { key: 'availability', label: '年可用度', unit: '%', type: 'num', def: '99.9', group: 'met',
+    tip: '雨衰 95%–99.99999%，超过 99.999% 为 Weibull 外推，100% 为晴空' },
+  rainProbability: { key:'rainProbability', label:'年降雨概率', unit:'%', type:'num', def:'', group:'met', tip:'P.618 §2.2.4.1 站址实测年降雨时间占比或 P.837 年降雨概率' },
   rainRate: { key: 'rainRate', label: '降雨率 R₀.₀₁', unit: 'mm/h', type: 'num', def: '', auto: 'rain', group: 'met' },
   systemNoiseTemp: { key: 'systemNoiseTemp', label: '晴空系统噪声温度', unit: 'K', type: 'num', def: '120', group: 'rx' },
   // 天空噪声须经馈线衰减才到接收机参考点 → 降雨噪声 ÷ 馈线线性损耗（与晴空噪温折算自洽）。填 0 = 不折算（SatMaster 口径）
@@ -57,16 +59,17 @@ export const GRID_GROUPS = [
 // digits：结果列的小数位。★ 不能一刀切 2 位——可用度列 99.99% 与 99.999% 会显示成同一个数，
 // 年停时 0.876 h 与 0.088 h 也压不住。缺省仍是 2 位。
 const RESULT_FIELDS = [
-  { key: 'rainAtten', label: '降雨衰减', digits: 3, unit: 'dB', type: 'num', def: '', result: true, ro: true, group: 'res' }
+  { key: 'rainAtten', label: '降雨衰减', digits: 3, unit: 'dB', type: 'num', def: '', result: true, ro: true, group: 'res',
+    tip: '超越概率低于 0.001% 的雨衰为 Weibull 外推估算' }
 ]
 // 多站页签才入表的结果列（由「可承受衰减」反解而来，与上面那列不是一回事）
 const DIVERSITY_RESULT_FIELDS = [
   {
     key: 'availSolved', label: '反解可用度', unit: '%', type: 'num', def: '', result: true, ro: true, group: 'res', digits: 5,
-    title: 'ITU-R P.618-14 §2.2.1.1、§2.5'
+    tip: '超越概率低于 0.001% 的雨衰为 Weibull 外推估算'
   },
   {
-    key: 'downtimeH', label: '年不可用时间', unit: 'h', type: 'num', def: '', result: true, ro: true, group: 'res', digits: 3,
+    key: 'downtimeH', label: '年不可用时间', unit: 'h', type: 'num', def: '', result: true, ro: true, group: 'res', digits: 7,
     title: '该站单站年不可用时长（8766 h 基准）'
   }
 ]
@@ -94,7 +97,7 @@ export function rainFields(opt) {
   const base = [
     F.stationName, F.longitude, F.latitude, F.altitude,
     F.frequency, F.polarization, F.tau, F.antennaDiameter, F.antennaEfficiency,
-    F.availability, F.rainRate, F.waterFraction, F.systemNoiseTemp, F.feederLoss
+    opt?.ngso ? {...F.availability, label:'可见期可用度'} : F.availability, F.rainRate, F.waterFraction, F.systemNoiseTemp, F.feederLoss
   ]
   if (opt && opt.diversity) {
     // 「直接给可用度」时不出「可承受衰减」列：输入改由既有的『可用度』列承担（同一个物理量，
@@ -104,7 +107,7 @@ export function rainFields(opt) {
     const resCols = byAvail
       ? DIVERSITY_RESULT_FIELDS.filter((f) => f.key !== 'availSolved')
       : DIVERSITY_RESULT_FIELDS
-    return base.concat(inCols, RESULT_FIELDS, resCols)
+    return base.concat(opt.assumption === 'independent' ? [] : [F.rainProbability], inCols, RESULT_FIELDS, resCols)
   }
   return base.concat(RESULT_FIELDS)
 }
@@ -156,6 +159,7 @@ export function buildRainCase(row, opts) {
     stationName: pick(row, 'stationName'),
     lat: p('latitude'),
     lon: p('longitude'),
+    altitudeUnit: 'km',
     altitude: isAuto('altitude') ? undefined : p('altitude'),
     elevation: n(opts.elevation),
     satLon,
@@ -172,7 +176,7 @@ export function buildRainCase(row, opts) {
     feederLoss: p('feederLoss'),
     direction: opts.direction === 'up' ? 'up' : 'down',
     // 多站总可用度专属（单算例路径读不到这个键，引擎忽略即可）
-    attenBudgetDb: p('attenBudget')
+    rainProbability: p('rainProbability'), attenBudgetDb: p('attenBudget')
   }
 }
 

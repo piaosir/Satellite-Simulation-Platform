@@ -34,17 +34,17 @@ function setDrv(d) { if (props.readonly || d === drv.value) return; emit('update
     <div class="srow"><label>设计频率</label>
       <NumBox class="ci" :model-value="model.fGHz" :min="0.001" :step="0.1" :disabled="readonly" @commit="(v) => put({ fGHz: v })" /><span class="u">GHz</span>
     </div>
-    <div class="srow"><label>输入量</label>
+    <div class="srow"><label>已知参数</label>
       <div role="radiogroup" class="seg" :class="{ ro: readonly }">
-        <button type="button" role="radio" :aria-checked="!!(drv === 'D')" class="sg" :class="{ on: drv === 'D' }" title="给定口径，计算波束宽与峰值增益" @click="setDrv('D')">口径</button>
-        <button type="button" role="radio" :aria-checked="!!(drv === 'bw')" class="sg" :class="{ on: drv === 'bw' }" title="给定 3 dB 波束宽，计算口径与峰值增益（峰值增益 = π²/θ3²，与效率无关）" @click="setDrv('bw')">波束宽</button>
-        <button type="button" role="radio" :aria-checked="!!(drv === 'G')" class="sg" :class="{ on: drv === 'G' }" title="给定峰值增益，计算波束宽与口径" @click="setDrv('G')">峰值增益</button>
+        <button type="button" role="radio" :aria-checked="!!(drv === 'D')" class="sg" :class="{ on: drv === 'D' }" title="给定天线口径，计算波束宽度与峰值增益" @click="setDrv('D')">天线口径</button>
+        <button type="button" role="radio" :aria-checked="!!(drv === 'bw')" class="sg" :class="{ on: drv === 'bw' }" title="给定 3 dB 波束宽度，计算口径与峰值增益（峰值增益 = π²/θ3²，与效率无关）" @click="setDrv('bw')">波束宽度</button>
+        <button type="button" role="radio" :aria-checked="!!(drv === 'G')" class="sg" :class="{ on: drv === 'G' }" title="给定峰值增益，计算波束宽度与口径" @click="setDrv('G')">峰值增益</button>
       </div>
     </div>
-    <div class="srow"><label>口径</label>
+    <div class="srow"><label>天线口径</label>
       <NumBox class="ci" :model-value="vD" :min="0.001" :step="0.1" :disabled="readonly || drv !== 'D'" @commit="(v) => put({ D: v })" /><span class="u">m</span>
     </div>
-    <div class="srow"><label>3 dB 波束宽</label>
+    <div class="srow"><label>3 dB 波束宽度</label>
       <NumBox class="ci" :model-value="vBw" :min="0.0001" :max="179" :step="0.1" :disabled="readonly || drv !== 'bw'" @commit="(v) => put({ bw3: v })" /><span class="u">°</span>
     </div>
     <div class="srow"><label>峰值增益</label>
@@ -59,7 +59,7 @@ function setDrv(d) { if (props.readonly || d === drv.value) return; emit('update
     <div class="srow"><label>滚降系数</label>
       <select :value="model.k === '4ln2' ? '4ln2' : 'stk'" :disabled="readonly" title="相对电平 = −k·10lg(e)·(θ/θ3)²；STK 取 k = 2.76，严格半功率取 k = 4ln2" @change="put({ k: $event.target.value })">
         <option value="stk">STK（k = 2.76）</option>
-        <option value="4ln2">4ln2（严格半功率）</option>
+        <option value="4ln2">4 ln 2（精确半功率）</option>
       </select>
     </div>
   </div>

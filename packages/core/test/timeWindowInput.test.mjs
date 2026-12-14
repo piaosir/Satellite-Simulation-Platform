@@ -55,13 +55,16 @@ ok(Number.isNaN(hoursFromEnd(NaN, T)) && Number.isNaN(hoursFromEnd(T, NaN)), '�
 
 // ④ 界面接线
 const ISL = src('src/components/LbIslRangeTool.vue')
-ok(/import \{ inputText, parseInput, endFromHours, hoursFromEnd \} from '\.\.\/shared\/timeWindowInput\.js'/.test(ISL) && !ISL.includes('function toLocalInput'), '星间距离工具：读写走共用模块')
-ok(/<span class="irt-l">起始时刻<\/span>\s*<input v-model="t0Local" type="datetime-local"/.test(ISL), '星间距离工具：起始时刻框')
-ok(/<span class="irt-l">结束时刻<\/span>\s*<input v-model\.lazy="t1Local" type="datetime-local" class="irt-in mono" @blur="\$event\.target\.value = t1Local" \/>/.test(ISL), '星间距离工具：结束时刻框（改时长，失焦回到生效值）')
-ok(ISL.includes("set: (v) => { const h = hoursFromEnd(t0Ms(), parseInput(v, 'local')); if (Number.isFinite(h)) hours.value = h }"), '星间距离工具：改结束时刻＝改时长')
+const wall = src('src/components/WallTimeInput.vue')
+ok(ISL.includes('inputText, endFromHours, hoursFromEnd') && wall.includes('inputCandidates(v, props.tz)'), '星间距离工具：共用编辑器')
+ok(ISL.includes('<WallTimeInput :value="t0Local" tz="local" step="60"') && ISL.includes('@commit="origin=$event"'), '星间距离工具起点')
+ok(ISL.includes('<WallTimeInput :value="t1Local" tz="local" step="60"') && ISL.includes('@commit="setEnd"'), '星间距离工具终点')
+ok(ISL.includes('hoursFromEnd(origin.value, ms)') && ISL.includes('if (Number.isFinite(h)) hours.value = h'), '星间距离工具终点换算')
+
+
 ok(/<input v-model\.lazy="hoursText"[^>]*@blur="\$event\.target\.value = hoursText"/.test(ISL) && !/<select v-model\.number="hours"/.test(ISL), '星间距离工具：时长可任填（不再只有 1 h–3 天几档）')
 ok(ISL.includes("if (!(hours.value > 0) || hours.value > MAX_HOURS) { err.value = '时长须大于 0 且不超过 720 h'; return }") && ISL.includes('const MAX_HOURS = 720'), '星间距离工具：时长上限 720 h 在「计算」时报出')
-ok(ISL.includes('const t0ISO = computed(() => new Date(t0Ms()).toISOString())'), '星间距离工具：起始框读不出按时间轴此刻')
+ok(ISL.includes('new Date(origin.value).toISOString()') && ISL.includes('if (invalid.start || invalid.end)'), '星间距离工具无效时不计算')
 
 const CI = src('src/ci/CiApp.vue'), CIJ = src('src/ci/useInterference.js')
 ok(/<label>起始时刻<\/label><input class="ci" type="datetime-local" :value="ngsoStartText" @change="setNgsoStart\(\$event\.target\.value\)" @blur="\$event\.target\.value = ngsoStartText" \/><span class="u">UTC<\/span>/.test(CI), '干扰分析：起始时刻框（UTC）')
@@ -73,10 +76,18 @@ ok(!/startIso: ngso\.startIso/.test(CIJ) && !/ngso: \{[^}\n]*startIso/.test(CIJ)
 ok(CIJ.includes('const startMs = ngso.startIso ? Date.parse(ngso.startIso) : sceneNowMs()'), '干扰分析：计算按框里的起始时刻')
 
 const ANA = src('src/model/AnalysisTab.vue')
-ok(ANA.includes("import { inputText, parseInput, endFromHours, hoursFromEnd } from '../shared/timeWindowInput.js'") && !ANA.includes('function parseT('), '工作台分析：读写走共用模块（按显示时区档）')
-ok(/<label title="[^"]*">终点<\/label>\s*<input class="ci ana-t0" type="datetime-local" :value="t1Text" @change="setT1\(\$event\.target\.value\)" @blur="\$event\.target\.value = t1Text" \/>/.test(ANA), '工作台分析：终点框（失焦回到生效值）')
-ok(ANA.includes('function setT1(v) { const h = hoursFromEnd(W.t0, parseInput(v, W.tz), 8760); if (Number.isFinite(h)) setHours(h) }'), '工作台分析：改终点＝改时长（≤ 8760 h，与时长框同一上限）')
-ok(ANA.includes('function setT0(v) { const t = parseInput(v, W.tz); if (!Number.isFinite(t)) return; W.t0 = t; ana.invalidate() }'), '工作台分析：起点半截年份不收')
+ok(ANA.includes('inputText, endFromHours, hoursFromEnd') && !ANA.includes('function parseT('), '工作台分析共用读写')
+ok(ANA.includes('<WallTimeInput class="ci ana-t0" :tz="W.tz" step="60" :value="t1Text" @commit="setT1"'), '工作台终点按显示档提交')
+ok(ANA.includes('hoursFromEnd(W.t0, v, 8760)'), '工作台终点换算上限')
+ok(ANA.includes('function setT0(t) { if (!Number.isFinite(t)) return; W.t0 = t; ana.invalidate() }'), '工作台无效起点不收')
+const { inputCandidates } = await import('../../../src/shared/timeWindowInput.js')
+const ny = 'America/New_York'
+ok(inputCandidates('2026-03-08T02:30', ny).length===0, '纽约春季缺口')
+ok(inputCandidates('2026-11-01T01:30', ny).join() === [Date.UTC(2026,10,1,5,30),Date.UTC(2026,10,1,6,30)].join(), '纽约秋季双解')
+const lord = inputCandidates('2026-04-05T01:45', 'Australia/Lord_Howe')
+ok(lord.length === 2 && lord[1]-lord[0] === 1800000,'半小时回拨')
+ok(parseInput('1970-01-01T00:00','utc')===0, '时刻零')
+ok(parseInput('2027-01-01T00:15',345)===Date.UTC(2026,11,31,18,30),'跨年')
 
 console.log(`\n${pass} pass, ${fail} fail`)
 if (fail) process.exit(1)

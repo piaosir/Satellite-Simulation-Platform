@@ -4,6 +4,7 @@
 // （指向误差/天线罩/极化损耗/连接器损耗等）不在此暴露。
 // 每个字段标注 target：'sat' → satParams，'link' → inputs。auto：'rain'|'elev' 为按经纬度自动填。
 
+import { satelliteBand } from '../shared/lbSatBand.js'
 import { halfStr } from '../shared/num.js'   // 全角减号/数字归一到半角，避免负数（经纬度/门限/SFDref 等）被引擎 Number() 吞掉
 
 export const FIELD_GROUPS = [
@@ -62,14 +63,13 @@ export const FIELD_GROUPS = [
     key: 'sat', title: '卫星与转发器', icon: 'sat',
     fields: [
       { key: 'satelliteName', label: '卫星名称', type: 'text', def: 'Satellite', target: 'sat' },
-      { key: 'frequencyBand', label: '工作频段', tip: '选定频段后上/下行频率按该频段预设自动填入（仍可手改）', type: 'select', options: ['L', 'S', 'X', 'ExtC', 'C', 'ExtKu', 'Ku', 'Ku-BSS', 'Ka', 'Q', 'V'], def: 'Ku', target: 'sat' },
       // 上/下行频率与极化：一颗星天然有上/下行两套载频，是空间段属性（同一颗星服务的各链路共用），故在卫星侧设定。
       // target:'link' → 组装进 linkParams（引擎口径不变，见 buildParams 的 SAT_FIELDS 分流）。
       { key: 'centerFrequency', label: '上行中心频率', tip: '上行中心频率（发信站→卫星）', unit: 'GHz', type: 'num', min: 0.1, max: 100, def: '14.25', target: 'link' },
       { key: 'uplinkPolarization', label: '上行极化方式', tip: '上行极化方式', type: 'select', options: ['V', 'H', 'L', 'R'], def: 'V', target: 'link' },
       { key: 'rxCenterFrequency', label: '下行中心频率', tip: '下行中心频率（卫星→收信站）', unit: 'GHz', type: 'num', min: 0.1, max: 100, def: '12.5', target: 'link' },
       { key: 'downlinkPolarization', label: '下行极化方式', tip: '下行极化方式', type: 'select', options: ['V', 'H', 'L', 'R'], def: 'H', target: 'link' },
-      { key: 'orbitPosition', label: '卫星轨位经度', tip: '卫星定点轨道经度', unit: '°E', type: 'num', min: -180, max: 360, def: '110.5', target: 'sat' },
+      { key: 'orbitPosition', hero: true, label: '卫星轨位经度', tip: '卫星定点轨道经度', unit: '°E', type: 'num', min: -180, max: 360, def: '110.5', target: 'sat' },
       { key: 'sfdRef', label: '参考 SFD', tip: '参考 G/T 对应的饱和功率通量密度', unit: 'dBW/m²', type: 'num', def: '-84', target: 'sat' },
       { key: 'sfdGtRef', label: '参考 G/T', tip: '饱和功率通量密度对应的卫星接收系统参考 G/T', unit: 'dB/K', type: 'num', def: '0', target: 'sat' },
       { key: 'transponderBandwidth', label: '转发器带宽', tip: '转发器带宽 (Transponder Bandwidth)', unit: 'MHz', type: 'num', min: 0, minEx: true, def: '36', target: 'sat' },
@@ -105,10 +105,10 @@ export const FIELD_GROUPS = [
       { key: 'earthStationLocation', label: '地球站位置', type: 'text', def: '北京', target: 'link', city: 'tx', lonKey: 'longitude', latKey: 'latitude' },
       { key: 'longitude', label: '经度', unit: '°E', type: 'num', min: -180, max: 360, def: '116.4074', target: 'link' },
       { key: 'latitude', label: '纬度', unit: '°N', type: 'num', min: -90, max: 90, def: '39.9042', target: 'link' },
-      { key: 'altitude', label: '海拔高度', alias: ['海拔', 'Altitude', 'Tx station · Altitude'], tip: '相对于平均海平面的地球站高度', unit: 'm', type: 'num', def: '', target: 'link', auto: 'elev' },
+      { key: 'altitude', label: '海拔高度', alias: ['海拔', 'Altitude', 'Tx station · Altitude'], tip: '相对于平均海平面的地球站高度', unit: 'km', type: 'num', def: '', target: 'link', auto: 'elev' },
       { key: 'G_Ts', label: '卫星接收 G/T', alias: ['卫星G/T', 'Satellite G/T'], tip: '地球站方向的卫星接收系统品质因数 G/T', unit: 'dB/K', type: 'num', def: '2', target: 'link' },
       { key: 'rainRate', label: '降雨率 R₀.₀₁', alias: ['R0.01%', 'Tx station · R0.01%'], tip: 'ITU-R P.837-8 平均年内超越 0.01% 时间的 1 分钟点降雨率', unit: 'mm/h', type: 'num', min: 0, def: '', target: 'link', auto: 'rain' },
-      { key: 'uplinkAvailability', label: '年可用度', alias: ['可用度', 'Availability', 'Tx station · Availability'], unit: '%', type: 'num', min: 0, max: 100, def: '100', target: 'link' }   // 出厂 100%＝晴天（p=0：雨衰 / 云衰 / XPD 全不计入，2026-09-16 用户拍板）
+      { key: 'uplinkAvailability', label: '年可用度', tip: '超过 99.999% 为雨衰外推估算，最高 99.99999%，100% 为晴空', alias: ['可用度', 'Availability', 'Tx station · Availability'], unit: '%', type: 'num', min: 0, max: 100, def: '100', target: 'link' }   // 出厂 100%＝晴天（p=0：雨衰 / 云衰 / XPD 全不计入，2026-09-16 用户拍板）
     ]
   },
   {
@@ -120,10 +120,10 @@ export const FIELD_GROUPS = [
       { key: 'rxEarthStationLocation', label: '地球站位置', type: 'text', def: '北京', target: 'link', city: 'rx', lonKey: 'rxLongitude', latKey: 'rxLatitude' },
       { key: 'rxLongitude', label: '经度', unit: '°E', type: 'num', min: -180, max: 360, def: '116.4074', target: 'link' },
       { key: 'rxLatitude', label: '纬度', unit: '°N', type: 'num', min: -90, max: 90, def: '39.9042', target: 'link' },
-      { key: 'rxAltitude', label: '海拔高度', alias: ['海拔', 'Altitude', 'Rx station · Altitude'], tip: '相对于平均海平面的地球站高度', unit: 'm', type: 'num', def: '', target: 'link', auto: 'elev' },
+      { key: 'rxAltitude', label: '海拔高度', alias: ['海拔', 'Altitude', 'Rx station · Altitude'], tip: '相对于平均海平面的地球站高度', unit: 'km', type: 'num', def: '', target: 'link', auto: 'elev' },
       { key: 'rxEIRP', label: '卫星饱和 EIRP', tip: '收信站方向的转发器饱和等效全向辐射功率', unit: 'dBW', type: 'num', def: '46', target: 'link' },
       { key: 'rxRainRate', label: '降雨率 R₀.₀₁', alias: ['R0.01%', 'Rx station · R0.01%'], tip: 'ITU-R P.837-8 平均年内超越 0.01% 时间的 1 分钟点降雨率', unit: 'mm/h', type: 'num', min: 0, def: '', target: 'link', auto: 'rain' },
-      { key: 'rxDownlinkAvailability', label: '年可用度', alias: ['可用度', 'Availability', 'Rx station · Availability'], unit: '%', type: 'num', min: 0, max: 100, def: '100', target: 'link' }   // 出厂 100%＝晴天（p=0：雨衰 / 云衰 / XPD 全不计入，2026-09-16 用户拍板）
+      { key: 'rxDownlinkAvailability', label: '年可用度', tip: '超过 99.999% 为雨衰外推估算，最高 99.99999%，100% 为晴空', alias: ['可用度', 'Availability', 'Rx station · Availability'], unit: '%', type: 'num', min: 0, max: 100, def: '100', target: 'link' }   // 出厂 100%＝晴天（p=0：雨衰 / 云衰 / XPD 全不计入，2026-09-16 用户拍板）
     ]
   }
 ]
@@ -155,8 +155,8 @@ export function defaultsFor(fields) {
 export function buildParams(satForm, carrierForm, txStation, rxStation, txEs, rxEs) {
   if (!txEs) txEs = { ...defaultsFor(ES_COMMON_FIELDS), ...defaultsFor(ES_TX_FIELDS) }
   if (!rxEs) rxEs = { ...defaultsFor(ES_COMMON_FIELDS), ...defaultsFor(ES_RX_FIELDS) }
-  const satParams = {}
-  const linkParams = {}
+  const satParams = { frequencyBand: satelliteBand(satForm) }
+  const linkParams = { altitudeUnit: 'km' }
   // 数值字段（type:'num'）先归一全角→半角再入参（防中文输入法全角减号令引擎 Number() 解析失败）；文本/select 原样（勿改站名等）
   const put = (obj, f, v) => { obj[f.key] = f.type === 'num' ? halfStr(v) : v }
   // 卫星模块字段按 target 分流：'sat'（含干扰系数七项 + Tpdr.C/IM）→ satParams；'link'（上/下行频率与极化）→ linkParams
@@ -188,8 +188,8 @@ export function defaultForm() {
 // 表单 → { satParams, linkParams }。引擎入口换算：有效 sfdRef = sfdRef + sfdGtRef
 // （与小程序 _engineSatParams 一致；sfdGtRef 为 0/空时原样）。
 export function splitForm(form) {
-  const satParams = {}
-  const linkParams = {}
+  const satParams = { frequencyBand: satelliteBand(form) }
+  const linkParams = { altitudeUnit: 'km' }
   for (const fld of ALL_FIELDS) {
     const v = fld.type === 'num' ? halfStr(form[fld.key]) : form[fld.key]   // 数值字段归一全角→半角
     if (fld.target === 'sat') satParams[fld.key] = v

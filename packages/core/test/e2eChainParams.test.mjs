@@ -325,12 +325,15 @@ function mkRow() {
 //    （select 没有占位符：覆盖值 undefined 与空值项 '' 在 looseEqual 下不等，会渲成 selectedIndex = -1 的空白框，选过一次就回不去）
 {
   const fs = await import('node:fs')
-  const SAT = { id: 's', name: '星', form: { satelliteName: '星', frequencyBand: 'Ka', gt: '2' } }
+  const SAT = { id: 's', name: '星', form: { satelliteName: '星', orbitClass: 'NGSO', frequencyBand: 'Ka', gt: '2' } }
   const mk = (ov) => { const s = newSatNode('txp', '星'); s.ov = ov; return { _id: 'c', nodes: [newEsNode('发'), s, newEsNode('收')], hops: [newHop('rf'), newHop('rf')] } }
   const RES = { es: () => ({ form: {} }), sat: () => SAT }
-  ok("节点覆盖 '' 跟随库条目", buildChain(mk({ frequencyBand: '' }), RES).nodes[1].frequencyBand === 'Ka')
-  ok('节点覆盖未设跟随库条目', buildChain(mk({}), RES).nodes[1].frequencyBand === 'Ka')
-  ok('节点覆盖显式值压过库', buildChain(mk({ frequencyBand: 'Ku' }), RES).nodes[1].frequencyBand === 'Ku')
+  ok("节点覆盖 '' 跟随库条目", buildChain(mk({ orbitClass: '' }), RES).nodes[1].orbitClass === 'NGSO')
+  ok('节点覆盖未设跟随库条目', buildChain(mk({}), RES).nodes[1].orbitClass === 'NGSO')
+  ok('节点覆盖显式值压过库', buildChain(mk({ orbitClass: 'GSO' }), RES).nodes[1].orbitClass === 'GSO')
+  const row = mk({ frequencyBand: 'Ku' })
+  row.hops[1].frequency = '3.95'
+  ok('旧频段和节点覆盖不影响下行频段', buildChain(row, RES).nodes[1].frequencyBand === 'C')
   const sfc = fs.readFileSync(path.join(path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../../..'), 'src/e2e/E2eFields.vue'), 'utf8')
   const ovSel = /<select v-else-if="f\.type === 'select'"[^>]*>([\s\S]*?)<\/select>/.exec(sfc)
   ok('E2eFields：覆盖模式的下拉单独一支', !!ovSel)

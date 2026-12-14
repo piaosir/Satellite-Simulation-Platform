@@ -1,19 +1,20 @@
 import { resolve } from 'path'
+import { existsSync, readFileSync } from 'node:fs'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import { normalizePath, transformWithEsbuild } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { viteStaticCopy } from 'vite-plugin-static-copy'
 import { writeIndex, SOURCES as CMD_INDEX_SOURCES } from './scripts/cmd-index.mjs'
 
-// 主进程和计算内核用 require，四个预算窗口共用的 lbSla 用 ESM。
-// 本地源码不会被 Vite 的依赖预构建转换，开发和生产都在导入分析前转换这一份模块。
+// 计算内核与预算窗口共享不依赖 Node 的概率及几何函数。
 function linkProbabilityPlugin() {
-  const file = normalizePath(resolve('packages/core/utils/itu/probability.js'))
+  const files = new Set(['itu/probability.js', 'stationGeometry.js'].map(name => normalizePath(resolve('packages/core/utils', name))))
   return {
     name: 'satsim-link-probability',
     enforce: 'pre',
     transform(code, id) {
-      if (normalizePath(id.split('?')[0]) !== file) return
+      const file = normalizePath(id.split('?')[0])
+      if (!files.has(file)) return
       return transformWithEsbuild(code, file, { loader: 'js', format: 'esm' })
     }
   }
@@ -34,6 +35,10 @@ function cmdIndexPlugin() {
 // dev 由 static-copy 的 serve 中间件在 /three-libs/* 原样出；build 落 out/renderer/three-libs/*（随 out/** 进 asar，file:// 下 fetch 实测可用）。
 // 只拷 wasm 路径要的四个文件（Electron 恒有 WebAssembly，asm.js 回退与编码器 ~1.5 MB 不要）。渲染端取法见 src/viz/models/loader.js 的 THREE_LIBS。
 const threeLibs = resolve('node_modules/three/examples/jsm/libs').replace(/\\/g, '/')
+
+// 瓦片是未入库的构建资源。装入更深的离线金字塔时，两种视图都采用实际层级。
+const bmngMeta = resolve('resources/imagery/bmng/meta.json')
+const bmngMaxZ = existsSync(bmngMeta) ? JSON.parse(readFileSync(bmngMeta, 'utf8')).maxZoom : 6
 
 // Monaco 编辑器（可编程波束地图）的两个 Worker：用官方预构建件（min/vs/assets 下自包含的 IIFE，与 ESM 主体同版同协议）
 // 原样拷出、改成固定文件名，不进 Rollup —— TypeScript 语言服务源码约 12 MB（typescriptServices + lib），本已是现成的
@@ -82,6 +87,7 @@ export default defineConfig({
   },
   renderer: {
     root: 'src',
+    define: { __BMNG_MAX_Z__: JSON.stringify(bmngMaxZ) },
     resolve: {
       alias: {
         '@': resolve('src'),

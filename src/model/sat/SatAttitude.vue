@@ -181,8 +181,8 @@ const summary = computed(() => LAW_LABEL[law.value] || law.value)
             </div>
             <div class="srow">
               <label title="WGS-84 大地高">站高</label>
-              <NumIn :model-value="tgt && tgt.kind === 'station' ? (tgt.altM || 0) : null" :min="-12000" :max="100000000" :sig="8" @commit="(v) => setStation('altM', v)" />
-              <span class="u">m</span>
+              <NumIn :model-value="tgt && tgt.kind === 'station' ? (tgt.altM || 0) / 1000 : null" :min="-12" :max="100000" :sig="8" @commit="(v) => setStation('altM', v * 1000)" />
+              <span class="u">km</span>
             </div>
             <div v-if="tgt && tgt.name" class="md-kvs"><div class="md-kv"><span class="k">站名</span><span class="v sa-name" data-i18n-skip>{{ tgt.name }}</span></div></div>
           </template>

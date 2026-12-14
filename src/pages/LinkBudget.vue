@@ -139,11 +139,6 @@ onMounted(compute)
       <p class="sub">GEO · 透明转发 · {{ form.frequencyBand }} 频段</p>
 
       <div class="grid">
-        <label><span>频段</span>
-          <select v-model="form.frequencyBand">
-            <option>C</option><option>Ku</option><option>Ka</option><option>ExtC</option>
-          </select>
-        </label>
         <label><span>信息速率</span><input class="mono" v-model="form.infoRate" /><i>kbps</i></label>
         <label><span>调制方式</span>
           <select v-model="form.modulation">

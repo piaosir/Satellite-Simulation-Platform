@@ -305,7 +305,7 @@ export function trajNoteOf(t) {
   const o = isObj(t) ? t : {}
   const flight = o.kind === 'flight'
   const segs = [flight ? '飞行' : '航行']
-  if (flight && has(o, 'cruiseAltM') && okCruise(o.cruiseAltM)) segs.push(`巡航高度=${String(o.cruiseAltM)} m`)
+  if (flight && has(o, 'cruiseAltM') && okCruise(o.cruiseAltM)) segs.push(`巡航高度=${String(o.cruiseAltM / 1000)} km`)
   if (has(o, 'speedKmh') && okSpeed(o.speedKmh)) segs.push(`速度=${String(o.speedKmh)} km/h`)
   if (has(o, 't0Ms') && okT0(o.t0Ms)) segs.push(`起始=${formatUtcIso(o.t0Ms)}`)
   const m = o.model

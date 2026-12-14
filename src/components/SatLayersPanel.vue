@@ -14,6 +14,7 @@ import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { sectionsOf, sectionOf } from '../viz/constellation/satSetSections.js'
 import { isSecOpen, setSecOpen, toggleSec } from '../stores/panelSections.js'
 import Icon from './Icon.vue'
+import WallTimeInput from './WallTimeInput.vue'
 import SatList from './SatList.vue'
 import CoverageTreeIcon from './CoverageTreeIcon.vue'
 
@@ -34,6 +35,7 @@ const props = defineProps({
   search: { type: Object, default: () => ({ keyword: '', results: [], finderActive: false }) },
   menuItems: { type: Function, default: null },          // (row) => [{ key, label, icon, tone, sep }]
   addItems: { type: Array, default: () => [] },          // 「＋」菜单：[{ key, label, icon, sep }]
+  tz: { type: [String, Number], default: 'local' },
   epoch: { type: String, default: null },                // 场景历元（有自定义星座时才给）
   defaultColor: { type: String, default: '#4dabf7' }
 })
@@ -341,7 +343,7 @@ const dropAfterLast = (section) => { const d = drag.value; return !!d && d.secti
 
     <div v-if="epoch !== null" ref="footEl" class="lp-foot" title="全部自定义星座共用的场景历元：星座定向以此为准，拖时间轴仍从此历元向后推演">
       <label>场景历元</label>
-      <input class="ci" type="datetime-local" :value="epoch" @change="emit('epoch', $event.target.value)" />
+      <WallTimeInput class="ci" step="60" :tz="tz" :value="epoch" @commit="emit('epoch', $event)" />
       <button type="button" class="btn ghost sm" title="取当前时刻为场景历元" @click="emit('epoch-now')">当前</button>
     </div>
 

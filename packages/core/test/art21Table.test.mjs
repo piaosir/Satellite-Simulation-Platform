@@ -9,6 +9,7 @@
 //   ⑤ RR 无限值的频段返回 null（含旧 if 链编造的 11.7-12.2 / 19.7-21.2 GHz）；区域 / 国家限定；
 //   ⑥ 引擎集成：Ku 10.7-11.7 GSO、C 3.4-4.2 GSO 与 NGSO、Ka 17.7-19.3 NGSO、19.7-20.2 无限值、Q 37.5-40 GSO；
 //      外部参照为 D 路脚本 art21diff.js（RR 2024 Table 21-4 的 X / Ka NGSO / Q·V GSO 公式），见 ⑦。
+import { applyPfdOrbit } from '../../../src/shared/lbTreeOrbit.js'
 import { createRequire } from 'node:module'
 const require = createRequire(import.meta.url)
 const A = require('../utils/itu/art21.js')
@@ -91,7 +92,7 @@ const T = A.TABLE
 // —— ③ 每行 δ 分段端点（期望值按 RR 原文手算）——
 {
   const BJ = { latDeg: 39.9, lonDeg: 116.4 }, PARIS = { latDeg: 48.85, lonDeg: 2.35 }, CAIRO = { latDeg: 30.04, lonDeg: 31.24 }, NY = { latDeg: 40.7, lonDeg: -74 }
-  const LEO = { orbit: 'NGSO', apogeeKm: 550, inclinationDeg: 53 }, HIO = { orbit: 'NGSO', apogeeKm: 39000, inclinationDeg: 63.4 }
+  const LEO = { orbit: 'NGSO', apogeeKm: 550, inclinationDeg: 53 }, HIO = { orbit: 'NGSO', after2007: true, apogeeKm: 39000, inclinationDeg: 63.4 }
   // [行, f GHz, ctx, 参考带宽 Hz, [[δ, 限值]…], limits 下标]
   const CASES = [
     ['T21-4.01', 1.68, { service: 'MetSat' }, 1500000, [[0, -133], [45, -133], [90, -133]]],
@@ -332,6 +333,16 @@ const rrGso405 = (d) => d <= 5 ? -120 : d <= 15 ? -120 + (d - 5) : d <= 25 ? -11
   ok('与 art21diff.js 的 RR 公式逐点一致（Ka NGSO 两组 N/Nv、37.5-40 / 40.5-42 / 42-42.5 GHz GSO，δ = 3/10/15/20/25/40°）', bad.length === 0, bad.join(' '))
 }
 {
+  // 远地点高于瞬时高度，旧库中的历史选项不改变新申报预算。
+  const sat = { orbitInclination: 10, art21Date: '当日或之前', art21Res147: '是' }
+  const link = { centerFrequency: 28.5, rxCenterFrequency: 18.5, rxMinElevation: 12, orbitAltitude: 1145, rxOrbitAltitude: 1145 }
+  applyPfdOrbit(sat, link, { apogeeAltKm: 20183, iDeg: 54.8472 })
+  const hio = ngso(link, sat)
+  ok('高倾角 NGSO 按 21.16.6C 计算', hio.ituPfdRowResult === 'T21-4.21' && near(num(hio.ituPfdLimitResult), -112))
+  const down = regen.computeRegenDownlinkMode(sat, { ...link, rxCenterFrequency: 19.5 }, { mode: 'power' }).data
+  ok('高倾角再生式下行按 21.16.6C 计算', down.ituPfdRowResult === 'T21-4.22' && near(num(down.ituPfdLimitResult), -112))
+  ok('申报记录明确适用第 147 号决议时保留对应限值', near(num(ngso({ ...link, art21Res147: true }, sat).ituPfdLimitResult), -111.5))
+  ok('远地点等于 18000 km 不套用高倾角行', ngso({ ...link, art21ApogeeKm: 18000 }, sat).ituPfdRowResult === 'T21-4.20b')
   // Ka 17.7-19.3 GHz NGSO
   const k0 = ngso({ rxCenterFrequency: '18.5', centerFrequency: '28.5' }, { frequencyBand: 'Ka' })
   ok('Ka 18.5 GHz NGSO 缺 N：T21-4.20b、限值 null、缺 N', k0.ituPfdRowResult === 'T21-4.20b' && k0.ituPfdLimitResult === null && k0.ituPfdMissingResult === 'N')

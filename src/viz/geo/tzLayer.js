@@ -179,6 +179,26 @@ export function highlightLines(B, offs, target) {
   return out
 }
 
+// 悬停只强化鼠标所在连通块。日界线始终保留自己的线型。
+export function hoverLines(B, offs, off, comp, face) {
+  const lines = [], near = []
+  for (const [ai, a, b] of B.adj) {
+    if (a < 0 || b < 0 || offs[a] === offs[b] || Math.abs(offs[a] - offs[b]) >= IDL_MIN) continue
+    const selected = offs[a] === off ? a : offs[b] === off ? b : -1
+    if (selected >= 0) (comp[selected] === comp[face] ? near : lines).push(B.arcs[ai])
+  }
+  return { lines, near }
+}
+
+export async function stationZones(stations, detail = '50m') {
+  const bundle = await ensureTzDetail(detail)
+  const zones = resolveZones(bundle)
+  return stations.map(({ name, lat, lon, id }) => {
+    const i = Number.isFinite(lat) && Math.abs(lat) <= 90 && Number.isFinite(lon) && Math.abs(lon) <= 180 ? hitFace(bundle, lon, lat) : -1
+    return { name, id, zone: i >= 0 && zones[i] >= 0 ? zoneName(zones[i]) : '' }
+  })
+}
+
 // ---------------------------------------------------------------- 色块分组
 // [{ off, k: 'l'|'s', faces: [面号] }]，按偏移与陆 / 海分组（海区用浅色），渲染器各自把面环拼成路径 / 网格。
 export function fillGroups(B, offs) {

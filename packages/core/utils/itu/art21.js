@@ -142,6 +142,7 @@ function makeResolver(ctx) {
     inCountries,
     lon, hasLon: Number.isFinite(lon),
     hio,
+    after2007: typeof c.after2007 === 'boolean' ? c.after2007 : c.pre1995 === true ? false : null,
     res147: c.res147 === true,
     pre1995: c.pre1995 === true,
     N: c.N, Nv: c.Nv, NN: c.NN, NS: c.NS, NcoMax: c.NcoMax
@@ -180,6 +181,7 @@ function altApplies(a, fMHz, R) {
   if (a.highMHz !== undefined) parts.push(fMHz <= a.highMHz);
   if (a.hio !== undefined) parts.push(R.hio === null ? { missing: ['hio'] } : R.hio === a.hio);
   if (a.res147 !== undefined) parts.push(R.res147 === a.res147);
+  if (a.after2007 !== undefined) parts.push(R.after2007 === null ? { missing:['after2007'] } : R.after2007 === a.after2007);
   if (a.pre1995 !== undefined) parts.push(R.pre1995 === a.pre1995);
   if (a.nMax !== undefined) {
     const n = num(R.N);
@@ -293,6 +295,19 @@ function assessPfd(p) {
   const pfdTotal = (Number.isFinite(eirp) && dKm > 0) ? eirp - 10 * log10(4 * Math.PI * Math.pow(dKm * 1000, 2)) : null;
   const res = limitAt(p && p.fGHz, p && p.deltaDeg, p && p.ctx);
   const out = { pfdTotal, pfdRef: null, limit: null, margin: null, refBwHz: null, limitCarrierBw: null, rowId: null, footnotes: [], missing: [], source: null, table: res };
+  // A carrier can enter 18.6–18.8 GHz even when its centre lies outside.
+  // Retain the separate band check if the main row needs more filing data.
+  const provision = '21.16.2';
+  const band = TABLE.footnotes[provision].additionalLimit;
+  const centre = num(p && p.fGHz) * 1e9;
+  const overlapHz = Math.max(0, Math.min(centre+B/2, band.highMHz*1e6) -
+    Math.max(centre-B/2, band.lowMHz*1e6));
+  if (band.services.includes(p?.ctx?.service || 'FSS') && overlapHz > 0 && pfdTotal != null) {
+    out.bandPfd = pfdTotal + 10 * log10(overlapHz / B);
+    out.bandMargin = band.limit - out.bandPfd;
+    out.exceptionMargin = out.bandMargin + band.exceedDb;
+    out.exceptionTimePct = band.exceedPctTime;
+  }
   if (!res) return out;
   out.rowId = res.rowId;
   out.footnotes = res.footnotes;
@@ -311,12 +326,16 @@ function assessPfd(p) {
     const m = pr === null ? null : l.limit - pr;
     if (!best || (m !== null && (best.m === null || m < best.m))) best = { l, pr, m };
   }
+  if (out.bandMargin != null && (best.m == null || out.bandMargin < best.m)) {
+    best = { l:{ ...band,rowId:provision }, pr:out.bandPfd, m:out.bandMargin, overlapHz };
+    out.footnotes = uniq([...out.footnotes, provision]);
+  }
   out.refBwHz = best.l.refBwHz;
   out.rowId = best.l.rowId;
   out.limit = best.l.limit;
   out.pfdRef = best.pr;
   out.margin = best.m;
-  out.limitCarrierBw = (B > 0) ? best.l.limit + 10 * log10(Math.max(B, best.l.refBwHz) / best.l.refBwHz) : null;
+  out.limitCarrierBw = (B > 0) ? best.l.limit + 10 * log10(B / (best.overlapHz || Math.min(B, best.l.refBwHz))) : null;
   return out;
 }
 

@@ -19,7 +19,7 @@ const KEY = 'shell-ui-v2'
 // 注意：这张表是 side 的持久化白名单，活动栏新增一项就必须同步加进来，
 // 否则重开软件后 localStorage 里的值过不了 :18 的校验、静默回落到 'constellation'
 //（'env' 曾经就漏在这里，表现为「环境场不被记忆」）。
-const SIDES = ['constellation', 'antenna', 'satcov', 'beams', 'vis', 'poly', 'gxt', 'markers', 'links', 'env', 'envLive', 'model', 'focus', 'geo']
+const SIDES = ['constellation', 'antenna', 'satcov', 'beams', 'vis', 'poly', 'gxt', 'markers', 'links', 'env', 'envLive', 'model', 'focus', 'geo', 'tz']
 // 出厂宽度 340（原 300）：参数行是「标签列 + 控件 + 读数列」三段，300px 下控件那段只剩一百出头，
 // 英文标签列还要再宽一档 —— 拖过一次的用户读的是自己存的值，这里只管第一次打开时的观感。
 export const shellUi = reactive({ toolbar: true, log: false, side: 'constellation', sideLast: 'constellation', exw: 340, exwVis: 400, satInfo: false, satInfoW: 300 })   // 信息栏出厂收起：聚焦卫星即弹出、清空即收起（2026-10-15，首启不再空占 300 px）
@@ -36,7 +36,7 @@ try {
   }
 } catch { /* ignore */ }
 // 不受激活锁的侧栏视图：地图综合设置（底图配色 / 边界 / 地名等纯显示偏好）未激活也可用
-const UNLOCKED_SIDES = ['geo']
+const UNLOCKED_SIDES = ['geo', 'tz']
 export const sideLocked = (k) => !!k && !UNLOCKED_SIDES.includes(k)
 
 if (shellUi.side) shellUi.sideLast = shellUi.side   // 老快照没有 sideLast 字段：由当前 side 补一个

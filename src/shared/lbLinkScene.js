@@ -32,9 +32,12 @@ const blocked = (why) => ({ blocked: why })
  * 仰角 → 地心中心角（度）：λ = arccos( (Re/(Re+h))·cos ε ) − ε。
  * 站与星下点之间的地面大圆角距，与 ngsoGeometry 的覆盖地心半角同一式子。
  */
-export function centralAngleDeg(elevDeg, altKm) {
+export function centralAngleDeg(elevDeg, altKm, stationKm = 0, distanceKm = null) {
   const e = num(elevDeg), h = num(altKm)
   if (e === null || h === null || !(h > 0)) return null
+  if (distanceKm > 0 && stationKm > 0) {
+    return Math.atan2(distanceKm * Math.cos(e * D2R), RE_KM + stationKm + distanceKm * Math.sin(e * D2R)) * R2D
+  }
   const c = (RE_KM / (RE_KM + h)) * Math.cos(e * D2R)
   return Math.acos(Math.max(-1, Math.min(1, c))) * R2D - e
 }
@@ -85,9 +88,9 @@ export function satForSide(scene, side) {
   return null
 }
 
-const station = (id, role, name, lon, lat) => {
+const station = (id, role, name, lon, lat, altitudeKm) => {
   const lo = num(lon), la = num(lat)
-  return (lo === null || la === null) ? null : { id, kind: 'station', role, name: name || (role === 'rx' ? '收信站' : '发信站'), lonDeg: lo, latDeg: la, altKm: 0 }
+  return (lo === null || la === null) ? null : { id, kind: 'station', role, name: name || (role === 'rx' ? '收信站' : '发信站'), lonDeg: lo, latDeg: la, altKm: num(altitudeKm) || 0 }
 }
 const satNode = (id, name, lon, lat, alt) => {
   const lo = num(lon), la = num(lat), h = num(alt)
@@ -101,8 +104,8 @@ export function buildGeoScene(sel, params) {
   if (!sel || sel.error || !sel.data) return null
   const d = sel.data
   const lp = (params && params.linkParams) || {}, sp = (params && params.satParams) || {}
-  const tx = station('tx', 'tx', sel.txName, pick(d.earthLongitudeResult, lp.longitude), pick(d.earthLatitudeResult, lp.latitude))
-  const rx = station('rx', 'rx', sel.rxName, pick(d.rxLongitudeResult, lp.rxLongitude), pick(d.rxLatitudeResult, lp.rxLatitude))
+  const tx = station('tx', 'tx', sel.txName, pick(d.earthLongitudeResult, lp.longitude), pick(d.earthLatitudeResult, lp.latitude), pick(d.uplinkStationAltitudeResult, lp.altitude))
+  const rx = station('rx', 'rx', sel.rxName, pick(d.rxLongitudeResult, lp.rxLongitude), pick(d.rxLatitudeResult, lp.rxLatitude), pick(d.downlinkStationAltitudeResult, lp.rxAltitude))
   const sat = satNode('sat', sp.satelliteName, pick(d.orbitPositionResult, sp.orbitPosition, sp.position), 0, GEO_ALT_KM)
   if (!tx) return blocked('缺少发信站经纬度')
   if (!rx) return blocked('缺少收信站经纬度')
@@ -128,8 +131,8 @@ export function buildNgsoScene(sel, params) {
   if (!sel || sel.error || !sel.data) return null
   const d = sel.data
   const lp = (params && params.linkParams) || {}, sp = (params && params.satParams) || {}
-  const tx = station('tx', 'tx', sel.txName, pick(d.earthLongitudeResult, lp.longitude), pick(d.earthLatitudeResult, lp.latitude))
-  const rx = station('rx', 'rx', sel.rxName, pick(d.rxLongitudeResult, lp.rxLongitude), pick(d.rxLatitudeResult, lp.rxLatitude))
+  const tx = station('tx', 'tx', sel.txName, pick(d.earthLongitudeResult, lp.longitude), pick(d.earthLatitudeResult, lp.latitude), pick(d.uplinkStationAltitudeResult, lp.altitude))
+  const rx = station('rx', 'rx', sel.rxName, pick(d.rxLongitudeResult, lp.rxLongitude), pick(d.rxLatitudeResult, lp.rxLatitude), pick(d.downlinkStationAltitudeResult, lp.rxAltitude))
   if (!tx) return blocked('缺少发信站经纬度')
   if (!rx) return blocked('缺少收信站经纬度')
   const g = sel.geom
@@ -157,7 +160,7 @@ export function buildNgsoScene(sel, params) {
 
   // 闭式球面：两颗示意星，方位各取指向对端（仰角只定中心角、不定方位，故方位纯属示意）
   const altKm = w ? num(w.up.altKm) : num(lp.orbitAltitude)
-  const λu = centralAngleDeg(upEl, altKm), λd = centralAngleDeg(dnEl, w ? num(w.dn.altKm) : altKm)
+  const λu = centralAngleDeg(upEl, altKm, tx.altKm, upKm), λd = centralAngleDeg(dnEl, w ? num(w.dn.altKm) : altKm, rx.altKm, dnKm)
   if (λu === null || λd === null) return blocked('缺少轨道高度或最差仰角')
   const pu = destPoint(tx.latDeg, tx.lonDeg, initialBearing(tx.latDeg, tx.lonDeg, rx.latDeg, rx.lonDeg), λu)
   const pd = destPoint(rx.latDeg, rx.lonDeg, initialBearing(rx.latDeg, rx.lonDeg, tx.latDeg, tx.lonDeg), λd)
@@ -224,8 +227,8 @@ export function buildRegenScene(sel, params, mode) {
   const isDown = mode === 'down'
   const g = sel.geom, w = g && g.worst
   const st = isDown
-    ? station('rx', 'rx', sel.txName, pick(d.rxLongitudeResult, lp.rxLongitude), pick(d.rxLatitudeResult, lp.rxLatitude))
-    : station('tx', 'tx', sel.txName, pick(d.earthLongitudeResult, lp.longitude), pick(d.earthLatitudeResult, lp.latitude))
+    ? station('rx', 'rx', sel.txName, pick(d.rxLongitudeResult, lp.rxLongitude), pick(d.rxLatitudeResult, lp.rxLatitude), pick(d.downlinkStationAltitudeResult, lp.rxAltitude))
+    : station('tx', 'tx', sel.txName, pick(d.earthLongitudeResult, lp.longitude), pick(d.earthLatitudeResult, lp.latitude), pick(d.uplinkStationAltitudeResult, lp.altitude))
   if (!st) return blocked(isDown ? '缺少收信站经纬度' : '缺少发信站经纬度')
   const elevDeg = w ? num(isDown ? w.dn.elevDeg : w.up.elevDeg) : num(isDown ? d.rxElevationResult : d.elevationResult)
   const slantKm = w ? num(isDown ? w.dn.slantKm : w.up.slantKm) : num(isDown ? d.rxSlantRangeResult : d.slantRangeResult)
@@ -244,7 +247,7 @@ export function buildRegenScene(sel, params, mode) {
   }
   // 闭式球面：仰角只定中心角不定方位 → 方位取指向赤道一侧（示意），高度取轨道高度
   const altKm = w ? num(isDown ? w.dn.altKm : w.up.altKm) : num(lp.orbitAltitude)
-  const λ = centralAngleDeg(elevDeg, altKm)
+  const λ = centralAngleDeg(elevDeg, altKm, st.altKm, slantKm)
   if (λ === null) return blocked('缺少轨道高度或最差仰角')
   const brg = st.latDeg >= 0 ? 180 : 0
   const p = destPoint(st.latDeg, st.lonDeg, brg, λ)

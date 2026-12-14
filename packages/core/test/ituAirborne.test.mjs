@@ -48,21 +48,22 @@ if (haveData) {
     ok('10 km：气体总衰减 < 0.15 dB（地面约 1 dB）', g10.A < 0.15 && g0.A > 0.8, `${g0.A.toFixed(3)} → ${g10.A.toFixed(3)} dB`)
   }
 
-  const KA = { frequencyBand: 'Ka', orbitPosition: 110.5 }
+  const KA = { frequencyBand: 'Ka', orbitPosition: 95 } // 广州仰角在 P.618 雨致 XPD 适用范围内
   const base = {
     centerFrequency: 30, rxCenterFrequency: 20, latitude: 39.9, longitude: 116.4, uplinkAvailability: 100,
     rxLatitude: 23.13, rxLongitude: 113.26, rxRainRate: 83, rxDownlinkAvailability: 99.5,
     rxAntennaDiameter: 0.6, rxAntennaEfficiency: 60, rxFeederLoss: 0.3, rxReceiverNoiseTemp: 75,
     rxAntennaNoiseTempMode: '自动', downlinkPolarization: 'L'
   }
-  const run = (altM) => quiet(() => core.computeLinkMode(KA, Object.assign({}, base, { rxAltitude: altM }), { mode: 'power', powerW: 10 })).data
+  const run = (altM, sat = KA) => quiet(() => core.computeLinkMode(sat, Object.assign({}, base, { rxAltitude: altM }), { mode: 'power', powerW: 10 })).data
   const g = run(core.geoAutoFill(23.13, 113.26).altitude || 0), a = run(10000)
   ok('高站 10 km：雨为零、云和闪烁保留', +a.downlinkRainAttenuationResult === 0 && +a.downlinkCloudAttenuation > 0 && +a.downlinkScintillationResult > 0)
   ok('高站 10 km：系统噪温约 120 K（晴空系统噪温）', +a.systemNoiseTempKResult > 115 && +a.systemNoiseTempKResult < 130 && +g.systemNoiseTempKResult > +a.systemNoiseTempKResult,
     `${g.systemNoiseTempKResult} → ${a.systemNoiseTempKResult} K`)
   const dCN = +a.downlinkThermalCN - +g.downlinkThermalCN
-  ok('高站 10 km（99.5%，功放固定 10 W）：下行热噪 C/N 比旧口径多出的约 3 dB 已兑现', +a.downlinkThermalCN > 17 && dCN > 10,
-    `地面 ${g.downlinkThermalCN} → 10 km ${a.downlinkThermalCN} dB`)
+  const high = run(10000, { ...KA, orbitPosition: 110.5 })
+  ok('高站 10 km（99.5%，功放固定 10 W）：110.5°E 下行热噪 C/N > 17 dB，95°E 相对地面提高超过 10 dB', +high.downlinkThermalCN > 17 && dCN > 10,
+    `110.5°E ${high.downlinkThermalCN} dB，95°E 地面 ${g.downlinkThermalCN} → 10 km ${a.downlinkThermalCN} dB`)
   ok('地面站：云柱 100%、闪烁照算（与机载修正无关）', +g.downlinkCloudAttenuation > 0.2 && +g.downlinkScintillationResult > 0.1,
     `云 ${g.downlinkCloudAttenuation}、闪烁 ${g.downlinkScintillationResult} dB`)
 

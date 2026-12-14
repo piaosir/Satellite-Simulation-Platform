@@ -105,6 +105,8 @@ const KEY = (set, z, r, c) => set + '/' + z + '/' + r + '/' + c
 const LIMIT = 600
 const cache = new Map()   // key -> HTMLImageElement（已 complete）
 const inflight = new Map()
+// 视角突变时，全部并发槽可能被上一视角或另一视图占满。只订阅下一次空位，不排过时的片号。
+const waitForSlot = new Set()
 // 缺片负缓存：key -> 失败时刻。★ 没有它，一片取不到就会【每帧重发一次请求】——离线包只切到 L6
 // 却按 L7 去取时，那是每秒几百次必然 404 的请求；接在线源时更是直接打成 DoS。
 // 只记 MISS_TTL 毫秒，过期重试 → 补装离线包 / 网络恢复后仍能自愈，不需要重启。
@@ -136,15 +138,37 @@ export function getTile(set, z, row, col, onReady) {
   //   （毫秒级就回），一接上高延迟的在线源（GIBS 单片往返约 0.6 s）就瞬间堆到几百个在飞，
   //   浏览器每域只放 6 个并行、其余全在排队，越排越长、越久越不出图。压住入口即可：
   //   闸满时直接返回 null，调用方记成 pending，下一帧自然重试。
-  if (!inflight.has(k) && inflight.size >= MAX_INFLIGHT) return null
+  if (!inflight.has(k) && inflight.size >= MAX_INFLIGHT) {
+    if (onReady) waitForSlot.add(onReady)
+    return null
+  }
   if (!inflight.has(k)) {
     const img = new Image()
+    // 2D、3D 共用在途请求；切换视图时新订阅方也必须得到重绘通知。
+    const listeners = new Set()
     img.decoding = 'async'
-    img.onload = () => { inflight.delete(k); misses.delete(k); touch(k, img); onReady && onReady() }
-    img.onerror = () => { inflight.delete(k); misses.set(k, performance.now()) }
-    inflight.set(k, img)
+    const finish = (ok) => {
+      if (inflight.get(k) !== listeners) return
+      inflight.delete(k)
+      img.onload = img.onerror = null
+      if (ok) { misses.delete(k); touch(k, img) }
+      else misses.set(k, performance.now())
+      for (const notify of waitForSlot) listeners.add(notify)
+      waitForSlot.clear()
+      for (const notify of listeners) notify()
+    }
+    // load 只保证字节到达，首次贴图仍可能在渲染线程同步解码（尤其是安装包里的 AVIF）。
+    img.onload = () => {
+      if (typeof img.decode !== 'function' || globalThis.document?.hidden) return finish(true)
+      // Chromium 在遮挡/后台时可能延后兑现 decode，不能把整个取片队列锁到下一次合成。
+      const timer = setTimeout(() => finish(true), 32)
+      img.decode().then(() => finish(true), () => finish(false)).finally(() => clearTimeout(timer))
+    }
+    img.onerror = () => finish(false)
+    inflight.set(k, listeners)
+    if (onReady) listeners.add(onReady)
     img.src = tileUrl(set, z, row, col)
-  }
+  } else if (onReady) inflight.get(k).add(onReady)
   return null
 }
 
@@ -199,7 +223,7 @@ export function getTileFallback(set, z, row, col, onReady) {
     }
     if (kids.length === 4) { for (const c of kids) touch(KEY(set, z + 1, row * 2 + c.j, col * 2 + c.i), c.img); return { children: kids, exact: false } }
   }
-  return getTileOrParent(set, z, row, col, onReady)
+  return ancestorHit(set, z, row, col)
 }
 // 顺手把一批片的父片拉进缓存：缩小一档时要的正是它们，本地读盘几毫秒就到，几乎不会再看见祖先片糊一下。
 export function prefetchParents(set, z, list, onReady) {
@@ -248,5 +272,5 @@ export function warm(set, z, onReady) {
   for (let r = 0; r < nr; r++) for (let c = 0; c < nc; c++) getTile(set, z, r, c, onReady)
 }
 
-export function clearTiles() { cache.clear(); inflight.clear() }
+export function clearTiles() { cache.clear(); inflight.clear(); waitForSlot.clear(); misses.clear() }
 export const tileStats = () => ({ cached: cache.size, loading: inflight.size })

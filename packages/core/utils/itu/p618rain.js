@@ -13,7 +13,7 @@ function rainBeta(p, latDeg, elevDeg) {
 
 function scaleRainAttenP618_14(A001, p, latDeg, elevDeg) {
   p = normalizeP(p);
-  if (p === 0 || (p > 5 && p <= 50)) return 0; // 晴空，或 §2.5 式 (66) 不含降雨分量
+  if (p === 0) return 0;
   if (!(p >= 0.001 && p <= 5 && Number.isFinite(A001) && A001 >= 0)) return NaN;
   if (A001 === 0 || p === 0.01) return A001;
   const beta = rainBeta(p, latDeg, elevDeg);
@@ -38,8 +38,7 @@ function rainSlantLength(deltaKm, el) {
 function calculateSinglePathRainAttenuation(R001, freq, pol, latitude, longitude, orbitPos, altitude, elevOverride, tauDeg, hR) {
   let el = elevOverride;
   if (el == null && orbitPos != null) {
-    const c = Math.cos(latitude * RAD) * Math.cos((orbitPos - longitude) * RAD);
-    el = Math.atan2(c - 0.15127, Math.sqrt(1 - c * c)) / RAD;
+    el = require('../stationGeometry.js').geoLook(latitude, longitude, orbitPos, altitude).elevation;
   }
   // Steps 1–4，式 (1)–(3)
   const h0 = hR == null ? getIsothermHeight(latitude, longitude) : hR - 0.36;

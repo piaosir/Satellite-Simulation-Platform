@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
+import { createLibraryAdder } from '../../../src/shared/lbLibrary.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const require = createRequire(import.meta.url)
@@ -69,6 +70,29 @@ for (const [name, src] of [['linkbudget', A], ['ngso', B]]) {
   ok('#8：批量设值字段下拉带组名', /\{\{ batchLabel\(f\) \}\}/.test(A) && !/:value="f\.key">\{\{ f\.label \}\}<\/option>/.test(A))
   ok('#8：复制带表头与导出同一写法（colLabel + sideOf）', /colLabel\(\{[^}]*groupLabel: sideOf\(props\.fields\[c\]\)/.test(A))
   ok('rowMenuExtra 渲染在菜单末尾', /v-for="\(it, k\) in rowMenuExtra"/.test(A) && /runExtra\(it\)/.test(A))
+}
+
+// 新增只是一项操作。表格回填的 id 必须与打开编辑的条目一致。
+{
+  const libraries = {}
+  const opened = []
+  for (const kind of ['station', 'sat', 'carrier']) {
+    const items = []
+    libraries[kind] = { items, create: () => ({ id: kind + items.length, name: '', nameAuto: true, form: {} }) }
+  }
+  const add = createLibraryAdder(libraries, (kind, id) => opened.push({ kind, id }))
+  for (const [kind, { items }] of Object.entries(libraries)) {
+    const first = add(kind), second = add(kind)
+    ok(kind + '：新增两次，分别命名并跳到新条目', items.length === 2 && first !== second &&
+      items[0].id === first && items[1].id === second && items[0].name && items[1].name && items[0].name !== items[1].name &&
+      opened.at(-1).kind === kind && opened.at(-1).id === second)
+  }
+  for (const app of ['linkbudget/LinkBudgetApp', 'ngso/NgsoLinkBudgetApp', 'regen/RegenLinkBudgetApp', 'e2e/E2eLinkBudgetApp']) {
+    const src = readFileSync(join(ROOT, 'src', app + '.vue'), 'utf8')
+    const grids = src.match(/<StationGrid\b[^>]*>/g) || []
+    ok(app + '：选择器和全部链路表接入新增', !src.includes("label: '（默认）'") &&
+      src.includes('新增配置</option>') && grids.every((g) => g.includes(':add-lib-config="addLibConfig"')))
+  }
 }
 
 console.log(`\nstationGridSync：${pass} 通过，${fail} 失败`)

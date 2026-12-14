@@ -45,7 +45,7 @@ for (const n of ['calculateSinglePathRainAttenuation', 'getCoefficients', 'scale
 {
   lc.setOutputPrecisionBoost(8); ng.setOutputPrecisionBoost(8)
   try {
-    const sat = { frequencyBand: 'Ka', orbitPosition: 110.5 }
+    const sat = { frequencyBand: 'Ka', orbitPosition: 95 }
     const inp = {
       centerFrequency: 30, rxCenterFrequency: 20, latitude: 31.2, longitude: 121.5, rxLatitude: 23.13, rxLongitude: 113.26,
       rainRate: 60, rxRainRate: 83, uplinkAvailability: 99.7, rxDownlinkAvailability: 99.9, uplinkPolarization: 'R', downlinkPolarization: 'L',

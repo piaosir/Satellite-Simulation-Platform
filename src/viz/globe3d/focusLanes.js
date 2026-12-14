@@ -10,11 +10,11 @@ export const RE = 6371
 export const LIFT = 12  // 轨迹/足迹抬离地表 ~12km，避免与球面 z-fighting
 
 // 经纬高 → 场景坐标。★ Y 是极轴（不是 Z）：地球自转/轨道圈整组旋转都绕它。
-export function llaToVec(latDeg, lonDeg, altKm) {
+export function llaToVec(latDeg, lonDeg, altKm, target = new THREE.Vector3()) {
   const r = (RE + altKm) / RE
   const phi = (90 - latDeg) * Math.PI / 180
   const theta = (lonDeg + 180) * Math.PI / 180
-  return new THREE.Vector3(
+  return target.set(
     -r * Math.sin(phi) * Math.cos(theta),
     r * Math.cos(phi),
     r * Math.sin(phi) * Math.sin(theta)

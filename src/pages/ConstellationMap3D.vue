@@ -1,4 +1,5 @@
 <script setup>
+import { kmToMetres } from '../shared/altitudeUnits.js'
 import { ref, reactive, shallowRef, computed, watch, nextTick, onMounted, onBeforeUnmount, toRef, provide, toRaw, defineComponent, defineAsyncComponent, h as hVnode } from 'vue'
 import { cursor } from '../stores/cursor'
 import { pickCoverageLayer, pickLinkGeometry } from '../shared/mapObjectPick.js'
@@ -19,7 +20,7 @@ import { kwId } from '../shared/cmdKeywords.js'
 import { clock, onTick, goLive, togglePlay, setTime as clockSetTime, stepBy as clockStepBy, stepByKey as clockStepByKey, setStep as clockSetStep, setSpeed as clockSetSpeed, releaseClock, resumeClock, effective as clockEff, capped as clockCapped, restoreState as clockRestore, setRange as clockSetRange, bootSceneMs } from '../stores/simClock'
 import { STEP_PRESETS, SPEED_PRESETS, followWindow, snapMs, fmtStepShort, fmtRate, fmtOffset } from '../shared/simClockCore.js'
 import { SPAN_MIN_SEC, SPAN_MAX_SEC, fmtSpanSec, normPeriod } from '../shared/tlPeriod.js'
-import { computeRuler, LAB_PAD } from '../shared/tlRuler.js'
+import { computeRuler, distinguishFolds, LAB_PAD } from '../shared/tlRuler.js'
 import TimelineSettings from '../components/TimelineSettings.vue'
 import { uiFont } from '../stores/uiFont'
 import { logMsg, diagMsg } from '../stores/log'
@@ -47,10 +48,12 @@ import LinkNodeIcon from '../components/LinkNodeIcon.vue'
 import VisObjectSelect from '../components/VisObjectSelect.vue'
 import AppDialog from '../components/AppDialog.vue'
 import NumBox from '../components/NumBox.vue'
+import WallTimeInput from '../components/WallTimeInput.vue'
+import { inputCandidates, inputText } from '../shared/timeWindowInput.js'
 import TzPicker from '../components/TzPicker.vue'
 import RenderIsolate from '../components/RenderIsolate.vue'   // 渲染隔离：时间条 / 过境表等不跟着每拍整页重渲
 import VirtualRows from '../components/VirtualRows.vue'       // 定高行虚拟滚动：右栏聚焦集列表
-import { tzOffMin, tzTag, tzParts, tzToMs, normTzMode, tzOffLabel } from '../shared/tz.js'
+import { tzOffMin, tzTag, tzParts, dayStart, parseOffset, normTzMode, tzOffLabel } from '../shared/tz.js'
 import SatList from '../components/SatList.vue'
 import SatFilterBar from '../components/SatFilterBar.vue'
 import SatLayersPanel from '../components/SatLayersPanel.vue'
@@ -114,14 +117,15 @@ import { modelToBody, quatNormalize, defaultImportQ } from '@core/models/bodyFra
 // 本体系 → 模型轴米的包围盒：与工作台「保存到库」写 geometry.bboxM 的是同一个函数（wbStore.paramGeomFields），读数逐位同源
 import { bodyBoxToModelBox } from '../model/wbLogic.js'
 import { IMAGERY_SOURCES, DEFAULT_IMAGERY, imagerySource, loadImagery } from '../viz/imagery.js'
+import { flatGeomOf } from '../viz/flatmap/focusGeometry.js'
 import { createFlatCoverage, planeSigOf } from '../viz/flatmap/flatCoverage.js'
 // 标记符号形状表（2D/3D 两个渲染器共用同一支画笔，见 viz/markers/markSymbols.js）
 import { MARK_STYLE_DEF, restoreMarkerStyle, pointLegend, trackColor, trackLegend } from '../viz/markers/markerLegend.js'
 import { MARK_SHAPES, PT_DOT_K } from '../viz/markers/markSymbols.js'
 import { LAND as LAND_MORANDI, LAND_UNIFORMS, LAND_DEFAULT, migrateLandOverrides } from '../viz/landPalette.js'
 import { countryAt, currentLandColor, countryList } from '../viz/globe3d/countryPick.js'
-import { BORDER_DEF, GRID_STEPS } from '../viz/geo/borderStyle.js'
-import { onPovChange, getPov } from '../viz/geo/povResolver.js'
+import { BORDER_DEF, GRID_STEPS, savedGridSettings } from '../viz/geo/borderStyle.js'
+import { onPovChange, getPov, ensureDetail, hasDetail } from '../viz/geo/povResolver.js'
 import { POV_META, CUSTOM_POV, povTableOf, normMapPov } from '../viz/geo/povList.js'
 import { CUSTOMIZABLE_DISPUTES, OWNER_ZH } from '../viz/geo/frozen.js'
 import { getMapPov, onMapPov, saveMapPov } from '../stores/mapPov.js'
@@ -129,7 +133,7 @@ import { admIndex, loadPack, mergePacks } from '../viz/geo/admPacks.js'
 import { mapCrs, setMapCrs, restoreMapCrs, MAP_CRS_DEF, MAP_CRS_REV, lon0ToCenter, centerToLon0, projOpts, LOOK_MODES, frameThemeOf } from '../stores/mapCrs.js'
 import { theme as uiTheme } from '../stores/theme'
 import { PROJECTIONS, projParams } from '../viz/geo/projection.js'
-import { GEO_STEPS } from '../viz/geo/geoFrame.js'   // 经纬图框的间隔档（地图设置 → 2D 投影）
+
 import { waterList } from '../viz/geo/waterNames.js'
 import { CHAINS, CHAIN_DEF } from '../viz/geo/islandChains.js'
 import { DATUMS } from '../viz/geo/datum.js'
@@ -142,8 +146,15 @@ import { useVisibility, orbitClass } from '../viz/vis/useVisibility.js'
 import { useEnvField } from '../viz/env/useEnvField.js'
 import { useLiveField } from '../viz/env/useLiveField.js'
 import { useTzLayer, TZ_PICK_OFFS } from '../viz/env/useTzLayer.js'
+import { supportsTzStrips } from '../viz/geo/tzStyle.js'
+import { stationZones } from '../viz/geo/tzLayer.js'
 import { TZ_CREDIT } from '../viz/geo/tzCredit.js'
 import { usePerfTable } from '../viz/grd/usePerfTable.js'
+import JointSettings from '../components/JointSettings.vue'
+import JointResults from '../components/JointResults.vue'
+import { pointingSig as jointPointing } from '../viz/grd/useSatPerfTable.js'
+import { useJoint } from '../viz/joint/useJoint.js'
+import { comparisons } from '../viz/joint/exchange.js'
 import { useShellCoverage } from '../viz/grd/useShellCoverage.js'
 import { createNoradResolver, foldersForNorads, linkedNodesOf, linkMissing as treeLinkMissing, followFolder as treeFollowFolder, ephGroupsToLoad, grdLivePayload, createLiveThrottle, focusStale, createFollowGate, synthGroupDrives, treeNavState, nodeLinkId, treeSetMembers, treeSetEntries } from '../viz/grd/treeLink.js'
 import { syncTreeGeoEntries, isTreeGeoId, TREE_GEO_LABEL, TREE_GEO_GROUP } from '../viz/grd/treeGeo.js'
@@ -153,6 +164,9 @@ import SatCovPanel from '../components/SatCovPanel.vue'
 import { createPerfWinHost } from '../viz/grd/perfWinHost.js'
 import SatCovShellPicker from '../components/SatCovShellPicker.vue'
 import GrdSetSections from '../components/GrdSetSections.vue'
+const GrdBatchExport = defineAsyncComponent(() => import('../components/GrdBatchExport.vue'))
+const PatternCutsWindow = defineAsyncComponent(() => import('../components/PatternCutsWindow.vue'))
+const RegionWindow = defineAsyncComponent(() => import('../analysis/RegionWindow.vue'))
 import { useGridSelect } from '../viz/grd/useGridSelect.js'
 import { useCheckList } from '../shared/ui/useCheckList.js'
 import ExcelGrid from '../components/ExcelGrid.vue'
@@ -162,7 +176,7 @@ import { fmtTzTime, fmtTzTimeOff, parseTzText } from '../shared/tzText.js'
 import sat from '../viz/constellation/satellite.js'
 // 取位的唯一入口：satrec（SGP4）与星历点序列（插值）两种传播体都走它。
 // 本文件从前有 15 处 sat.propagate，全部改到这里 —— 少改一处，点序列星就在那处静默出 NaN。
-import { posAt, propOf, isEphemEntry, propagatorLabel, periodMinOf, keepInRenderSet, overlayAt, normId as normNorad } from '../viz/constellation/satPos.js'
+import { posAt, posAtMs, propOf, propagatorLabel, periodMinOf, keepInRenderSet, overlayAt, normId as normNorad } from '../viz/constellation/satPos.js'
 // 信息栏扩展读数（状态矢量 / 密切根数 / 同步轨道 / 相对状态 / 星历）：取数与格式化，视频叠加同一份
 import { stateCard, stateVectorText, syncCard, syncPlot, relCard, ephemInfo, FRAME_LABEL } from '../viz/constellation/satStateCard.js'
 import { satReadout, setNominalLon, setBox, BOX_MAX } from '../stores/satReadout.js'
@@ -181,7 +195,7 @@ import { pf } from '../shared/num.js'
 import { vecToLatLon, llaToVec } from '../viz/globe3d/focusLanes.js'
 import { solarGeometry } from '../viz/terminator.js'
 import { moonPosition, moonPhase, sunDistanceKm } from '../viz/lunar.js'
-import { SPACE_DEF, spaceFromSaved } from '../viz/globe3d/spaceFx.js'
+import { SPACE_DEF, spaceFromSaved, savedImageryOn } from '../viz/globe3d/spaceFx.js'
 import { angleLabelAnchors } from '../viz/grd/angleContours.js'
 import { startAngleLabelDrag } from '../viz/grd/angleLabelDrag.js'
 import * as W from '../viz/wgs84.js'
@@ -271,7 +285,7 @@ const admQuery1 = ref('')          // 国家搜索框
 let provincesData = null
 let citiesData = null
 // 宇宙空间（地图设置 · 宇宙空间）：总开关 + 七项，各项拆开实现、各存各的字段 ——
-//   星空 / 大气辉光 / 太阳 / 月球：scene.setSpace（viz/globe3d/spaceFx.js，仅 3D；月球星历与姿态在 viz/lunar.js）；地球影像：applyImagery（3D + 平面图，原「影像底图」并进来）；
+//   星空 / 大气辉光 / 太阳 / 月球：scene.setSpace（viz/globe3d/spaceFx.js，仅 3D；月球星历与姿态在 viz/lunar.js）；
 //   晨昏效果：夜区按太阳高度角 0° → −18° 柔和压暗（3D 着色器 + 平面图栅格），卫星模型按太阳打光（关着 = 全亮）；
 //   晨昏线：分界线 + 自带的硬边夜区阴影（3D + 平面图；阴影只在晨昏效果不勾时画，不叠两层）。
 // 时刻取时间轴当前值 calcAt()（非系统时钟）——拖时间轴 / 实时推进时太阳、星空、晨昏随之移动，
@@ -340,7 +354,7 @@ const focusStyle = reactive({
   ringOn: true, ringColor: '#ffd27a', ringPx: 26,
   // 卫星 3D 模型（「卫星模型」侧栏）：球面图标开关与大小（包围半径的屏幕像素 × 2）；跟随卫星时的 HUD 七项（出厂全关 —— NASA Eyes 式干净画面；
   // ISL = 与 500 km 内邻星的通视连线，地球站 = 标记层地球站里仰角 ≥ 0° 的方向；挂点 = 绑定表里各挂点的视轴射线与视场锥）；
-  // followImagery：原「跟随时用影像底图」—— 已归地图设置 · 宇宙空间 · 地球影像（跟随只改视角），本页不再读；字段留着只为老存档不报错
+  // followImagery：原「跟随时用影像底图」—— 已归视图 · 卫星图（跟随只改视角），本页不再读；字段留着只为老存档不报错
   modelOn: true, modelPx: 28,
   // 主选星 HUD 的屏幕基准轴长。沿用旧配置的 ricPx。
   ricPx: SAT_TRIAD_DEF.px,
@@ -374,6 +388,7 @@ const flatActive = () => flatView.value || exportFlat.value
 const bsCoverage = ref(sideCtx() === 'satcov' ? 'satcov' : 'antenna')
 const shellOwnsFlat = () => sideCtx() === 'satcov' || (sideCtx() === 'beams' && bsCoverage.value === 'satcov')
 const grd = useGrdCoverage(() => scene, () => flat, () => flatView.value, {
+  captureLiveOf: node => satLivePos(node, true),
   flatActive,
   // 对星指向（boreType='sat'/'satoff'）的目标解析：身份串 → 当前时刻 ECEF(km)。星历与时间轴都在本页，
   // 故由本页注入；useGrdCoverage 自己不碰 SGP4。见下方 satTargetEcef。
@@ -505,29 +520,68 @@ function polygonGroups(list, placeholder, withVertexCount = false) {
   return [
     { key: 'none', items: [{ value: '', label: placeholder, kind: 'pg' }] },
     { key: 'polys', items: list.map(pg => {
-      const name = pg.name || 'Polygon'
+      const name = pg.name || byLang('未命名多边形', 'Unnamed polygon')
       const label = withVertexCount ? name + zhEn(`（${pg.pts.length}点）`, ` (${pg.pts.length} points)`) : name
       return { value: pg.id, label, kind: 'pg', objectId: pg.id, userLabel: true }
     }) }
   ]
 }
 const livePolyGroups = computed(() => polygonGroups(envLive.polyList.value, '未选择'))
-const coveragePolyGroups = computed(() => polygonGroups(polys.value, '（选择 Polygon）'))
-const hexPolyGroups = computed(() => polygonGroups(polys.value, '选 Polygon…', true))
+const coveragePolyGroups = computed(() => polygonGroups(polys.value, '（选择多边形）'))
+const hexPolyGroups = computed(() => polygonGroups(polys.value, '选择多边形…', true))
 // 两张场互斥：谁被打开，谁把对方关掉（同一个渲染槽）
 watch(() => env.on.value, (v) => { if (v && envLive.on.value) envLive.on.value = false })
 watch(() => envLive.on.value, (v) => { if (v && env.on.value) env.on.value = false })
 
-// 时区（地图综合设置视图的「时区」分区）：tzdb 2026e 规则 + timezone-boundary-builder 2026e 边界，按平台底图与主权层重绘。
+// 时区（视图菜单与工具栏）：tzdb 2026e 规则 + timezone-boundary-builder 2026e 边界，按平台底图与主权层重绘。
 // 打开即是一张时区图（CIA 体例：陆地按时区实色、海区航海带浅调、时区号、上下时区条、日界线）；悬停勾出同偏移的全部区域。
 // 自成一层，不占环境场的栅格槽 —— 与 ITU 场 / 实时气象同屏共存。
 // tzMode 在下方定义 → getter 传入避免 TDZ（仅运行时调用）
 const tz = useTzLayer({
+  on: toRef(view, 'timeZones'),
+  playing: () => clock.mode === 'play',
   draw: (spec) => { if (scene) scene.setTzLayer(spec); if (flat) flat.setTzLayer(spec) },
   drawHover: (h) => { if (scene) scene.setTzHover(h); if (flat) flat.setTzHover(h) },
   nowMs: () => clock.tMs,
   detail: () => displayQuality.value.mapDetail
 })
+
+watch(() => clock.mode, m => { if (m === 'pause') tz.tick(clock.tMs) })
+const tzGrid = ref(false), tzQuick = ref('')
+const tzStripSupported = computed(() => flatView.value && supportsTzStrips(mapCrs.proj))
+const tzReadings = computed(() => shellUi.side !== 'tz' ? [] : tz.picks.value.map(off => {
+  const [date, time] = fmtTzTime(clock.tMs, off).split(' ')
+  return { off, date, time, count: tz.on.value ? tz.counts.value[off] || 0 : 0 }
+}))
+function addOffset() {
+  const off = parseOffset(tzQuick.value)
+  if (off == null) return
+  if (!tz.picks.value.includes(off)) tz.togglePick(off)
+  tzQuick.value = ''
+}
+function tzQuickKey(e) {
+  if (e.isComposing || e.keyCode === 229) return
+  if (e.key === 'Enter') addOffset()
+  else if (e.key === 'Escape') tzQuick.value = ''
+  else if (e.key === 'ArrowDown') {
+    tzGrid.value = true
+    nextTick(() => document.querySelector('.tz-pk')?.focus())
+  } else return
+  e.stopPropagation(); e.preventDefault()
+}
+function tzGridKey(e) {
+  if (e.isComposing || e.keyCode === 229) return
+  const grid = e.currentTarget, cols = getComputedStyle(grid).gridTemplateColumns.split(' ').length
+  const delta = { ArrowLeft: -1, ArrowRight: 1, ArrowDown: cols, ArrowUp: -cols }[e.key]
+  if (e.key === 'Escape') {
+    tzGrid.value = false
+    grid.previousElementSibling.querySelector('input').focus()
+  } else if (delta) {
+    const i = [...grid.children].indexOf(e.target)
+    grid.children[Math.max(0, Math.min(i + delta, grid.children.length - 1))].focus()
+  } else return
+  e.preventDefault(); e.stopPropagation()
+}
 
 // 当前帧读数：帧号 / 帧时刻 / 起报时次 / 时钟是否落在已取时段内。
 // ★ 起报时次不是装饰：同一个钟点，00Z 起报的 f012 与 12Z 起报的 f000 是两份不同的数据，
@@ -718,14 +772,14 @@ const visSatGroups = computed(() => [
   { key: 'custom', items: [{ value: 'g:custom', label: '自定义卫星', kind: 'sat' }] }
 ].filter(group => group.items.length))
 const visTargetGroups = computed(() => [
-  { key: 'none', items: [{ value: '|', label: '（选择地球站 / 点 / Polygon）' }] },
+  { key: 'none', items: [{ value: '|', label: '（选择地球站 / 点标记 / 多边形）' }] },
   { key: 'stations', label: '地球站', items: stations.value.map(s => ({
     value: 'station|' + s.id, label: (s.name || zhEn('地球站', 'Earth Station')) + ' · ' + fmtLL(s.lat, s.lon), kind: 'st', userLabel: true
   })) },
   { key: 'points', label: '点标记', items: points.value.map(p => ({
     value: 'point|' + p.id, label: (p.name ? p.name + ' · ' : '') + fmtLL(p.lat, p.lon), kind: 'pt', objectId: p.id, userLabel: true
   })) },
-  { key: 'polys', label: 'Polygon（质心）', items: polys.value.map(pg => ({ value: 'poly|' + pg.id, label: pg.name || 'Polygon', kind: 'pg', objectId: pg.id, userLabel: true })) }
+  { key: 'polys', label: '多边形质心', items: polys.value.map(pg => ({ value: 'poly|' + pg.id, label: pg.name || byLang('未命名多边形', 'Unnamed polygon'), kind: 'pg', objectId: pg.id, userLabel: true })) }
 ].filter(group => group.items.length))
 // 可见性分析目标下拉：值形如 'kind|id'（kind ∈ station|point|traj|poly）→ 拆给 vis.setTarget
 function visPickTarget(v) {
@@ -763,14 +817,19 @@ function visDurS(min) {
 }
 // 双时区并排里「另一套」的档位：恒是 UTC ＋这一档。显示档位选了 UTC 时它退回本机——
 // 否则详情卡 / title / 导出里两轨会是一模一样的两列。
-const visAltTz = computed(() => (vis.accessTz.value === 'utc' ? 'local' : vis.accessTz.value))
+const visDisplay = computed(() => vis.followTimeline.value ? tzMode.value : vis.accessTz.value)
+const visAltTz = computed(() => (visDisplay.value === 'utc' ? 'local' : visDisplay.value))
 // 另一套时刻的时区角标：'UTC+8'（半时区如 'UTC+5:30'）
-function visTzTag(ms) { return tzTag(visAltTz.value, ms || vis.accessBaseMs.value || Date.now()) }
+function visTzTag(ms) { return tzTag(visAltTz.value, ms ?? vis.accessBaseMs.value) }
 // 当前显示档位的角标（时基行上那枚选择器显示的就是它）
-const visTzNow = computed(() => tzTag(vis.accessTz.value, vis.accessBaseMs.value || Date.now()))
+const visTzNow = computed(() => visTzRange(visDisplay.value, vis.accessBaseMs.value, accEndMs.value))
+function visTzRange(mode, start, end) {
+  const a = tzTag(mode, start), b = tzTag(mode, end)
+  return a === b ? a : a + ' → ' + b
+}
 // ms → 指定时区的日期分量；utc 省缺跟随显示档位（供表格），显式传值供双时区并排（详情卡 / title / 导出）
 function visP(ms, utc) {
-  const t = tzParts(ms, utc == null ? vis.accessTz.value : (utc ? 'utc' : visAltTz.value))
+  const t = tzParts(ms, utc == null ? visDisplay.value : (utc ? 'utc' : visAltTz.value))
   return { y: t.y, mo: t.mo, da: t.d, h: t.h, mi: t.mi, se: t.s }
 }
 const visHms = (ms, utc) => { const p = visP(ms, utc); return p2t(p.h) + ':' + p2t(p.mi) + ':' + p2t(p.se) }
@@ -794,18 +853,20 @@ const accEndMs = computed(() => vis.accessBaseMs.value + vis.accessKpi.value.hor
 // 甘特绝对时间刻度：整点对齐（显示时区），档位取到 ≤6 个刻度；午夜刻度改标日期
 const accAxis = computed(() => {
   const H = vis.accessKpi.value.horizonMin, base = vis.accessBaseMs.value
-  if (!(H > 0) || !base || !vis.accessResults.value.length) return []
+  if (!(H > 0) || !Number.isFinite(base) || !vis.accessResults.value.length) return []
   const STEPS = [15, 30, 60, 120, 180, 240, 360, 720, 1440]
   const step = STEPS.find((s) => H / s <= 6) || 1440 * Math.ceil(H / 6 / 1440)
   const p = visP(base), stepMs = step * 60000
-  const dayStart = base - ((p.h * 3600 + p.mi * 60 + p.se) * 1000) - (base % 1000)
+  const dayStart = Math.floor(base / 1000) * 1000 - (p.h * 3600 + p.mi * 60 + p.se) * 1000
   const out = [], endMs = base + H * 60000
   for (let t = dayStart + Math.ceil((base - dayStart) / stepMs) * stepMs; t <= endMs; t += stepMs) {
     const pct = (t - base) / (H * 60000) * 100
     if (pct < 2.5 || pct > 97.5) continue   // 端点值已在时窗读数行给出，贴边刻度只会被裁半
     const q = visP(t), midnight = q.h === 0 && q.mi === 0
-    out.push({ pct, label: midnight ? p2t(q.mo) + '-' + p2t(q.da) : p2t(q.h) + ':' + p2t(q.mi), day: midnight })
+    out.push({ pct, label: midnight ? p2t(q.mo) + '-' + p2t(q.da) : p2t(q.h) + ':' + p2t(q.mi), day: midnight,
+      date: [q.y, q.mo, q.da].join('/'), offset: tzOffMin(visDisplay.value, t) })
   }
+  distinguishFolds(out)
   return out
 })
 // 过境表行序（'time'=按 AOS 混排 + 日期分隔行；'sat'=按星分组）。行内预折好显示串，模板保持哑渲染
@@ -903,7 +964,7 @@ async function exportAccessExcel() {
   let tgtName = byLang('目标', 'Target')
   if (tk === 'station') tgtName = ((stations.value.find((x) => x.id === tid) || {}).name) || byLang('地球站', 'Earth station')
   else if (tk === 'point') { const p = points.value.find((x) => x.id === tid); tgtName = p ? (p.name || fmtLL(p.lat, p.lon)) : byLang('点标记', 'Point') }
-  else if (tk === 'poly') tgtName = ((polys.value.find((x) => x.id === tid) || {}).name) || 'Polygon'
+  else if (tk === 'poly') tgtName = ((polys.value.find((x) => x.id === tid) || {}).name) || byLang('未命名多边形', 'Unnamed polygon')
   const tp0 = meta.tp0 || (vis.targetPoints()[0] || null)
   const L = satSetLabel.value, base = vis.accessBaseMs.value, k = vis.accessKpi.value
   const payload = {
@@ -913,7 +974,7 @@ async function exportAccessExcel() {
     satSet: meta.satLabel || ((L.kind ? L.kind + ' · ' : '') + L.name), scanned: vis.accessScanned.value,
     minElevDeg: meta.minElev != null ? meta.minElev : (Number(vis.minElev.value) || 0),
     baseMs: base, horizonMin: k.horizonMin,
-    tzOffsetMin: tzOffMin(visAltTz.value, base), tzTag: visTzTag(base),
+    tzMode: visAltTz.value, tzOffsetMin: tzOffMin(visAltTz.value, base), tzTag: visTzTag(base),
     kpi: { pct: k.pct, coveredMin: k.coveredMin, maxGapMin: k.maxGapMin, gapCount: k.gapCount, sats: k.sats, passes: k.passes },
     sats: rows.map((s) => ({
       name: String(s.name || ''), noradId: String(s.noradId == null ? '' : s.noradId), slot: String(s.slot || ''),
@@ -939,6 +1000,7 @@ async function toggleGrd() {
 // perf / satPerf 是持久化桶 + 取值器，perfHost（viz/grd/perfWinHost.js）负责开窗、推状态、收操作。
 const perf = usePerfTable()
 const perfHost = createPerfWinHost({
+  locate: locateCoveragePoint,
   api: (typeof window !== 'undefined' && window.api && window.api.perfWin) || null,
   grd, perf, satPerf, satcov, envLive,
   scene: () => scene, flat: () => flat,
@@ -1051,6 +1113,8 @@ function satEntryById(id) {
   const live = isN ? renderEntries.find((x) => String(x.noradId) === key) : renderEntries.find((x) => x.name === key)
   if (live) return live
   if (isN) { const tg = treeGeoById.get(key); if (tg) return tg }
+  const eph = ephAllOwn.find(x => isN ? String(x.noradId) === key : x.name === key)
+  if (eph) return eph
   if (poolIndexReady()) { const e = isN ? _poolById.get(key) : _poolByName.get(key); if (e) return e }
   else requestSearchPoolForBore()
   return (isN ? customConst.findByNorad(key) : customConst.catalog().find((x) => x.name === key)) || null
@@ -1389,10 +1453,10 @@ function satcovAttAt(ctx) {
   const ctxAt = (tMs) => {
     if (tMs === _cT) return _cC
     let c = null
-    if (src && src.rec) {
+    if (src && (src.rec || src.eph)) {
       const d = new Date(tMs)
       let pv = null
-      try { pv = posAt(src.rec, d) } catch { pv = null }
+      try { pv = posAt(src, d) } catch { pv = null }
       c = pv && pv.position ? { pv, gmstRad: sat.gstime(d), tMs } : null
     } else c = { rEcef: W.geodeticToEcef(meta0.satLon, meta0.satLat, meta0.satAlt), tMs }
     _cT = tMs; _cC = c
@@ -1451,21 +1515,6 @@ satPerf.setTimeFmt((ms) => {
   return `${tYear(d)}-${p(tMon(d) + 1)}-${p(tDay(d))} ${p(tHour(d))}:${p(tMin(d))}:${p(tSec(d))}`
 })
 const satcovNowMs = computed(() => clock.tMs)
-// 点序列星被对星覆盖拒收时的一句状态（§4.4：不进计算，只说明状态）。
-// 同一颗星只报一次，免得逐拍刷屏。
-const satcovRejSeen = new Set()
-function satcovRejected(e) {
-  const k = String((e && e.noradId) || (e && e.name) || '')
-  if (!k || satcovRejSeen.has(k)) return
-  satcovRejSeen.add(k)
-  status.value = byLang('星历点序列不支持对星覆盖：', 'Ephemeris point sequences are not supported in satellite coverage: ') + ((e && e.name) || k)
-}
-function satcovEntries(ctx) {
-  const selfName = ctx ? String(ctx.satName || '') : ''
-  // 点序列星不进对星覆盖（§4.4 拒收清单）：壳层投影按轨道壳做，点序列没有壳的概念。
-  return renderEntries.filter((e) => (!selfName || e.name !== selfName) && !isEphemEntry(e))
-    .map((e) => ({ rec: e.rec, name: e.name, noradId: e.noradId, group: e.group, _cc: !!isCustomEntry(e) }))
-}
 // picks（只存名字/NORAD）→ 活体条目。星历更新后按身份重新解析，解析不到的自动缺席。
 // 解析走 satEntryById 的【全量】口径（在场 → 全量目录 → 自定义星座）：目标星是从全量目录里搜进来的，
 // 若这里只认在场，加得进列表却算不出行，表面上像「这颗星没被照到」——静默算错，比报错还糟。
@@ -1473,9 +1522,7 @@ function satcovResolvePicks(key) {
   const out = []
   for (const p of satPerf.picksOf(key)) {
     const e = satEntryById(p.noradId ? 'n:' + p.noradId : 'm:' + p.name)
-      || renderEntries.find((x) => x.name === p.name)      // 编号对不上了但名字还在（星历换版）
-    if (e && isEphemEntry(e)) { satcovRejected(e); continue }
-    if (e) out.push({ rec: e.rec, name: e.name, noradId: e.noradId, group: e.group, _cc: !!isCustomEntry(e) })
+    if (e) out.push({ ...e, _cc: !!isCustomEntry(e) })
   }
   return out
 }
@@ -1483,23 +1530,21 @@ function satcovResolvePicks(key) {
 // 每拍重算成员：星进波束就出现在表里，出去就消失 —— 这才是动态覆盖仿真该有的样子。
 // 取值复用本拍已算好的 ECEF 快照（_tickEcef，见 refreshPositions），不重跑 SGP4。
 let _tickEcef = null, _tickEcefN = 0
-function satcovInBeamNow(ctx) {
+function satcovInBeamNow(ctx, key) {
   const out = []
   if (!ctx || !ctx.beams || !ctx.beams.length) return out
-  // 成员判据＝落在【这一轮真画出来的那个波束】的方向图域内（与「加入波束内的星」按钮同一口径，
-  // 也与画面所见一致）；表里的取值仍按全部波束取最大，两者口径不同是刻意的：看到的是这个波束照到谁，
-  // 报的是这颗星在这根天线上最好能拿到多少。
-  const fb = ctx.key === satcov.active.value ? satcov.focusBeam.value : null   // 没画（或不是聚焦天线）就退回第一个
-  const bm = (fb && ctx.beams.find((b) => b.bi === fb.bi)) || ctx.beams[0]
+  const selected = satPerf.getOpts(key || ctx.key)?.beamSel
+  const beams = ctx.beams.filter(b => !Array.isArray(selected) || selected.includes(b.bi))
   const dirOpts = { pol: ctx.settings.pol, gainOffset: 0, pathLoss: 'none' }
-  const selfName = String(ctx.satName || '')
+  const node = grdNodeOf(ctx.meta?.folder)
+  const source = node && (node.noradId ? bodyEntryOf(node.noradId) : treeGeoCache.get(node.folder))
   const P = [0, 0, 0]
   // 快照与在场集对不上（刚换组/刚筛选，还没走过一拍）→ 就地传播一遍，宁可慢一次也不能少算星
   const fresh = _tickEcef && _tickEcefN === renderEntries.length
   const t = fresh ? null : satcovTimes()
   for (let k = 0; k < renderEntries.length; k++) {
     const e = renderEntries[k]
-    if (selfName && e.name === selfName) continue       // 源星自己不算目标
+    if (source && satKeyOf(e) === satKeyOf(source)) continue       // 源星自己不算目标
     const cc = !!isCustomEntry(e)
     if (fresh) {
       const x = _tickEcef[k * 3]
@@ -1511,9 +1556,8 @@ function satcovInBeamNow(ctx) {
       const ecf = sat.eciToEcf(pv.position, cc ? t.ccGmst : t.gmst)
       P[0] = ecf.x; P[1] = ecf.y; P[2] = ecf.z
     }
-    if (!sampleBeamAtEcef(bm.beam, ctx.igrid, ctx.basis, P, dirOpts)) continue
-    if (isEphemEntry(e)) continue                    // 点序列星不进对星覆盖（§4.4 拒收清单）
-    out.push({ rec: e.rec, name: e.name, noradId: e.noradId, group: e.group, _cc: cc })
+    if (!beams.some(bm => sampleBeamAtEcef(bm.beam, ctx.igrid, ctx.basis, P, dirOpts))) continue
+    out.push({ ...e, _cc: cc })
   }
   return out
 }
@@ -1521,7 +1565,7 @@ function satcovInBeamNow(ctx) {
 function satcovResolveTargets(ctx, key) {
   const k = key || (ctx && ctx.key) || ''
   if (satPerf.targetModeOf(k) !== 'beam') return satcovResolvePicks(k)
-  const list = satcovInBeamNow(ctx)
+  const list = satcovInBeamNow(ctx, k)
   satPerf.setBeamTargets(list.map((e) => ({ name: e.name, noradId: e.noradId, group: e.group })), k)
   return list
 }
@@ -1532,10 +1576,10 @@ function satcovAddInBeam(key) {
   const k = key || satcov.active.value
   const ctx = k ? grd.getPerfContext(perfHost.tables.antennaOf(k)) : null
   if (ctx && ctx.noEph) { status.value = '关联卫星当前无星历'; return }   // 源星此刻解不出：没有波束可取值，不是「没选天线」
-  if (!ctx || !ctx.beams.length) { status.value = '先选一根天线'; return }
-  const found = satcovInBeamNow(ctx).map((e) => ({ name: e.name, noradId: e.noradId, group: e.group }))
+  if (!ctx || !ctx.beams.length) { status.value = '未选择天线。'; return }
+  const found = satcovInBeamNow(ctx, k).map((e) => ({ name: e.name, noradId: e.noradId, group: e.group }))
   const n = satPerf.addTargets(found, k)
-  status.value = found.length ? `波束内 ${found.length} 星，新增 ${n} 个目标` : '当前波束内没有卫星'
+  status.value = found.length ? `方向图范围内 ${found.length} 颗卫星 · 新增目标 ${n} 颗` : '方向图范围内暂无卫星。'
 }
 // ---- 时间窗口（时段扫描）----
 // 与瞬时表最大的不同：源星与目标星都要按【任意时刻】解算，故得把两者的星历（satrec）交给表模块，
@@ -1546,8 +1590,7 @@ function satcovSourceRec(ctx) {
   if (!node) return null
   if (node.noradId) {
     const en = bodyEntryOf(node.noradId)   // 在场 → 全量目录 → 自定义星座（按数组引用记表，瞬时表逐拍问不再线性扫全量池）
-    if (en && isEphemEntry(en)) { satcovRejected(en); return null }
-    if (en) return { rec: en.rec, _cc: !!isCustomEntry(en) }
+    if (en) return { ...en, _cc: !!isCustomEntry(en) }
   } else if (node.elements) {
     try { return { rec: orbitSatrec(node), _cc: false } } catch { return null }
   }
@@ -1558,17 +1601,18 @@ function satcovBoreRec(ctx) {
   const st = ctx && ctx.settings
   if (!st || (st.boreType !== 'sat' && st.boreType !== 'satoff')) return null
   const e = satEntryById(st.boreSat)
-  if (e && isEphemEntry(e)) { satcovRejected(e); return null }
-  return e ? { rec: e.rec, _cc: !!isCustomEntry(e) } : null
+  return e ? { ...e, _cc: !!isCustomEntry(e) } : null
 }
 async function satcovScanWindows(key) {
   const k = key || satcov.active.value
-  const ctx = k ? grd.getPerfContext(perfHost.tables.antennaOf(k)) : null
-  if (!ctx) { status.value = '先选一根天线'; return }
-  if (ctx.noEph) { status.value = '关联卫星当前无星历'; return }       // 源星解不出：时段扫描会把它当固定星钉在存盘旧位置上
+  let ctx = k ? grd.getPerfContext(perfHost.tables.antennaOf(k)) : null
+  if (!ctx) { status.value = '未选择天线。'; return }
+  if (ctx.noEph && (!satcovSourceRec(ctx) || satPerf.targetModeOf(k)==='beam')) { status.value = '关联卫星当前无星历'; return }       // 源星解不出：时段扫描会把它当固定星钉在存盘旧位置上
   // 波束内档：目标 = 点「计算」那一刻在波束里的那批星（成员本身随时刻变，扫描得先钉住一份名单）
   const tgts = satcovResolveTargets(ctx, k)
-  if (!tgts.length) { status.value = satPerf.targetModeOf(k) === 'beam' ? '当前波束内暂无卫星。' : '暂无目标卫星。'; return }
+  if (!tgts.length) { status.value = satPerf.targetModeOf(k) === 'beam' ? '方向图范围内暂无卫星。' : '暂无目标卫星。'; return }
+  const source = satcovSourceRec(ctx)
+  if (ctx.noEph && source) ctx = grd.analysisContext(ctx.key)
   // 姿态 + 挂点（att）档：挂点轴随扫描时刻由 bodyRt 解（satcovAttAt；非 att 档为 null）
   await satPerf.computeWindows(ctx, satPerf.getOpts(k), tgts, satcovTimes(), satcov.shells.value, satcov.s.hEx,
     { srcRec: satcovSourceRec(ctx), boreRec: satcovBoreRec(ctx), attAt: satcovAttAt(ctx) }, k)
@@ -1635,7 +1679,7 @@ function satcovSetPickSrc(v) { satcovPickSrc.value = v; satcovLoadShellPool() }
 function satcovAddPicked(items) {
   const n = satcov.addShells(items)
   satcovPickOpen.value = false
-  status.value = n ? `新增 ${n} 层壳层` : '选中的壳层都已在库中'
+  status.value = n ? `已添加 ${n} 个轨道壳层` : '所选轨道壳层均已添加。'
 }
 // ---- 拖拽波束 ----
 // 对地视图：光标落点在地球表面，落点即指向点。
@@ -1715,10 +1759,11 @@ async function satcovSearch(q, limit = 60, exclude = null) {
     if (seen.has(k) || (skip && skip.has(k))) return
     seen.add(k)
     total++
-    if (out.length < cap) out.push({ name: e.name, noradId: e.noradId, group: e.group, tag: grpHit.get(String(e.noradId)) || e.groupLabel || GROUP_LABEL[e.group] || '', slot: geoSlotOfSatrec(e.rec), syn: !!e._grdFolder })   // slot 是纯字符串，保持结果无 satrec/Proxy；syn = 天线树虚拟星（合成号不当 NORAD 显示）
+    if (out.length < cap) out.push({ name: e.name, noradId: e.noradId, group: e.group, tag: grpHit.get(String(e.noradId)) || e.groupLabel || GROUP_LABEL[e.group] || '', slot: e.rec ? geoSlotOfSatrec(e.rec) : '', syn: !!e._grdFolder })   // slot 是纯字符串，保持结果无 satrec/Proxy；syn = 天线树虚拟星（合成号不当 NORAD 显示）
   }
   // 两轮都【扫到底】不提前 break：列表截断到 cap，命中总数照实数（两万多条上做 includes 是毫秒级）
   for (const e of renderEntries) if (match(e)) push(e)        // 在场的排前面
+  for (const e of ephAllOwn) if (match(e)) push(e)
   for (const e of searchSource()) if (match(e)) push(e)
   return { items: out, total }
 }
@@ -1752,7 +1797,9 @@ function perfWriteClipboard(text) {
 }
 // 聚焦天线的设置（极化 / 增益 / 路损 / 相对绝对 / 画哪些波束 / 指向）变了 → 该天线开着的表（对地 / 对星）与城市框重算。
 // 指向每帧在变（拖拽）→ rAF 合帧，一帧最多重算一次。
-watch(() => [grdS.pol, grdS.gainOffset, grdS.pathLoss, grdS.ctype, grdS.beamsToPlot], () => perfHost.onSettingsChanged(grd.active.value), { deep: true })
+watch(() => [grdS.pol, grdS.gainOffset, grdS.pathLoss, grdS.ctype, grdS.beamsToPlot], () => {
+  if (!grd.schemeFlushing()) perfHost.onSettingsChanged(grd.active.value)
+}, { deep: true })
 let _perfDragRaf = 0
 watch(() => [grdS.boreType, grdS.boreLon, grdS.boreLat, grdS.boreAz, grdS.boreEl, grdS.yaw, grdS.boreLock, grdS.boreSat, grdS.boreOffAz, grdS.boreOffEl, grdS.borePtLon, grdS.borePtLat, grdS.borePtAlt],
   () => { if (_perfDragRaf) return; _perfDragRaf = requestAnimationFrame(() => { _perfDragRaf = 0; perfHost.onSettingsChanged(grd.active.value) }) })
@@ -1760,7 +1807,7 @@ watch(() => [grdS.boreType, grdS.boreLon, grdS.boreLat, grdS.boreAz, grdS.boreEl
 // 固定星不随时钟动 → onMoved 不来；暂停档连 shellClockTick 也没有）→ 开着的表（对地 / 对星瞬时、时段游标）与城市框按新方向图重算。
 // anRev 是全局修订号，分不出哪一副 → 全量刷（只刷开着的窗）；拖拽连发 → rAF 合帧，一帧最多一次。
 let _perfAnRaf = 0
-watch(grd.anRev, () => { if (_perfAnRaf) return; _perfAnRaf = requestAnimationFrame(() => { _perfAnRaf = 0; perfHost.refreshAll() }) })
+watch([grd.anRev, grd.schemePhysicsRev], () => { if (_perfAnRaf) return; _perfAnRaf = requestAnimationFrame(() => { _perfAnRaf = 0; perfHost.refreshAll() }) })
 // 电平配色 / 指向模式 / 波束名与电平名的内联改名都在 GrdSetSections.vue 里（两个覆盖分析视图共用那份 UI）
 // 波束地图显示（覆盖库：内置 + 文件管理导入的 GXT / KML / JSON / 脚本导入）：卫星 → 批次 → 波束 + 电平表 + 显示选项。
 // 状态与上图逻辑在 viz/beammap/useBeamMapDisplay.js，侧栏界面在 components/BeamMapPanel.vue；
@@ -1835,8 +1882,7 @@ const BORDER_ROWS = [
   { k: 'claim', zh: '主张线', tip: '海上主张线（南海十段线）；画不画由「地图视角」的附加线开关决定' },
   { k: 'coast', zh: '海岸线', tip: '一侧无陆地邻居的边界；自然要素，与政治线分属两个色系' },
   { k: 'prov', zh: '一级行政区界', tip: '省 / 州 / 邦一级', nodash: true },
-  { k: 'city', zh: '二级行政区界', tip: '中国地级市', nodash: true },
-  { k: 'grid', zh: '经纬网', tip: '经线与纬线；间隔可调，也可整层关掉', vis: true, step: true }
+  { k: 'city', zh: '二级行政区界', tip: '中国地级市', nodash: true }
 ]
 const borderPick = ref('admin0')     // 主从列表当前选中的那一类
 // 地名的主从列表：名称档位 / 字号 / 颜色 / 透明度四项，三级共用一套控件
@@ -1894,10 +1940,9 @@ const labelStyle = reactive({ ...LABEL_DEF })
 // 并设为默认底色；#aacbdf 为低饱和钢蓝、#92b6e4 为略深蓝，均保留可选。
 const OCEAN_BLUES = ['#1b5a8c', '#1e6fa8', '#2a85c4', '#3d7ba6', '#5b7f9e', '#92b6e4', '#aacbdf', '#a3ccff']
 const oceanColor = ref('#a3ccff')
-// 地球影像（真彩卫星影像，2D/3D 同一份解码）。原「影像底图」一节，2026-09-24 用户定并进「宇宙空间 · 地球影像」：
-// 开关 = 宇宙空间总开关 && 地球影像勾着（imageryOn 是算出来的，只读）；档位 / 亮度仍各存一份（存档 imagery.k / bright）。
-// 默认关（宇宙空间出厂关）：16K 一张解码 537 MB + 上显存 716 MB，不该为没开这功能的人付这笔账 —— 图片「开了才去加载」。
-const imageryOn = computed(() => !!(spaceOn.value && space.img))
+// 独立于宇宙空间，视图菜单和工具栏共享同一开关。
+const imageryOn = toRef(view, 'imagery')
+watch(imageryOn, () => applyImagery())
 const imageryKey = ref(DEFAULT_IMAGERY)
 const imageryBright = ref(1)
 let img2d = null, img3d = null   // 两个视图此刻各贴着哪一档（imagery.js 的源对象；null = 矢量底图）—— 去重：3D 重贴一次就是 716 MB 重传
@@ -2132,6 +2177,7 @@ async function ephemEntriesOf(gid) {
       for (const s of ((t && t.sats) || [])) {
         const tab = tableFrom(s)
         if (!tab) continue
+        tab.ref = {groupId:gid,key:s.key,timeSystem:s.timeSystem,precision:s.precision}
         tab.satnum = String(s.noradId)     // 别的导入「对应」到这颗点序列星时，叠加注册表按它认星
         raw.set(String(s.key), tab)
         // 「对应已有卫星」的星不是一颗独立的星：条目顶目标星的身份（编号 / 名字）。渲染集里由 rebuildRenderSet 换成
@@ -2394,11 +2440,8 @@ function calcAt() { return new Date(clock.tMs) }
 const isCustomEntry = (e) => !!(e && e.group && e.group.indexOf('cc') === 0)   // 合成星 group='cc_<id>'（真实组均不以 cc 开头）
 // 合成星传播时刻 = 墙钟当前时刻 calcAt()（与真实星同系）；设计历元固定在各星 satrec 内部（=场景历元），此处不再重锚。
 function ccTimeAt(now) { return now || calcAt() }
-// 场景历元编辑：<input datetime-local> 走本地时刻，内部存 ISO(UTC)；改动即重建全部合成星并按名重绑当前选中
-const scenarioEpochLocal = computed({
-  get: () => { const d = new Date(customConst.scenarioEpoch.value); if (isNaN(d)) return ''; const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}` },
-  set: (v) => applyScenarioEpoch(new Date(v))
-})
+// 场景历元按同一显示档读写，只有用户提交确定的 UTC 时刻才重建合成星。
+const scenarioEpochLocal = computed(() => inputText(Date.parse(customConst.scenarioEpoch.value), tzMode.value))
 // ★ 年份守卫：datetime-local 每改一段就发 change，年份打到一半（0202-…）就会被当成公元 202 年写进库 —— 早于 1000 年一律不收
 function applyScenarioEpoch(d) { if (!d || isNaN(d) || d.getFullYear() < 1000) return; customConst.setScenarioEpoch(d.toISOString()); rebindSelection('') }
 function scenarioEpochNow() { applyScenarioEpoch(new Date(Math.floor(clock.tMs / 1000) * 1000)) }   // 「当前」＝时间轴此刻（与树星历元「此刻」同一口径），不取系统时钟
@@ -2545,6 +2588,9 @@ function syncPool(draw, primary) {
 }
 // 只「算」不「推」：返回 Promise<{shards, ringBuild, spin, keys, subOn, dotOn} | null>；null＝这一拍被更新的一拍顶掉了，别画。
 // keys / subOn / dotOn：这一份几何画的是哪几颗星、带没带星下点图标 / 在轨点（发起时钉住，与 shards 同一拍）—— 卫星标记归并据此认领（pushGeom）
+// 返回球面时，保留最后的 2D 画面，等最新时刻的球面几何就绪再切换。
+const needsGlobeGeometry = () => !flatView.value || !view.flat || !flat
+const needsFlatGeometry = () => !!flat && ((flatView.value && view.flat) || exportFlat.value)
 function startFocusGeometry() {
   if (!scene || !geomPool || !selEntries.length) { ringEpoch = null; poolEntries = null; poolKeys = NO_KEYS; return Promise.resolve({ shards: [], ringBuild: true, spin: 0, keys: NO_KEYS, subOn: false, dotOn: false }) }
   const now = calcAt(), nowMs = now.getTime(), gmstNow = sat.gstime(now)
@@ -2556,7 +2602,8 @@ function startFocusGeometry() {
   const pMin = periodMinOf(selEntry) || 0         // 星历星走表内升交点估计；估不出为 0（按圈数档退化）
   const per = focusTrackPeriods(draw.length, lod.samples, pMin)
   const spanMs = focusStyle.trkSpanMode === 'time' && pMin > 0 ? per * pMin * 60000 : 0
-  const orbOn = !!focusStyle.orbOn
+  const want3d = needsGlobeGeometry()
+  const orbOn = want3d && !!focusStyle.orbOn
   // TTL 取选中集里【最短】的那个（周期越短，重建时被换掉的环长占比越大）。
   // 估不出周期的星历星跳过：它的环是按表点连的，不随时间漂，全是这种星时 ttl 保持 Infinity ——
   // 只在首次 / ringDirty 时重建，这正确。
@@ -2582,7 +2629,7 @@ function startFocusGeometry() {
       dotOn: !!focusStyle.dotOn, dotPx: focusStyle.dotPx,
       subOn: !!focusStyle.subOn, ringOn: !!focusStyle.ringOn
     },
-    want2d: !!flat && flatActive()      // 平面图不在看时不打包它那份经纬折线（打了也是白打）
+    want3d, want2d: needsFlatGeometry()      // 平面图不在看时不打包它那份经纬折线（打了也是白打）
   }
   // spin = 参考 gmst − 当前 gmst：地球东转了 ΔGMST，环相对地球就反着转这么多（llaToVec 里 Y 是极轴）
   const spin = orbOn && epoch ? epoch.gmst - gmstNow : 0
@@ -2607,48 +2654,6 @@ function applyBeamLimit(shards) {
     return
   }
 }
-// 分片的 2D 打包 → 平面图要的对象形态（只在平面图真在看时才走到这里）
-function flatGeomOf(shards) {
-  const geom = [], subs = []
-  for (const sh of shards) {
-    const f = sh.flat
-    if (!f) continue
-    let sk = 0   // swSk 游标：逐星断面数−1 顺排
-    for (let i = 0; i + 1 < f.trkOff.length; i++) {
-      const track = [], footprint = []
-      for (let j = f.trkOff[i]; j < f.trkOff[i + 1]; j++) track.push({ lat: f.trkLL[j * 2], lon: f.trkLL[j * 2 + 1] })
-      for (let j = f.fpOff[i]; j < f.fpOff[i + 1]; j++) footprint.push({ lat: f.fpLL[j * 2], lon: f.fpLL[j * 2 + 1] })
-      const la = f.sub[i * 2], lo = f.sub[i * 2 + 1]
-      const sub = Number.isFinite(la) ? { lat: la, lon: lo } : null
-      if (sub) subs.push(sub)
-      // 轨迹面：横断面经纬块（每点 K+1 对 lat/lon）+ 逐步「非平移步」标志（切片填充用）+ 圆盘环（打转段与首尾端帽）
-      //        + 轮廓折线（扫过区域的外边界，描边用）（见 focusSwath.swathFlatGeom）
-      let swath = null, swRings = null, swLines = null
-      const K = f.swK ? f.swK[i] : 0
-      if (K > 0) {
-        const m = K + 1, a0 = f.swOff[i] * 2, a1 = f.swOff[i + 1] * 2
-        const ll = f.swLL.subarray(a0, a1), ns = Math.floor(ll.length / (m * 2)), nSt = Math.max(0, ns - 1)
-        const skip = f.swSk ? f.swSk.subarray(sk, sk + nSt) : null
-        sk += nSt
-        swath = { K, ll, skip }
-        const unpack = (off, pt, src) => {
-          const out = []
-          for (let r = off[i]; r < off[i + 1]; r++) {
-            const pl = []
-            for (let q = pt[r]; q < pt[r + 1]; q++) pl.push({ lat: src[q * 2], lon: src[q * 2 + 1] })
-            out.push(pl)
-          }
-          return out
-        }
-        swRings = unpack(f.swRgOff, f.swRgPt, f.swRgLL)
-        swLines = unpack(f.swLnOff, f.swLnPt, f.swLnLL)
-      }
-      geom.push({ track, footprint: footprint.length ? footprint : null, sub, swath, swRings, swLines })
-    }
-  }
-  return { geom, subs }
-}
-
 // ===================== 对星覆盖分析：卫星「聚焦特效」（不弹信息卡）=====================
 // 与点击星座卫星【同一套几何】：轨道圈 / 星下点轨迹 / 覆盖足迹 / 在轨点。区别只有两点——
 //   · 不动 selEntries → 不弹信息卡、不改多选列表；
@@ -2753,14 +2758,14 @@ function computeSatcovFocusGeometry() {
     // 天线树虚拟星在星座里有条目（合成号）：去重按条目身份认 —— 它正被点选着时（几何已在 lanes 里）不再画第二遍。几何口径不变
     const tge = node.noradId ? null : treeGeoCache.get(String(node.folder))
     const fid = tge ? satIdOf(tge) : 'f:' + node.folder
-    if (en) add(satIdOf(en), focusGeomOfRec(en.rec, isCustomEntry(en), satDotHex(en)), en)
+    if (en) add(satIdOf(en), focusGeomOfRec(propOf(en), isCustomEntry(en), satDotHex(en)), en)
     else if (node.elements) { let rec = null; try { rec = orbitSatrec(node) } catch { rec = null }; add(fid, focusGeomOfRec(rec, false, node.elevColor), tge) }
     else add(fid, focusGeomStatic(node, node.elevColor), tge)
     for (const k of keys) {
       const st = (grd.getPerfContext(k) || {}).settings
       if (!st || (st.boreType !== 'sat' && st.boreType !== 'satoff')) continue
       const te = satEntryById(st.boreSat)
-      if (te) add(satIdOf(te), focusGeomOfRec(te.rec, isCustomEntry(te), satDotHex(te)), te)
+      if (te) add(satIdOf(te), focusGeomOfRec(propOf(te), isCustomEntry(te), satDotHex(te)), te)
     }
   }
   rings.push(...grdBoreTargetRings(seen))
@@ -2776,9 +2781,10 @@ function commitGeometry() {
   if (!scene) return Promise.resolve()
   const vg = vis.open.value ? computeVisibilityGeometry() : { items: [], subs: [] }
   const sf = computeSatcovFocusGeometry()               // 对星覆盖分析的聚焦特效（不在该视图时为空）
+  const want3d = needsGlobeGeometry()
   const pr = startFocusGeometry().then((g) => {
     if (!g || geomPending !== pr) return                 // 清空聚焦集也会发起提交，但不会向 Worker 派新任务
-    lastGeom = { g, vg, sf }
+    lastGeom = { g, vg, sf, want3d }
     pushGeom()
   })
   geomPending = pr
@@ -2794,18 +2800,20 @@ function pushGeom() {
   const subOn = !!focusStyle.subOn, dotOn = !!focusStyle.dotOn
   const sfKeys = subOn ? keysOf(sf.subs) : NO_KEYS
   const sfDotKeys = dotOn ? keysOf(sf.items) : NO_KEYS               // 对星特效的在轨点走 setSelectionSet（聚焦样式，dotOn 管）
-  // 逐拍现算的少量条目（可见性视线/可见星点、对星聚焦特效）仍走老通道；聚焦选中集走预制顶点通道。
-  // 可见星的在轨点（出厂样式恒画）让给聚焦层已画的（lanes 里，这份几何带没带在轨点看 g.dotOn）与对星特效的
-  scene.setSelectionSet([...withoutClaimedDots(vg.items, anyOf(g.dotOn ? g.keys : null, sfDotKeys)), ...sf.items])
-  scene.setFocusLanes(g.shards, { ringBuild: g.ringBuild })
-  scene.setOrbitRingSpin(g.spin || 0)   // 轨道圈：几何只在重建那拍换，平时每拍只设这一个四元数
   applyBeamLimit(g.shards)
-  scene.setHighlightLLA(sf.rings)                                   // 聚焦星那批高亮环已在 lanes 里
-  // 3D：聚焦星的图标在 lanes 里（这份几何带没带图标看 g.subOn）；可见星那份剔掉被认领的
-  scene.setFocusSatLLA([...withoutClaimed(vg.subs, anyOf(g.subOn ? g.keys : null, sfKeys)), ...(subOn ? sf.subs : [])])
+  if (lastGeom.want3d) {
+    // 逐拍现算的少量条目（可见性视线/可见星点、对星聚焦特效）仍走老通道；聚焦选中集走预制顶点通道。
+    // 可见星的在轨点（出厂样式恒画）让给聚焦层已画的（lanes 里，这份几何带没带在轨点看 g.dotOn）与对星特效的
+    scene.setSelectionSet([...withoutClaimedDots(vg.items, anyOf(g.dotOn ? g.keys : null, sfDotKeys)), ...sf.items])
+    scene.setFocusLanes(g.shards, { ringBuild: g.ringBuild })
+    scene.setOrbitRingSpin(g.spin || 0)   // 轨道圈：几何只在重建那拍换，平时每拍只设这一个四元数
+    scene.setHighlightLLA(sf.rings)                                   // 聚焦星那批高亮环已在 lanes 里
+    // 3D：聚焦星的图标在 lanes 里（这份几何带没带图标看 g.subOn）；可见星那份剔掉被认领的
+    scene.setFocusSatLLA([...withoutClaimed(vg.subs, anyOf(g.subOn ? g.keys : null, sfKeys)), ...(subOn ? sf.subs : [])])
+  }
   // 2D：聚焦星的图标只在这份几何带了平面图打包时才真画（平面图不在看就没打包）
   const has2d = g.shards.some((sh) => sh.flat)
-  if (flat) {
+  if (needsFlatGeometry()) {
     const f = flatGeomOf(g.shards)                                  // 平面图不在看时 shards 里没打包，这里自然是空的
     flat.setFocusSat(subOn ? [...f.subs, ...sf.subs] : [])
     flat.setSelGeom(sf.flat && sf.flat.length ? [...f.geom, ...sf.flat] : f.geom)
@@ -3010,10 +3018,11 @@ function cloudPos(pv, g) {
 // 按那一拍的时刻补算整份点云星位（与 refreshPositions 主循环同式、同占位）
 function cloudFill(tk) {
   const n = tk.src.length, out = new Array(n)
+  const jd = sat.jday(tk.now), ccJd = sat.jday(tk.ccNow)
   for (let k = 0; k < n; k++) {
     const e = tk.src[k], cc = isCustomEntry(e), t = cc ? tk.ccNow : tk.now, g = cc ? tk.ccGmst : tk.gmst
     let pos
-    try { const pv = posAt(e, t); pos = pv && pv.position ? cloudPos(pv, g) : { lat: 0, lon: 0, altKm: -RE } }
+    try { const pv = posAtMs(e, t.getTime(), cc ? ccJd : jd); pos = pv && pv.position ? cloudPos(pv, g) : { lat: 0, lon: 0, altKm: -RE } }
     catch { pos = { lat: 0, lon: 0, altKm: -RE } }
     out[k] = pos
   }
@@ -3084,6 +3093,8 @@ async function refreshPositions() {
   // 2D 平面图期间（3D 场景已暂停）点云不上屏：大地经纬高与点云几何都不算。SGP4 照跑 —— 在场颗数、聚焦星 pv、
   // 波束内的星、跟随邻星都要它。链路节点选择器要星位时按这一拍的时刻补算（cloudFill），切回 3D 时补推一份（pushCloudNow）
   const positions = scene.isPaused() ? null : new Array(n)
+  // 与 propagate 用同一份日历换算，按普通星和合成星各算一次，保留星历叠加及定点星分支。
+  const jd = sat.jday(now), ccJd = sat.jday(ccNow)
   let drawn = 0                                                    // 本拍真画出来的颗数：星历星出时段那几拍只有占位，不算在内
   const colors = renderHasColor ? new Float32Array(n * 3) : null   // 有自定义星座时逐点上色（真实星取默认色）
   const sgOn = satGrpColor.size > 0   // 卫星组配色查表开关：没人着色时逐星免掉 String+Map.get
@@ -3109,7 +3120,7 @@ async function refreshPositions() {
     const cc = isCustomEntry(e), t = cc ? ccNow : now, g = cc ? ccGmst : gmst
     let pos
     try {
-      const pv = posAt(e, t)
+      const pv = posAtMs(e, t.getTime(), cc ? ccJd : jd)
       if (icSel && t === now && icSel.has(e)) _icPv.set(e, pv)
       if (pv && pv.position) {
         if (positions) pos = cloudPos(pv, g)
@@ -4162,9 +4173,7 @@ function toggleFollow() {
   if (following.value) stopFollow(); else startFollow(selEntry)
 }
 // 地球影像 → 两个视图，各自对齐到「此刻该用哪一档」（imageryPlan）。
-// ★ 3D 球不上瓦片档：选「高精」（瓦片金字塔）时 3D 用 16K 整幅（2026-09-24 用户定「宇宙投影影像底图现在用的高精吧，改为16K」——
-//   从太空看整颗球，整幅一次到位），平面图照旧吃瓦片（放大看细节靠它）；16K / 8K 两档 2D / 3D 同档。
-//   显卡纹理上限不足 16384 时 scene.setImagery 自己缩到 8K。与跟随无关（跟随只改视角）。
+// 高精在两个视图都按视野选级，整幅 16K / 8K 仍可单独选择。
 // 不用解码的（关 / 瓦片档）当场给；整幅档要解码（16K 几秒）：同一时刻只解一张（两张并行就是两份 537 MB），
 // 在飞的回来后按【那时】该用哪一档贴给还要它的视图，再补跑一遍（另一视图要另一张 / 期间又改过档）。
 // 两个视图各记着自己贴的是哪一档（img2d / img3d），没变就不重贴 —— 3D 重贴一次就是 716 MB 重传，开关星空之类也会走到这里。
@@ -4172,14 +4181,13 @@ function toggleFollow() {
 // 切回 3D（下面的 watch）再补；已经贴上的在切 2D 时不撤（切回来不必再等几秒），该撤的（关总开关 / 去勾 / 换档）照撤。
 // ★ 判 2D 用 view.flat 不用 flatView：启动时 applySpaceStyle 跑在 applyFlat(true) 之前，那时 flatView 还是 false、view.flat 已恢复。
 // force2d：投影 / 切口一改、平面图新建，2D 那边照原口径重给一遍，档位没变也给（在飞时记着，贴上为止）。
-const IMG_3D_FULL = 'bm16k'
 let img2dForce = false
 function imageryPlan() {
   if (!imageryOn.value) return { s2: null, s3: null }
   const tiles = IMAGERY_SOURCES.find((x) => x.tiles) || null
   const ok = (s) => (s && !s.tiles && imgFailed.has(s.url) ? tiles : s)   // 解码失败过的整幅档退到瓦片档
-  const s2 = imagerySource(imageryKey.value)
-  return { s2: ok(s2), s3: ok(s2.tiles ? imagerySource(IMG_3D_FULL) : s2) }
+  const source = ok(imagerySource(imageryKey.value))
+  return { s2: source, s3: source }
 }
 function applyImagery(force2d) {
   if (force2d === true) img2dForce = true
@@ -5934,7 +5942,7 @@ const ruler = computed(() => {
   const r = computeRuler({
     anchorMs: baseTime.value, wStart: winStartMin.value, wMin: windowMin.value, W, hp: hpPx.value, snapX,
     tzOffMin: (ms) => tzOffMin(tzMode.value, ms), parts: (ms) => tzParts(ms, tzMode.value), lw,
-    dateMs: (Y, Mo, D) => tzToMs(tzMode.value, Y, Mo, D, 0, 0, 0),
+    dateMs: (Y, Mo, D) => dayStart(tzMode.value, Y, Mo, D),
     nowX: nowInWin.value ? nowX.value : null, pinX: pinX.value,
     tagSides: tagKey.value.split(''), tagW: Math.max(lw('此刻'), lw('Now'))
   })
@@ -6154,45 +6162,32 @@ function followCursor() {
 }
 // —— 跳到指定时刻（精确到秒）——
 // 拖游标的吸附粒度受像素限制（24 h 窗口下 1 px = 144 s），要落在某个确切的秒上只能键入。
-// 入口就是时间读数本身：点开的面板头上是这个输入框，下面是时区档位（TzPicker 的 head 插槽）——
-// 「现在是哪一刻」与「按哪个时区读」在同一处改，走带组里不再单挂一枚时钟键。
-// 输入按当前时区档位解释（与时间轴读数同一个开关），跳过去后窗口以该时刻重新居中。
-// 框里改过的时刻本会话记着：关掉重开照旧是它，不再被当前游标冲掉（连点几次跳转微调是常态）。
-// 记的是绝对时刻不是那串字面 —— 中途换了时区档，重开时按新档重新格式化，指的仍是同一瞬间。
-// ★ 改一下就记（@input），不等关面板时收：面板里点时区档是先换 tzMode 再关，关时再解析那串字面就按新档错开了几个钟头。
-//   没改过的框不记：面板也是换时区的入口，只为换个时区点开一下，不该把当时的游标时刻钉成「填过的值」。
-const gotoVal = ref('')
-const gotoMs = ref(null)
-const gotoInp = ref(null)
+const gotoVal = ref(''), gotoInp = ref(null), gotoOrigin = ref(0)
+const gotoTimes = computed(() => gotoVal.value === fmtGotoVal(gotoOrigin.value)
+  ? [gotoOrigin.value] : inputCandidates(gotoVal.value, tzMode.value))
+const tzStations = ref([])
+async function loadStationZones() {
+  tzStations.value = []
+  if (!stations.value.length) return
+  try { tzStations.value = await stationZones(stations.value, displayQuality.value.mapDetail) }
+  catch { tzStations.value = stations.value.map(({ name, id }) => ({ name, id, zone: '' })) }
+}
 // 秒为 0 时省掉「:00」：与 datetime-local 自己规范化后的 value 同一写法。字面不同的话，播放中读数每拍重渲
 // （框在读数的插槽里，跟着重渲），v-model 见两边不等就往正在键入的框里回写一次（实测 1.5 s 写 3 次）
 function fmtGotoVal(ms) {
   const d = new Date(ms), p = (n) => String(n).padStart(2, '0'), s = tSec(d)
   return `${tYear(d)}-${p(tMon(d) + 1)}-${p(tDay(d))}T${p(tHour(d))}:${p(tMin(d))}` + (s ? ':' + p(s) : '')
 }
-function parseGotoVal(v) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/.exec(String(v || ''))
-  if (!m) return null
-  const [, Y, Mo, D, h, mi, s] = m.map(Number)
-  const t = tzToMs(tzMode.value, Y, Mo, D, h, mi, s || 0)
-  return Number.isFinite(t) ? t : null
-}
-// 读数面板打开：预填（记着的时刻，没有就取游标，按当前时区档格式化），焦点进输入框 —— 鼠标点开的也能直接改、回车跳。
-// Esc / 点面板外关由 TzPicker 管（document 级 Esc，焦点在框里照样收得到）
 function onRoOpen() {
   roOpen.value = true
-  gotoVal.value = fmtGotoVal(gotoMs.value != null ? gotoMs.value : clock.tMs)
-  nextTick(() => gotoInp.value && gotoInp.value.focus({ preventScroll: true }))
+  gotoOrigin.value = clock.tMs
+  gotoVal.value = fmtGotoVal(gotoOrigin.value)
+  nextTick(() => gotoInp.value?.focus({ preventScroll: true }))
 }
-function noteGoto(v) {
-  const t = parseGotoVal(v)
-  if (t != null) gotoMs.value = t
-}
-// 回车 / 跳转：落锚点与时刻、记住、收起面板（焦点交还读数块）。框里是半截值（解析不出）只收起不跳
-function applyGoto() {
-  const t = parseGotoVal(gotoVal.value)
-  if (t != null) { reanchorAt(t); gotoMs.value = t }
-  if (roEl.value) roEl.value.close()
+function applyGoto(t = gotoTimes.value.length === 1 ? gotoTimes.value[0] : null) {
+  if (!Number.isFinite(t)) return
+  reanchorAt(t)
+  roEl.value?.close()
 }
 // ===================== 坐标系（大地基准 / 坐标格式）+ 2D 画面中心 =====================
 // 前两项只改读数与输入的呈现；画面中心决定平面图把哪条经线摆在正中（内部仍按切口 = 中心 − 180 存）。
@@ -6228,10 +6223,10 @@ const CENTER_PRESETS = [
   { v: 180, zh: '180°' }, { v: -60, zh: '60°W' }, { v: -100, zh: '100°W' }
 ]
 // 平面换了的那几步（切口 / 投影 fit 时由 onZoom 回调重记视图记忆）之外，同档只改参数的那一步不 fit —— 末尾再按此刻的平面记一次
-function resetCrs() { forgetFlatFollow(); projSpin.value = false; setMapCrs(MAP_CRS_DEF); crsCenterShown.value = lon0ToCenter(mapCrs.lon0); if (flat) { flat.setRotateMode(false); flat.setLon0(mapCrs.lon0); flat.setProjection(mapCrs.proj, projOpts()); flat.setMapFrame(mapFrameCfg()) }; saveFlatView(); if (imageryOn.value) applyImagery(true) }
+function resetCrs() { forgetFlatFollow(); projSpin.value = false; setMapCrs({ ...MAP_CRS_DEF, frame: mapCrs.frame }); crsCenterShown.value = lon0ToCenter(mapCrs.lon0); if (flat) { flat.setRotateMode(false); flat.setLon0(mapCrs.lon0); flat.setProjection(mapCrs.proj, projOpts()); flat.setMapFrame(mapFrameCfg()) }; saveFlatView(); if (imageryOn.value) applyImagery(true) }
 // 2D 投影档：只改平面图怎么画（3D 球体不受影响 —— 它本来就是球，没有投影这回事）
 function setMapProj(k) { setMapCrs({ proj: k }); if (flat) flat.setProjection(mapCrs.proj, projOpts()); if (imageryOn.value) applyImagery(true) }
-// 2D 经纬图框（SATSOFT 式：留白 + 四边刻度 + 度数标注 + 轴标题 + 点线网格，与视频导出同一支 geo/geoFrame.js）。
+// 2D 经纬图框（SATSOFT 式：留白 + 四边刻度 + 度数标注 + 轴标题，与视频导出同一支 geo/geoFrame.js）。
 // 档位在 mapCrs.frame（随视图存档）；轴标题按界面语言出，切语言时重推（syncNameLang）
 // 底色「跟随外观」在这里按当前外观解析；换外观时重推
 const mapFrameCfg = () => ({ ...mapCrs.frame, theme: frameThemeOf(mapCrs.frame.theme, uiTheme.resolved), lang: curLang() })
@@ -6597,12 +6592,15 @@ const admL2On = () => showCities.value && showProvinces.value && admSel1.value.i
 // 常显国家：这些国家的一级/二级地名不参与避让的碰撞剔除 —— 挤到也照画，一个都不许消失。
 // 中国的省与地级市是本平台的主用场景，宁可让相邻的名字挨得紧，也不能让某个省市在某个缩放下凭空不见。
 const KEEP_ISO = ['CHN']
+const admRevision = [0, 0, 0]
 async function ensureAdm(lvl) {
+  const revision = ++admRevision[lvl]
   const on = lvl === 1 ? showProvinces.value : admL2On()
   const sel = lvl === 1 ? admSel1.value : ['CHN']
   const mode = lvl === 1 ? admName1.value : admName2.value
   if (on) {
     const packs = await Promise.all(sel.map((iso) => loadPack(lvl, iso)))
+    if (revision !== admRevision[lvl] || !_pageAlive) return
     const data = mergePacks(packs, getPov().id, mode, lvl === 1 ? 0.02 : 0.012, lvl === 1 ? 15 : 11, KEEP_ISO)
     if (lvl === 1) { provincesData = data; scene && scene.setProvinces(data); if (flat) flat.setProvinces(data) }
     else { citiesData = data; scene && scene.setCities(data); if (flat) flat.setCities(data) }
@@ -6613,17 +6611,32 @@ async function ensureAdm(lvl) {
 }
 async function ensureProvinces() { await ensureAdm(1) }
 async function ensureCities() { await ensureAdm(2) }
-// 一级图层总开关：关掉时二级跟着退场（省界不在场，地级市界会悬在半空）
-async function toggleProvinces() { showProvinces.value = !showProvinces.value; await ensureProvinces(); await ensureCities() }
-async function toggleCities() { showCities.value = !showCities.value; await ensureCities() }
+// 以菜单实际勾选为准。二级即使保留了语言，也可能因地级市开关或国家选择而不可见。
+function closeAdmIfUnchecked() {
+  if (!showProvinces.value || nameVisible('prov') || nameVisible('city')) return false
+  showProvinces.value = false
+  return true
+}
+function refreshAdm(lvl = 'both') {
+  // 总开关关闭时，两级都要刷新可见性并作废尚未完成的加载。
+  if (closeAdmIfUnchecked() || lvl === 'both') return Promise.all([ensureProvinces(), ensureCities()])
+  return ensureAdm(lvl)
+}
+function toggleProvinces() {
+  showProvinces.value = !showProvinces.value
+  if (showProvinces.value && admName1.value === 'off' && !nameVisible('city')) {
+    admName1.value = lastNameMode.get('prov') || (curLang() === 'en' ? 'en' : 'local')
+  }
+  return refreshAdm()
+}
+function toggleCities() { showCities.value = !showCities.value; return refreshAdm(2) }
 // 国家多选：改完整层重建（包已缓存，代价只是重建几何）。中国进出还牵动地级市那一档。
 function admToggleCountry(iso) {
   const i = admSel1.value.indexOf(iso)
   admSel1.value = i >= 0 ? admSel1.value.filter((x) => x !== iso) : [...admSel1.value, iso]
-  ensureAdm(1)
-  if (iso === 'CHN') ensureAdm(2)
+  refreshAdm(iso === 'CHN' ? 'both' : 1)
 }
-function admSetName(lvl, m) { (lvl === 1 ? admName1 : admName2).value = m; ensureAdm(lvl) }
+function admSetName(lvl, m) { (lvl === 1 ? admName1 : admName2).value = m; refreshAdm(lvl) }
 // 切界面语言 → 地图上的国名与两级行政区名跟着换语言。
 // 这三档的语义就是「地名用哪种语言写」：界面都切成英文了，图上还留着中文地名是割裂的。
 // ★ 选了「不显示」的那一档不动 —— 那是用户明确关掉的，换语言不该把它打开。
@@ -6831,10 +6844,24 @@ const flatPainted = ref(false)
 // 切视图时交接中的跟随目标：跟随卫星 3D / 2D 各一套实现（相机跟随 / 星下点跟随），切视图＝这边退出、那边就绪后接着跟同一颗星。
 // 记在模块级而不是 applyFlat 的局部：切 2D 要等平面图就绪（几处 await），期间又切回 3D 时由那一趟接走，跟随不丢
 let _followCarry = null
+let flatSwitch = 0
 async function applyFlat(v) {
+  const rev = ++flatSwitch
+  const stale = () => !_pageAlive || rev !== flatSwitch || view.flat !== v
+  if (!v && flatView.value && flat && scene) {
+    // 2D 期间 Worker 不生成球面缓冲。切回时补一次，若被新时钟拍顶掉则等最新一拍。
+    let pending = commitGeometry()
+    for (;;) {
+      await pending
+      if (stale()) return
+      if (pending === geomPending) break
+      pending = geomPending
+    }
+  }
   // 切 2D：3D 相机跟随先退（相机回到进入前的位姿，2D 期间 3D 循环停着），平面图就绪后按同一颗星接上 2D 跟随
   if (v) { const fe = following.value ? followEntry : null; stopFollow(); if (fe) _followCarry = fe }
   flatView.value = v
+  flat?.setScreenVisible(v)
   // 切回 3D：先恢复 3D 渲染循环（切 2D 时已暂停），再补齐 3D 覆盖层。
   // 编辑电平时只 patch 了当前可见视图（recomputeActive），另一视图需在此一次性重算。
   // 卫星层（含波束合成草图）在 2D 期间挂起未同步 → 这里一次性补建（见 redrawSats 尾注）。
@@ -6861,9 +6888,12 @@ async function applyFlat(v) {
   }
   await bm.refresh()   // 波束地图：已清除则切平面图不复现覆盖
   await nextTick()
-  if (ensureFlat()) {
+  if (stale()) return
+  if (await ensureFlat()) {
+    if (stale()) return
     await feedFlat()   // 内含 resize → base 就绪，之后才能正确 setView；await＝等聚焦几何算完再画，切换不闪
-    requestAnimationFrame(() => { if (flatView.value) flatPainted.value = true })
+    if (stale()) return
+    requestAnimationFrame(() => { if (!stale()) flatPainted.value = true })
     // 首次进入平面图时恢复上次视图（缩放+平移中心）；之后切换保持当前，不再覆盖。
     // ★ 记忆的平面与此刻的平面不是同一张（换过投影 / 画面中心 / 参数）就不恢复，停在 fit 的全图（见 flatViewFits）
     if (!viewRestoredFlat) { viewRestoredFlat = true; if (flatViewFits(savedView.flat)) flat.setView(savedView.flat) }
@@ -6886,11 +6916,17 @@ function flatFadeMs() {
   return Math.max(0, Math.min(1000, ms))
 }
 // 平面渲染器：按需创建（绑定交互回调）。返回实例（flatCanvas 未就绪时返回 null）。
-function ensureFlat() {
+async function ensureFlat() {
+  const detail = displayQuality.value.mapDetail
+  if (!flat && !hasDetail(detail)) {
+    try { await ensureDetail(detail) } catch { /* 资源不可用时沿用 10m */ }
+  }
+  if (!_pageAlive) return null
   if (!flat && flatCanvas.value) {
-    flat = createFlatCoverage(flatCanvas.value)
+    flat = createFlatCoverage(flatCanvas.value, displayQuality.value)
+    flat.setScreenVisible(flatView.value)
     perfHost.pushBoxes()   // 平面渲染器是按需建的：性能指标表的城市层（框 + 标签）之前只推给了 3D，这里补推一份，否则切到平面图不见框
-    flat.setRenderScale(displayQuality.value.pixelRatio); flat.setMapDetail(displayQuality.value.mapDetail, displayQuality.value.mapThin)
+    if (!hasDetail(displayQuality.value.mapDetail)) flat.setMapDetail(displayQuality.value.mapDetail, displayQuality.value.mapThin)
     flat.setWheelStep(viewPrefs.wheelStep2d)   // 平面渲染器按需建：滚轮比例在这里补推一次
     flat.setOnRightClick(onMapRightClick); flat.setOnHover(onHoverLL); flat.setOnBeamDrag(onBeamDragAny); flat.setBeamDragMode(grd.dragBore.value)
     // 卫星点选（与 3D 同一套：单击聚焦 / Ctrl·Shift 单击增减）：候选现给 = 2D 实际画出来的星（见 pickExtraSats 的 flat 档）
@@ -6921,7 +6957,7 @@ function ensureFlat() {
 // 切到平面图与「导出（含 3D 视图下）」共用，保证导出所见即所得。
 function feedFlat() {
   if (!flat) return
-  flat.resize()
+  flat.resize({ defer: true })
   // ★ 切口与投影先推：两者都会触发【整份重烘 + fit】，放在后面会把下面刚套上的
   //   视图 / 图层重新抻一遍；且存档恢复时 mapCrs 已经是目标值，不先推就按出厂档画了一帧。
   flat.setLon0(mapCrs.lon0)
@@ -7008,14 +7044,13 @@ async function exportMap(fmt, scope) {
   try {
     await bm.refresh()
     await nextTick()
-    if (!ensureFlat()) { appAlert('地图渲染器未就绪。'); return }
+    if (!await ensureFlat()) { appAlert('地图渲染器未就绪。'); return }
     // ★ 必须在 feedFlat 之前置位：导出走 exportRender 的 compat 回放，只认 fillBands；而 compat 是
     //   exportRender 内部才置的，几何层（feedFlat → grd.recompute）比它先跑。置位后 fieldBackend()
     //   恒答 'paths'，这一轮就照旧出分带多边形 → PNG/PDF 与改造前逐字节相同。
     flat.setExporting(true)
     await feedFlat()   // resize() 仅首帧 fit，已交互过的缩放/平移会保留 → view 模式即所见即所得
-    // 底图精度跟「设置 → 显示画质」那一档走，与屏上同一档（exportFlat 不另换档）。平面渲染器是懒创建的、
-    // 起手按 10m 建，ensureFlat 里那次换档没等它落地 —— 这里等到位再出图（已是这一档时直接返回）。
+    // 导出期间画质可能切换，等设置对应的底图就绪再出图。
     await flat.setMapDetail(displayQuality.value.mapDetail, displayQuality.value.mapThin)
     await nextTick()
     const tag = view ? '截图' : '全球图'
@@ -7247,7 +7282,7 @@ const vexp = useVideoExport({
   // 出帧期间星下点跟随不节流（_followFrames，见 FOLLOW_DEG_FRAME）：每帧时钟一落定，watch(subPtPos) 就按该帧星下点对中，赶在出帧之前。
   // 片头那一帧当场对中一次：首帧时刻与此刻相同时时钟不变、跟随不触发，节流闸下停着的旧中心会进成片
   prepare2D: async () => {
-    if (!ensureFlat()) throw new Error('2D 平面图未就绪')
+    if (!await ensureFlat()) throw new Error('2D 平面图未就绪')
     flat.setExporting(true); await feedFlat()
     _followFrames = true; followAt = null
     try { followSubPt(subPtPos.value) } catch { /* 片头对中失败不拦导出（标志照常由 finish2D 撤） */ }
@@ -7262,6 +7297,7 @@ const vexp = useVideoExport({
     : { fixed: tlFixed.value, startMs: tlStart.value, stopMs: tlStop.value, viewLo: viewLoMs.value, viewHi: viewHiMs.value }),
   sources: videoSources,
   hudData: videoHudData,
+  geoFrame: mapFrameCfg,
   geoView: () => (flatView.value && flat ? flat.geoView() : null),
   uiFont: () => { try { return getComputedStyle(document.documentElement).getPropertyValue('--font-ui').trim() } catch { return '' } },
   log: (m) => logMsg(m)
@@ -7273,7 +7309,7 @@ watch(() => vexp.open.value, (o) => {
   else { if (_vxpInfoWas && !shellUi.satInfo) shellUi.satInfo = true; _vxpInfoWas = null }
 })
 watch(vexpPvEl, (el) => vexp.attachPreview(el))
-// 视频取景期间挂起平面图自己的经纬图框（不动视角）：取景框里看到的就是成片，成片的图框归视频那一档
+// 视频取景期间挂起平面图自己的经纬图框（不动视角）：同一套图框按取景区域重画，避免双框
 watch(() => vexp.open.value, (o) => { if (flat) flat.setFrameHold(o) })
 
 function applyNameScale() {
@@ -7286,7 +7322,11 @@ function setBorderVal(k, v) { borderStyle[k] = v; applyBorderStyle() }
 function toggleBorderFade() { borderStyle.fade = !borderStyle.fade; applyBorderStyle() }
 // 分组 / 整节恢复出厂样式
 function resetBorderPart(k) { for (const f of (BORDER_PARTS[k] || [])) borderStyle[f] = BORDER_DEF[f]; applyBorderStyle() }
-function resetBorderAll() { Object.assign(borderStyle, BORDER_DEF); applyBorderStyle() }
+// 存档和渲染仍共用 borderStyle，分区重置和撤销只改本区字段。
+const boundaryKeys = Object.keys(BORDER_DEF).filter(k => !BORDER_PARTS.grid.includes(k))
+function borderValues(src, keys) { return Object.fromEntries(keys.map(k => [k, src[k]])) }
+function putBorderValues(values) { Object.assign(borderStyle, values); applyBorderStyle() }
+function resetBorderAll() { putBorderValues(borderValues(BORDER_DEF, boundaryKeys)) }
 // 样式预设：只套颜色，线宽与线型这类结构性区分不跟着变（那是五类线彼此可分的根据）
 // ★「默认」也只回配色：这一排是分段控件（配色几选一，当前那套亮着），每一项都得改同一件事才成立；
 //   连线宽线型一起回的「整节出厂」在分区头的「默认」上。
@@ -7336,10 +7376,56 @@ function setWaterAll(k, on) {
 // 各档的档位值域不同（国家与水域是 zh/en/off，行政区是 local/en/off），故档位由 NAME_ROWS[].modes 逐行给。
 const NAME_SIZE_REF = { country: countryNameSize, prov: provNameSize, city: cityNameSize, ocean: oceanNameSize, sea: seaNameSize }
 const nameRowMode = (k) => (k === 'country' ? nameMode.value : k === 'prov' ? admName1.value : k === 'city' ? admName2.value : k === 'ocean' ? oceanNameMode.value : seaNameMode.value)
+const lastNameMode = new Map()
 function setNameRowMode(k, m) {
-  if (k === 'country') setNameMode(m)
-  else if (k === 'ocean' || k === 'sea') setWaterNameMode(k, m)
-  else admSetName(k === 'prov' ? 1 : 2, m)
+  if (m === 'off' && nameRowMode(k) !== 'off') lastNameMode.set(k, nameRowMode(k))
+  if (k === 'country') return setNameMode(m)
+  if (k === 'ocean' || k === 'sea') return setWaterNameMode(k, m)
+  // 从全关状态只打开点选的一级或二级，避免带出另一档保留的地名。
+  if (m !== 'off' && !showProvinces.value) {
+    if (k === 'city' && admName1.value !== 'off') lastNameMode.set('prov', admName1.value)
+    admName1.value = k === 'prov' ? m : 'off'
+    if (k === 'city') admName2.value = m
+    showCities.value = k === 'city'
+    showProvinces.value = true
+    return refreshAdm()
+  }
+  if (k === 'city' && m !== 'off') showCities.value = true
+  admSetName(k === 'prov' ? 1 : 2, m)
+}
+function nameVisible(k) {
+  if (k === 'prov' && (!showProvinces.value || !admSel1.value.length)) return false
+  if (k === 'city' && !admL2On()) return false
+  return nameRowMode(k) !== 'off'
+}
+function toggleMapName(row) {
+  const k = row.k
+  if (nameVisible(k)) return setNameRowMode(k, 'off')
+  const fallback = curLang() === 'en' ? 'en' : row.modes[0][0]
+  setNameRowMode(k, nameRowMode(k) === 'off' ? (lastNameMode.get(k) || fallback) : nameRowMode(k))
+}
+// 视图菜单与侧栏共用地图实例的设置、存档及图层更新路径。
+const graticuleOpen = ref(false)
+function toggleGrid() { setBorderVal('gridOn', borderStyle.gridOn === false) }
+function toggleMapFrame() { setMapFrame({ on: !mapCrs.frame.on }) }
+function mapViewItems() {
+  return [
+    { id: 'imagery-resolution', label: '卫星图分辨率', imagerySettings: true, options: IMAGERY_SOURCES, selected: imageryKey.value, title: imageryTitle,
+      select: setImageryKey, bright: imageryBright.value, setBright: setImageryBright, reset: () => resetSec('imagery') },
+    { sep: true },
+    { id: 'border-presets', label: '边界线预设', options: BORDER_PRESETS, selected: borderPresetOn.value,
+      select: applyBorderPreset, title: opt => opt.tip },
+    { sep: true },
+    { id: 'geo.grid', label: '经纬网', icon: 'grid-3x3', check: borderStyle.gridOn !== false, keepOpen: true, run: toggleGrid },
+    { id: 'geo.frame', label: '2D 经纬图框', check: mapCrs.frame.on, keepOpen: true, run: toggleMapFrame },
+    { id: 'geo.graticule', label: '经纬网与图框设置…', icon: 'sliders-horizontal', run: () => { graticuleOpen.value = true } },
+    { sep: true },
+    ...NAME_ROWS.map(row => ({
+      id: 'geo.name.' + row.k, label: row.zh, check: nameVisible(row.k), keepOpen: true,
+      disabled: (row.k === 'prov' && !admSel1.value.length) || (row.k === 'city' && !admSel1.value.includes('CHN')),
+      run: () => toggleMapName(row)
+    }))
+  ]
 }
 // 「地名」整节恢复出厂：五档的档位 / 字号 / 颜色 / 透明度，加上水域两档的逐条勾选，一起回出厂值。
 // ★ 档位也一起回 —— 同 resetBorderAll 的口径：「本节恢复出厂」就是这一节里的每一项都回去，不挑着回。
@@ -7465,14 +7551,13 @@ function applySpace() {
   if (modelLayer) modelLayer.setSunLit(night)
   if (entityLayer) entityLayer.setSunLit(night)   // 标记实体模型同一口径（关 = 全亮；开 = 按当地太阳高度角打光 + 相机侧补光）
 }
-// 开关类改动（总开关 / 七项勾选 / 恢复默认）：重画之外，还要按「地球影像」那一项给 / 撤两个视图的影像
-function applySpaceStyle() { applySpace(); applyImagery() }
+function applySpaceStyle() { applySpace() }
 // 标题栏搜索里点子项（fromCmd）：用户要的只是【这一项】。
 //   总开关关着时去开某一项 → 开总开关、只勾这一项，其余几项的勾选先记下、暂时去勾（搜「晨昏线」只想看分界线，
-//   不该连星空 / 大气 / 太阳 / 16K 影像一起上屏 —— 16K 解码几秒、~700 MB 显存）；
+//   不该连星空 / 大气 / 太阳一起上屏）；
 //   之后又从搜索里把它关掉、且已没有别的项勾着 → 总开关跟着关、记下的勾选原样还回去（回到点之前的样子）。
 //   侧栏里亲手动总开关 / 勾选 / 恢复默认 = 用户接手，记下的那份作废（此后搜索关掉最后一项也不替他关总开关）。
-const SPACE_ITEMS = ['stars', 'planets', 'atmo', 'sun', 'moon', 'img', 'night', 'line']
+const SPACE_ITEMS = ['stars', 'planets', 'atmo', 'sun', 'moon', 'night', 'line']
 let spaceCmdSnap = null
 function toggleSpace() { spaceCmdSnap = null; spaceOn.value = !spaceOn.value; applySpaceStyle() }
 function setSpaceItem(k, v, fromCmd) {
@@ -7492,8 +7577,7 @@ function setSpaceItem(k, v, fromCmd) {
   }
   applySpaceStyle()
 }
-// 本节恢复出厂（不动总开关）：地球影像并进来之后，它的档位 / 亮度也归本节
-function resetSpace() { spaceCmdSnap = null; Object.assign(space, SPACE_DEF); setImageryKey(DEFAULT_IMAGERY); setImageryBright(1); applySpaceStyle() }
+function resetSpace() { spaceCmdSnap = null; Object.assign(space, SPACE_DEF); applySpaceStyle() }
 // 岛链 → 3D 与平面图。一个入口把整层开关 / 逐条显隐 / 样式一起推下去（渲染器只改给到的那几项）。
 function applyChains() {
   const o = { on: chainOn.value, off: { ...chainOff }, ...chainStyle }   // ★ 响应式 Proxy 不出本模块
@@ -7525,16 +7609,15 @@ function resetCrsSec() { resetCrs(); Object.assign(refAxes, REF_AXES_DEF); apply
 // 大海颜色 → 3D 与平面图。
 function setOceanColor(c) { oceanColor.value = c; if (scene) scene.setOceanColor(c); if (flat) flat.setOceanColor(c) }
 // 档位 title：全用符号与通用缩写 → i18n 零负担（口径见 imagery.js 的源清单注释）。
-// 瓦片档没有「整幅像素尺寸」这回事，报的是金字塔最深级与显存上界；3D 球上它换成整幅（见 applyImagery），尾巴补一句 3D 用哪张。
+// 瓦片档没有「整幅像素尺寸」这回事，报的是金字塔最深级与显存上界。
 function imageryTitle(im) {
   const res = im.resKm < 1 ? Math.round(im.resKm * 1000) + ' m/px' : im.resKm + ' km/px'
   const size = im.tiles ? 'L0–L' + im.maxZ + ' · 512² tiles' : im.w + ' × ' + im.h
-  const s3 = im.tiles ? imagerySource(IMG_3D_FULL) : null
   // 在线档标出「需联网」：这台机器上首次看一片新区域要等几秒，且涉密网可能整个不通
-  return size + ' · ' + res + (im.online ? ' · 需联网' : '') + ' · ' + im.credit + ' · VRAM ≈ ' + im.vramMB + ' MB' + (s3 && !s3.tiles ? ' · 3D ' + s3.zh : '')
+  return size + ' · ' + res + (im.online ? ' · 需联网' : '') + ' · ' + im.credit + ' · VRAM ≈ ' + im.vramMB + ' MB'
 }
 // 换档：先把要换掉的那一侧卸掉（显存），再按新档走一遍。set:null 同时把瓦片档的片与纹理一起放掉 ——
-// 少了它，从瓦片档切到整幅档会两份显存并存（135 + 716 MB）。3D 那侧的档没变（高精 ↔ 16K，3D 都是 16K 整幅）就不碰它，省一次重传。
+// 少了它，从瓦片档切到整幅档会两份显存并存（135 + 716 MB）。
 // ★ 旧写法的在飞闸是「有人在加载就走开」：16K 解码的那几秒里点另一档，新档一次都没去加载（旧纹理却已卸掉 → 影像消失），
 //   在飞那次回来还把旧图塞回去（屏上 16K、高亮 8K）。现在回调里按「此刻该用哪一张」核对后再贴、再补跑（见 applyImagery）。
 function setImageryKey(k) {
@@ -7629,7 +7712,7 @@ async function exportDrawn(fmt) {
   const covBeams = collectGxt()
   const polyList = polys.value.filter((pg) => pg.show !== false && pg.pts && pg.pts.length >= 3)
   const polyBeams = collectPolyBeams()
-  if (!covBeams.length && !polyBeams.length) { clearStatusIf('正在导出…'); appAlert('当前画面没有可导出的覆盖等值线或 Polygon'); return }
+  if (!covBeams.length && !polyBeams.length) { clearStatusIf('正在导出…'); appAlert('当前画面没有可导出的覆盖等值线或多边形'); return }
   exporting.value = true
   try {
     if (fmt === 'gxt') {
@@ -7670,7 +7753,7 @@ function buildMiniappSnapshot() {
   }))
   // 自动命名：不同卫星名去重拼接（无覆盖层时退化为多边形/默认名），供小程序端列表展示
   const satNames = [...new Set(beams.map((b) => b.satName).filter(Boolean))]
-  const name = satNames.length ? satNames.join('、') : (polygons.length ? 'Polygon' : '覆盖快照')
+  const name = satNames.length ? satNames.join('、') : (polygons.length ? byLang('多边形', 'Polygon') : '覆盖快照')
   return { app: 'satsim', kind: 'gxt-snapshot', v: 1, name, createdAt: Date.now(), coverage: { beams }, polygons }
 }
 
@@ -7691,7 +7774,7 @@ async function sendToMiniapp() {
     }
   } catch (e) { miniConfigured.value = true /* configured 本身失败则照常往下走，由上传阶段报错 */ }
   const snap = buildMiniappSnapshot()
-  if (!snap.coverage.beams.length && !snap.polygons.length) { appAlert('当前画面没有可发送的覆盖等值线或 Polygon'); return }
+  if (!snap.coverage.beams.length && !snap.polygons.length) { appAlert('当前画面没有可发送的覆盖等值线或多边形'); return }
   try { miniDeviceId.value = String((await window.api.app.deviceId()) || '') } catch (e) { /* 显示用，取不到无妨 */ }
   // 快照只在这里攒一次：弹窗里改目标星 / 改名每敲一个字都会重攒一次包，而 buildMiniappSnapshot
   // 要把画面上每条等值线过一遍。弹窗是模态的（遮罩盖住整页），打开期间画面不会变。
@@ -7718,9 +7801,9 @@ function collectBeamMapRaw() {
     pts: pg.pts.map((p) => [p[0], p[1]])
   }))
   const pts = showPtLayer.value ? points.value.filter((p) => mkShown(p) && finLL(p)).map((p) => ({ name: p.name || '', lon: p.lon, lat: p.lat, color: p.color || '' })) : []
-  const sts = showStLayer.value ? stations.value.filter((s) => mkShown(s) && finLL(s)).map((s) => ({ name: s.name || '', lon: s.lon, lat: s.lat, alt: s.altM })) : []
+  const sts = showStLayer.value ? stations.value.filter((s) => mkShown(s) && finLL(s)).map((s) => ({ name: s.name || '', lon: s.lon, lat: s.lat, alt: Number.isFinite(s.altM) ? s.altM / 1000 : undefined })) : []
   const trs = showTrajLayer.value ? trajectories.value.filter(mkShown).map((t) => ({
-    name: t.name || '', kind: t.kind || '', pts: (t.pts || []).filter(finLL).map((p) => ({ lon: p.lon, lat: p.lat, alt: p.altM, tMs: p.tMs }))
+    name: t.name || '', kind: t.kind || '', pts: (t.pts || []).filter(finLL).map((p) => ({ lon: p.lon, lat: p.lat, alt: Number.isFinite(p.altM) ? p.altM / 1000 : undefined, tMs: p.tMs }))
   })) : []
   return { library, antenna, polygons, points: pts, stations: sts, trajectories: trs, meta: { app: '卫星仿真平台', version: _appVersion, simTime: clock.tMs, lang: curLang() } }
 }
@@ -7935,7 +8018,7 @@ function togglePolyPanel() {
   polyOpen.value = !polyOpen.value
   if (!polyOpen.value) { polyEditStop(); polyMoveStop() }   // 关面板即退出调整/拖动（绘制态保留：横幅上有完成/取消）
 }
-function persistPolys() { guardedPersist(POLY_KEY, 'Polygon', () => localStorage.setItem(POLY_KEY, JSON.stringify({ polys: polys.value, dotSize: polyDotSize.value, offAmt: polyOffAmt.value }))) }
+function persistPolys() { guardedPersist(POLY_KEY, '多边形', () => localStorage.setItem(POLY_KEY, JSON.stringify({ polys: polys.value, dotSize: polyDotSize.value, offAmt: polyOffAmt.value }))) }
 function loadPolys() {
   try {
     const d = JSON.parse(localStorage.getItem(POLY_KEY) || 'null')
@@ -7971,7 +8054,7 @@ function polyStartDraw() {
   endLinkDraw(); mkEditStop(); polyEditStop(); polyMoveStop(); stopSynthPlacement(); if (activeTraj.value) endTraj()   // 与建链 / 标记「调整点位置」/调整/拖动/波束合成/航迹描绘态互斥
   const n = polys.value.length + 1
   const c = POLY_COLORS[(n - 1) % POLY_COLORS.length]
-  const pg = { id: 'pg' + Date.now().toString(36) + n, name: 'Polygon ' + n, value: '', satName: '', satLon: '', color: c, fillOn: true, fillColor: c, fillOp: 0.18, width: 2, labelSize: 16, show: true, pts: [] }
+  const pg = { id: 'pg' + Date.now().toString(36) + n, name: byLang('多边形 ', 'Polygon ') + n, value: '', satName: '', satLon: '', color: c, fillOn: true, fillColor: c, fillOp: 0.18, width: 2, labelSize: 16, show: true, pts: [] }
   polySess(pg.id, true)   // 一次描绘一步撤销：加进列表之前拍 before（撤销 = 整个拿掉）
   polys.value.push(pg); polyDrawId.value = pg.id; polyInspector.value = pg.id
 }
@@ -7980,7 +8063,7 @@ function polyUndo() { const pg = curPoly(); if (pg && pg.pts.length) { pg.pts.po
 function polyDone() {
   const id = polyDrawId.value
   const pg = curPoly(); if (!pg) { polyDrawId.value = ''; domUndo.end('draw:pg:' + id); return }
-  if (pg.pts.length < 3) { appAlert('Polygon 至少需要 3 个顶点。'); return }
+  if (pg.pts.length < 3) { appAlert('多边形至少需要 3 个顶点。'); return }
   polyDrawId.value = ''; polyRefresh()
   domUndo.end('draw:pg:' + id)   // 这次描绘收成一步
 }
@@ -8120,14 +8203,14 @@ function polyCopy(pg) {
   const trackFill = !pg.fillColor || pg.fillColor === pg.color   // 填充色随线色 → 副本也随新线色
   const cp = {
     id: 'pg' + Date.now().toString(36) + n,
-    name: (pg.name || 'Polygon') + ' 副本',
+    name: (pg.name || byLang('未命名多边形', 'Unnamed polygon')) + ' 副本',
     value: pg.value, satName: pg.satName || '', satLon: pg.satLon || '',
     color: c, fillOn: pg.fillOn !== false, fillColor: trackFill ? c : pg.fillColor,
     fillOp: Number.isFinite(Number(pg.fillOp)) ? pg.fillOp : 0.18,
     width: pg.width || 2, labelSize: pg.labelSize || 16, labelBold: !!pg.labelBold, show: true,
     pts: pg.pts.map((p) => [p[0] + 3, clamp(p[1] - 3, -89.9, 89.9)])
   }
-  undoable('polys', byLang(`已复制 Polygon「${pg.name || ''}」`, `Polygon “${pg.name || ''}” copied`), () => {
+  undoable('polys', byLang(`已复制多边形「${pg.name || ''}」`, `Polygon “${pg.name || ''}” copied`), () => {
     polys.value.push(cp)
     polyMoveToggle(cp)   // 内含 polyRefresh + 持久化
   }, true)
@@ -8159,15 +8242,15 @@ function offsetPolyPts(pts, d) {
 }
 function polyOffset(pg, sign) {
   const amt = Math.abs(Number(polyOffAmt.value))
-  if (!amt || !Number.isFinite(amt)) { appAlert('「扩/缩幅度」需大于 0。'); return }
-  if (pg.pts.length < 3) { appAlert('该 Polygon 还未成形（至少 3 个顶点），不能扩/缩'); return }
+  if (!amt || !Number.isFinite(amt)) { appAlert('「边界偏移量」需大于 0。'); return }
+  if (pg.pts.length < 3) { appAlert('多边形至少需要 3 个顶点。'); return }
   const pts = offsetPolyPts(pg.pts, amt * sign)
   if (!pts) return
   const n = polys.value.length + 1
   const c = POLY_COLORS[(n - 1) % POLY_COLORS.length]
   const trackFill = !pg.fillColor || pg.fillColor === pg.color
-  const nm = `${pg.name || 'Polygon'}${sign > 0 ? '+' : '-'}${amt}°`
-  undoable('polys', byLang(`已生成 Polygon「${nm}」`, `Polygon “${nm}” created`), () => {
+  const nm = `${pg.name || byLang('未命名多边形', 'Unnamed polygon')}${sign > 0 ? '+' : '-'}${amt}°`
+  undoable('polys', byLang(`已生成多边形「${nm}」`, `Polygon “${nm}” created`), () => {
     polys.value.push({
       id: 'pg' + Date.now().toString(36) + n,
       name: nm,
@@ -8192,7 +8275,7 @@ const openRing = (pts) => {
 function makeImportedPoly(r, n) {
   const c = (r.color && HEX6.test(r.color)) ? r.color : POLY_COLORS[(n - 1) % POLY_COLORS.length]
   const fillC = (r.fillColor && HEX6.test(r.fillColor)) ? r.fillColor : c
-  const nm = (r.name && String(r.name).trim()) || ('Polygon ' + n)
+  const nm = (r.name && String(r.name).trim()) || (byLang('多边形 ', 'Polygon ') + n)
   return {
     id: 'pg' + Date.now().toString(36) + n, name: nm,
     value: r.value != null ? String(r.value) : '', satName: r.satName || '', satLon: r.satLon != null ? String(r.satLon) : '',
@@ -8233,8 +8316,8 @@ async function importPolys(preset) {
       }
     } catch (e) { errs.push((f.base || '文件') + '：' + ((e && e.message) || e)) }
   }
-  if (!added.length) { reportError('未能导入 Polygon', errs[0] || '文件中没有可识别的 Polygon'); return }
-  undoable('polys', `已导入 ${added.length} 个 Polygon`, () => { polys.value.push(...added); polyInspector.value = added[0].id; polyRefresh() })
+  if (!added.length) { reportError('未能导入多边形', errs[0] || '文件中没有可识别的多边形'); return }
+  undoable('polys', `已导入 ${added.length} 个多边形`, () => { polys.value.push(...added); polyInspector.value = added[0].id; polyRefresh() })
   if (errs.length) reportError(`${errs.length} 个文件未能导入`, errs[0], { level: 'warn' })
 }
 
@@ -8789,7 +8872,7 @@ function renameActiveAntKey(e) {
 function commitRenameAnt(sat, a) {
   if (grdEditAnt.value === '') return   // 已提交（blur 与 ✓/回车可能重复触发）→ 跳过
   if (grd.renameAntenna(sat.folder, a.name, grdEditVal.value) === false) {
-    appAlert('天线名为空或与同星其他天线重名')   // 校验失败 → 保持编辑态，可继续修改
+    appAlert('天线名称为空或与该卫星的其他天线重名')   // 校验失败 → 保持编辑态，可继续修改
     return
   }
   grdEditAnt.value = ''
@@ -8926,17 +9009,15 @@ function satPosInput(k, e) {
 // 「添加卫星」那条就会凭空把星建出来。
 function satPosDone() { const typed = !!satPosEdit.value; satPosEdit.value = null; if (typed) applySatLive() }
 
-// 轨道根数星的历元（elements.epoch，存 ISO UTC 带 Z）：框里按时间轴读数的时区档显示与解释（fmtGotoVal / parseGotoVal，
+// 轨道根数星的历元（elements.epoch，存 ISO UTC 带 Z）：框里按时间轴读数的时区档显示与解释（fmtGotoVal / inputCandidates，
 // 与「跳到指定时刻」同一套，换档不改所指的瞬间）。草稿同位置三格：本组件每秒重渲染，键到一半的值不能被回写冲掉；
 // datetime-local 没填全时 value 是空串，草稿也是空串 → 回写同值不动框。只在回车 / 失焦提交（同「跳到指定时刻」），解析不出就回落到已存值。
 // ★ 不接 change：Chromium 的 datetime-local 每敲一键就发一次 change，年份段键到一半是 0002 / 0020 / 0202 ——
 //   逐键提交会把 19xx（Date.UTC 把 0–99 年当 1900+）落进节点，再按已存值回写进正在键入的框。年份不足四位（首位 0）同样不收。
-const satEpochEdit = ref(null)        // 正在键入的原文；null = 没在改
-watch(satModal, () => { satPosEdit.value = null; satEpochEdit.value = null })   // 换一颗星/开关弹窗：草稿作废，免得串到下一格
+watch(satModal, () => { satPosEdit.value = null })
 // 时间轴此刻取整到秒（新建星的历元 / 「此刻」键）：datetime-local 只到秒，存带毫秒的历元框里显示不全
 const clockEpochISO = () => new Date(Math.floor(clock.tMs / 1000) * 1000).toISOString()
 function satEpochVal() {
-  if (satEpochEdit.value != null) return satEpochEdit.value
   const ep = satModal.value && satModal.value.elements ? normEpoch(satModal.value.elements.epoch) : null
   return ep ? fmtGotoVal(Date.parse(ep)) : ''
 }
@@ -8945,12 +9026,9 @@ function satEpochTz() {
   const ep = satModal.value && satModal.value.elements ? normEpoch(satModal.value.elements.epoch) : null
   return tzTag(tzMode.value, ep ? Date.parse(ep) : clock.tMs)
 }
-function satEpochDone() {
-  const typed = satEpochEdit.value; satEpochEdit.value = null
+function satEpochDone(t) {
   const m = satModal.value
-  if (typed == null || !m || !m.elements || /^0/.test(typed)) return
-  const t = parseGotoVal(typed)
-  if (t == null) return
+  if (!m?.elements || !Number.isFinite(t)) return
   const ep = new Date(t).toISOString()
   if (ep === normEpoch(m.elements.epoch)) return
   m.elements.epoch = ep
@@ -8958,7 +9036,6 @@ function satEpochDone() {
 }
 function satEpochNow() {
   const m = satModal.value; if (!m || !m.elements) return
-  satEpochEdit.value = null
   m.elements.epoch = clockEpochISO()
   applySatLive()
 }
@@ -9359,6 +9436,17 @@ const menuSynthGroup = computed(() => {
   const branch = bsTree.value.find(b => b.sat.folder === menu.folder)
   return branch?.rows.find(r => r.antenna?.name === menu.antenna)?.group
 })
+const covTool = shallowRef(null)
+function locateCoveragePoint(p) {
+  if (!Number.isFinite(p?.lon) || !Number.isFinite(p?.lat)) return
+  if (flatView.value && flat) flat.centerOn(p.lon, p.lat)
+  else if (scene) { stopFollow(); scene.faceLonLat(p.lon, p.lat) }
+}
+function openCoverageTool(kind) {
+  const m = antAddMenu.value
+  antAddMenu.value = null
+  covTool.value = { kind, sat: grdNodeOf(m.folder), key: m.antenna ? grd.keyOf(m.folder, m.antenna) : '' }
+}
 function openCoverageMenu(ev, sat, antenna, tableId) {
   const kind = shellUi.side === 'satcov' ? 'shell' : 'ground'
   const node = tableId ? 'table' : antenna ? 'antenna' : sat.kind === 'elevline' ? 'elevline' : 'sat'
@@ -9422,6 +9510,7 @@ function openAntAddMenu(ev, src, payload) {
     const b = el.getBoundingClientRect()
     const nx = Math.max(6, Math.min(src === 'card' ? m.right - b.width : m.x, window.innerWidth - b.width - 6))
     const ny = Math.max(8, Math.min(m.y, window.innerHeight - b.height - 8))
+    m.reverse = nx + b.width + 180 > window.innerWidth
     if (nx !== m.x || ny !== m.y) antAddMenu.value = { ...m, x: nx, y: ny }
   })
 }
@@ -9819,7 +9908,7 @@ function saveElevModal() {
   } else {
     const lon = Number(m.lon), lat = Number(m.lat), altKm = Number(m.altKm)
     if (!validLon(lon) || !validLat(lat) || !(altKm > 0)) return
-    const patch = { ...style, satName: (m.name || '仰角线').trim() || '仰角线', lon, lat, altKm }
+    const patch = { ...style, satName: (m.name || '等仰角线').trim() || '等仰角线', lon, lat, altKm }
     if (m.folder) grd.updateSatellite(m.folder, patch)
     else m.folder = grd.addElevLine(patch).folder
     m.name = patch.satName
@@ -9833,7 +9922,7 @@ function saveElevModal() {
 // ★ 关联星（node.noradId）解不出（星历里没有 / 已陨落 / SGP4 报错 / 点序列越出采样时段）→ 如实返回 null，
 //   不再退回节点里存的 lon/lat/altKm —— 那是上次弹窗提交时的位置，不是上一拍的活位置，覆盖会一声不吭跳过去。
 //   调用方一律按「此刻无星位」处理（与 useGrdCoverage.liveOf 同口径）：不画、不挪、不写、不拿来建天线。
-function satLivePos(node) {
+function satLivePos(node, strict = false) {
   if (!node) return null
   if (node.noradId) {
     const en = liveEntryOf(node.noradId)   // 自定义星座合成星(含隐藏)：关联后按合成星历实时跟踪
@@ -9849,6 +9938,7 @@ function satLivePos(node) {
     return null
   } else if (node.elements) {
     try { const now = calcAt(); const pv = posAt(orbitSatrec(node), now); if (pv && pv.position) { const gd = sat.eciToGeodetic(pv.position, sat.gstime(now)); return { lon: sat.degreesLong(gd.longitude), lat: sat.degreesLat(gd.latitude), altKm: gd.height } } } catch { /* 根数异常 → 回退静态值 */ }
+    if (strict === true) return null
   }
   return { lon: node.lon, lat: node.lat, altKm: node.altKm }
 }
@@ -10109,6 +10199,24 @@ function markElevLive() {
 // 地图右键（3D 球体与 2D 平面图共用）：轨迹描绘中→直接加航点（连续右键描点）；否则→弹出右键菜单。
 // ll：点击处经纬度（点在地球外为 null）；pos：屏幕坐标（菜单定位）。
 const ctxMenu = ref(null)        // { x, y, ll, en } 右键菜单状态（null=隐藏）；en = 右键压着的那颗星（仅 3D，见 scene.pickSatAt）
+const ctxZone = computed(() => {
+  const ll = ctxMenu.value?.ll
+  if (!ll || !tz.on.value) return null
+  void clock.tMs
+  void tz.civil.value
+  void tz.counts.value
+  const z = tz.readAt(ll.lat, ll.lon)
+  return z?.value != null ? z : null
+})
+function ctxTime(action) {
+  const z = ctxZone.value
+  if (!z) return
+  if (action === 'pick') tz.togglePick(z.value)
+  else if (action === 'fixed') setTzMode(z.value)
+  else if (z.zone) setTzMode(z.zone)
+  closeCtx()
+}
+
 function onMapRightClick(ll, pos, satIdx, entHit) {
   if (bs.placing.value) { if (ll) bs.placeAt(ll); return }   // 波束合成放置态：右键在此放一个波束轮廓，不弹菜单
   const pg = curPoly()
@@ -10156,7 +10264,7 @@ const ctxObjName = computed(() => {
   if (m.sid) { const e = satEntryById(m.sid); return e ? String(e.name || e.noradId || '') : '' }
   if (m.ent && (m.ent.kind === 'station' || m.ent.kind === 'point')) { const o = entObjOf(m.ent.kind, m.ent.id); return o ? ((o.name || '').trim() || fmtLL(o.lat, o.lon)) : '' }
   if (ctxTraj.value) return (ctxTraj.value.name || '').trim() || '航迹'
-  if (ctxPoly.value) return (ctxPoly.value.name || '').trim() || 'Polygon'
+  if (ctxPoly.value) return (ctxPoly.value.name || '').trim() || byLang('未命名多边形', 'Unnamed polygon')
   if (m.link) return m.link.name
   if (m.coverage) return m.coverage.name
   return ''
@@ -10587,11 +10695,12 @@ function pushLinks(force) {
   if (!scene) return
   const r = lnk.compute(calcAt().getTime())
   _lnkPickGeometry = r
-  const has = r.scene.length > 0 || r.flat.length > 0
+  const overlay = joint.links(clock.tMs)
+  const has = r.scene.length > 0 || r.flat.length > 0 || overlay.scene.length > 0
   if (!has && !_lnkHad && !force) return
   _lnkHad = has
-  scene.setLinks(r.scene)
-  if (flat && flat.setLinks) flat.setLinks(r.flat)
+  scene.setLinks(r.scene.concat(overlay.scene))
+  if (flat && flat.setLinks) flat.setLinks(r.flat.concat(overlay.flat))
 }
 function pushLinksNow() { pushLinks(true) }
 // 图上链路的卫星终点此刻画着模型图标吗（scene.linkEndTip：画着就让图标 —— 逐帧让图标的轮廓（linkIconEdge），图标没在画时让包围圆）→ 图标像素 | 0。
@@ -11138,7 +11247,7 @@ function lnkPickFam(fam, on) { lnk.pickFam(fam, on); pushLinks() }
 function lnkPickDiv(n) { lnk.pickDiv(n); pushLinks() }
 // 航点 / 等分点的时刻：时间轴跳过去（同「跳到时刻」：落锚点与时刻）
 function lnkPickSeek(ms) { if (Number.isFinite(ms)) reanchorAt(ms) }
-const lnkFmtAlt = (m) => Math.round(Number(m) || 0).toLocaleString('en-US') + ' m'
+const lnkFmtAlt = (m) => ((Number(m) || 0) / 1000).toLocaleString('en-US', { maximumFractionDigits: 4 }) + ' km'
 const lnkFmtTime = (ms) => { const p = tzParts(Math.round(ms), tzMode.value); return pad2(p.mo) + '-' + pad2(p.d) + ' ' + pad2(p.h) + ':' + pad2(p.mi) }
 // 条目 → 节点：城市库条目先在该处新建一座地球站（名 = 城市名，同标记栏「添加」），再引用它
 function lnkItemNode(it) {
@@ -11187,7 +11296,7 @@ function lnkPickHover(it, at, rep) {
 function lnkNodeName(n) {
   if (n.k === 'st') { const s = stations.value.find((x) => x.id === n.id); return s ? (s.name || '') : byLang('（地球站已删除）', '(station deleted)') }
   if (n.k === 'pt') { const p = lnk.nodeName(n); return p || byLang('（点标记已删除）', '(point deleted)') }
-  if (n.k === 'pg') { const o = polys.value.find((x) => x.id === n.id); return o ? (String(o.name || '').trim() || 'Polygon') : byLang('（Polygon 已删除）', '(polygon deleted)') }
+  if (n.k === 'pg') { const o = polys.value.find((x) => x.id === n.id); return o ? (String(o.name || '').trim() || byLang('未命名多边形', 'Unnamed polygon')) : byLang('（多边形已删除）', '(polygon deleted)') }
   if (n.k === 'tj') { const o = trajectories.value.find((x) => x.id === n.id); return o ? (String(o.name || '').trim() || byLang('航迹', 'Track')) : byLang('（航迹已删除）', '(track deleted)') }
   return n.name || n.key
 }
@@ -11927,7 +12036,7 @@ const mkCellText = (r, c) => { const v = r[c.key]; if (c.key === 'radome') retur
 const WP_COL_DEF = {
   lon: { key: 'lon', label: '经度', num: true },
   lat: { key: 'lat', label: '纬度', num: true },
-  altM: { key: 'altM', label: '高度', num: true, unit: 'm', fix: 0 },
+  altM: { key: 'altM', label: '高度', num: true, unit: 'km', fix: 4 },
   tMs: { key: 'tMs', label: '时间' },
   legKm: { key: 'legKm', label: '航段', num: true, unit: 'km', fix: 1, editable: false },
   cumKm: { key: 'cumKm', label: '累计', num: true, unit: 'km', fix: 1, editable: false },
@@ -11950,7 +12059,7 @@ const mkWpInfo = computed(() => {
 function wpCellVal(r, key, e) {
   switch (key) {
     case 'lon': case 'lat': return r[key]
-    case 'altM': return Number.isFinite(r.altM) ? r.altM : (e ? Math.round(e.altM) : null)
+    case 'altM': return Number.isFinite(r.altM) ? r.altM / 1000 : (e ? e.altM / 1000 : null)
     case 'tMs': return Number.isFinite(r.tMs) ? r.tMs : (e && Number.isFinite(e.tMs) ? e.tMs : null)
     case 'legKm': return e && Number.isFinite(e.legM) ? +(e.legM / 1000).toFixed(1) : null
     case 'cumKm': return e ? +(e.sM / 1000).toFixed(1) : null
@@ -11978,7 +12087,7 @@ function mkWpTip(r, c) {
   return null
 }
 const WP_HEAD_TIP = {
-  altM: ['该航点的实际高度（飞行剖面：起降 0 m、按爬升率爬升、巡航、3° 下滑）；手填即钉住该点高度，清空回推算', 'Actual altitude at the waypoint (climb / cruise / 3° descent profile); type to pin, clear to recompute'],
+  altM: ['该航点的实际高度（飞行剖面：起降 0 km、按爬升率爬升、巡航、3° 下滑）；手填即钉住该点高度，清空回推算', 'Actual altitude at the waypoint (climb / cruise / 3° descent profile); type to pin, clear to recompute'],
   tMs: ['到达该航点的时刻（显示时区）；手填即钉住（首行即起始时刻），仅输入时分则沿用原日期，清空回推算。相邻两个定了时刻的航点之间按距离 ÷ 时差定地速', 'Time at the waypoint (display time zone); type to pin (first row = start), clear to recompute. Legs between timed waypoints take distance ÷ time as ground speed'],
   legKm: ['上一航点到本航点的测地线段长（WGS-84）', 'Geodesic length of the leg from the previous waypoint (WGS-84)'],
   cumKm: ['自首航点起的累计里程', 'Cumulative distance from the first waypoint'],
@@ -12304,7 +12413,7 @@ const timeParts = computed(() => {
   return { m: hms, d: md, o: off, z: tag, s: `${md} ${off} ${tag}`, a: `${md} ${hms} ${tag} ${offA}` }   // a：aria-valuetext（含时刻）
 })
 function setTzMode(v) { tzMode.value = normTzMode(v, tzMode.value); saveSettings() }
-const tzRefMs = computed(() => Math.floor(clock.tMs / 900000) * 900000)   // TzPicker 只用它取本机档角标：量化到 15 min，不再每帧重渲子组件
+const tzRefMs = computed(() => Math.floor(clock.tMs / 1000) * 1000)
 // —— 读数块：列 2 定宽 + 时区菜单展开态 ——
 // 列 2 = max(11ch, 本字体下最宽可能串)：11ch 是按 Arial 定的，Palatino / Garamond / Segoe 的 d·h·m 比「0」宽，
 // 「−99d23h59m」在这三种字体里顶出 11ch 被截。量的是 fmtOffset 每一档的最宽形态 + 最长时区角标，# 逐个换 0–9 取最宽 ——
@@ -12356,8 +12465,51 @@ function saveSelection() {
 }
 
 // ===================== 全部选项/设置本地缓存（无感） =====================
+const JointExchange = defineAsyncComponent(() => import('../components/JointExchange.vue'))
+// 分析目录不取绘图勾选集，避免关图层后同一对象的传播源改变。
+function jointSources() {
+  void poolTick.value; void treeGeoTick.value; void resolverVer.value
+  const list = importGroups.value.map(g => ({
+    key:'i:'+g.id, label:g.name, source:[g.formatLabel || g.format,g.name,g.importedAt].filter(Boolean).join(' · '),
+    entries:(g.kind==='ephem' ? ephTables : impEntries).get(g.id) || [], imported:true
+  }))
+  list.push({key:'tree',label:zhEn('卫星天线树','Antenna tree'),entries:treeGeoList})
+  for (const c of customConst.list.value) list.push({key:'cc:'+c.id,label:c.name,entries:customConst.satsOf(c.id)})
+  const groups = new Map()
+  for (const e of searchPool) {
+    if (!groups.has(e.group)) groups.set(e.group,[])
+    groups.get(e.group).push(e)
+  }
+  for (const [k,entries] of groups) list.push({key:'pool:'+k,label:GROUP_LABEL[k] || k || zhEn('目录','Catalog'),entries})
+  for (const [k,entries] of groupEntries) list.push({key:'g:'+k,label:GROUP_LABEL[k] || k,entries})
+  return list
+}
+const joint = useJoint({
+  grd,body:bodyRt,pointing:jointPointing,id:satKeyOf,mount:(id,key,st)=>st.boreMount || grdMountIdFor(id,key,st),sources:jointSources,groups:()=>satGroups.list.value,
+  active:()=>sideCtx()==='satcov',selected:()=>selEntries.map(satKeyOf).filter(Boolean),now:()=>clock.tMs,
+  offset:e=>isCustomEntry(e) ? ccTimeAt(new Date(0)).getTime() : 0,
+  imports:()=>importGroups.value.map(g=>[g.id,g.importedAt,g.count].join('/')).join('|'),
+  version:()=>{ void bodyVer.value; void resolverVer.value; void customConst.scenarioEpoch.value },
+  async ready() {
+    await Promise.all([grd.loadIndex(false),ensureSearchPool(),bodyRt.ready(),...importGroups.value.map(g=>ensureImportEntries(g.id))])
+  },
+  range:type=>type==='main' ? (tlFixed.value?[tlStart.value,tlStop.value]:[viewLoMs.value,viewHiMs.value])
+    : type==='io' ? [ioIn.value,ioOut.value] : [clock.tMs,clock.tMs+86400000],
+  redraw:pushLinksNow,importOrbit:importTleToLibrary
+})
+const jointComparisons = computed(()=>joint.result ? comparisons(joint.result,joint.external) : [])
+const jointOpen = computed(()=>joint.enabled && sideCtx()==='satcov')
+const jointMargin = computed(()=> jointOpen.value && joint.result && !joint.view.full
+  ? (joint.view.folded ? '38px' : 'min('+(joint.view.height || 258)+'px, calc(100% - 100px))') : '')
+function seekJoint(ms,userId) {
+  satcovSeekClock(ms)
+  const user=joint.catalog.ids.get(userId)
+  if (user && scene && !following.value) faceEntry(user.entry)
+}
+
 const SETTINGS_KEY = 'globe3d/settings'
 function snapshot() {
+  void grd.schemeRev.value // 非焦点天线方案也会触发工程自动保存
   return {
     nameMode: nameMode.value, countryName: countryNameSize.value, provName: provNameSize.value, cityName: cityNameSize.value,
     oceanMode: oceanNameMode.value, seaMode: seaNameMode.value, oceanName: oceanNameSize.value, seaName: seaNameSize.value, waterOff: { ...waterOff },
@@ -12370,7 +12522,7 @@ function snapshot() {
     covOpen: covOpen.value, polyOpen: polyOpen.value,
     grdOpen: grdOpen.value, grd: grd.getState(), perf: perf.getState(), perfTables: perfHost.tables.entries.value,
     satcov: satcov.getState(), satPerf: satPerf.getState(),
-    satcovUi: { pickSrc: satcovPickSrc.value },
+    satcovUi: { pickSrc: satcovPickSrc.value }, joint: joint.state(),
     cov: bm.serialize()   // 波束地图：卫星 / 批次（电平表）/ 显示选项 / 是否清除过（v2；旧版存档由 bm.restore 就地迁移）
   }
 }
@@ -12424,6 +12576,7 @@ async function restoreSettings() {
   }
   applyRefAxes()
   if (s.borderStyle && typeof s.borderStyle === 'object') Object.assign(borderStyle, s.borderStyle)
+  Object.assign(borderStyle, savedGridSettings(s.borderStyle, s.crs?.frame))
   // 线粗下限 2026-08-22 起全库统一到 0.1（市界那档原为 0.05，是唯一一处收紧的）。旧快照里存着
   // 0.05 这类低于新下限的值时，滑杆会显示成 0.1 而实际仍按 0.05 画——读数与画面对不上，且滑一下
   // 就再也回不去。恢复时就地夹进新区间，让两者始终一致。
@@ -12455,7 +12608,7 @@ async function restoreSettings() {
   // 大海颜色：恢复已存值。一次性默认升级——旧默认 #2a85c4（从未手动改过海色的旧快照）自动升到新的
   // 淡蓝默认 #a3ccff，让老用户更新后即用新默认海色；想要旧蓝再点回该色块即可。
   if (typeof s.oceanColor === 'string') setOceanColor(s.oceanColor === '#2a85c4' ? '#a3ccff' : s.oceanColor)
-  // 地球影像的档位 / 亮度（开关归宇宙空间，老存档的 imagery.on 由下面 spaceFromSaved 迁移；上屏在挂载处的 applySpaceStyle）
+  imageryOn.value = !tz.on.value && savedImageryOn(s)
   if (s.imagery && typeof s.imagery === 'object') {
     imageryKey.value = imagerySource(s.imagery.k).k          // 存档里的源没了（换版本）→ 落回第一个，不留空
     if (Number.isFinite(Number(s.imagery.bright))) imageryBright.value = Math.max(0.05, Math.min(2, Number(s.imagery.bright)))
@@ -12516,15 +12669,16 @@ async function restoreSettings() {
   // 时段：固定档的起止 / 终止处理（没有或坏了就是滚动档；end 照留，下次切固定沿用）
   { const p = normPeriod(s.tl); tlEnd.value = p.end; if (p.mode === 'fixed') { tlMode.value = 'fixed'; tlStart.value = p.startMs; tlStop.value = p.stopMs } }
   if (typeof s.polyOpen === 'boolean') polyOpen.value = s.polyOpen
-  // 省界/市界开关：默认开，存档里的显式 false 也要恢复；数据加载统一走挂载尾部的 ensureProvinces/ensureCities
+  // 旧存档可能只关了两级地名，恢复后也应隐藏行政区界。
   if (typeof s.showProvinces === 'boolean') showProvinces.value = s.showProvinces
   if (typeof s.showCities === 'boolean') showCities.value = s.showCities
   if (Array.isArray(s.admSel1)) admSel1.value = s.admSel1.filter((x) => typeof x === 'string')
   for (const [k, r] of [['admName1', admName1], ['admName2', admName2]]) if (s[k] === 'local' || s[k] === 'en' || s[k] === 'off') r.value = s[k]
+  closeAdmIfUnchecked()
   if (s.tzMode != null) tzMode.value = normTzMode(s.tzMode, tzMode.value)   // 时间轴读数时区档位（仅显示；可为固定偏移分钟数）
   if (s.crs && typeof s.crs === 'object') { forgetFlatFollow(); restoreMapCrs(s.crs); crsCenterShown.value = lon0ToCenter(mapCrs.lon0); if (flat) flat.setMapFrame(mapFrameCfg()) }   // 坐标系四档 + 经纬图框（只改呈现，见 stores/mapCrs；版本落后的存档按 MAP_CRS_REV 迁）；读回存档 = 跟随借走的那份作废
   // 宇宙空间：新存档 spaceOn + space；老存档只有晨昏线那四个字段 → 迁移（旧 termOn=true 只开晨昏效果 / 晨昏线、
-  // 星空 / 大气 / 太阳 / 地球影像不勾，别让老用户画面突变；旧 termOn=false 总开关关、子项按新出厂值）。口径见 spaceFromSaved
+  // 星空 / 大气 / 太阳不勾，别让老用户画面突变；旧 termOn=false 总开关关、子项按新出厂值）。口径见 spaceFromSaved
   { const sp = spaceFromSaved(s); if (sp) { spaceOn.value = sp.on; Object.assign(space, sp.space) } }
   clockRestore(s.clock)   // 步长/速率（播放态刻意不恢复：一开软件就自己跑起来会冲掉「上次看到哪」）
   if (s.live) goLive()
@@ -12572,6 +12726,8 @@ async function restoreSettings() {
     await grd.loadIndex(false)
     redrawSats()
   }
+  // 先恢复天线树、非焦点指向和逐星星历，再建立联合分析资源索引。
+  joint.restore(s.joint)
 }
 
 // ===================== 导入星历（TLE / OMM CSV）=====================
@@ -12972,7 +13128,7 @@ const StReadTxt = defineComponent({ props: { id: { type: [String, Number], requi
 // 航迹「时间」：出发 / 到达 / 历时 / 速度 四项联动（TrajTimeFields，口径在 core/models/trajTiming.mjs）+ 飞行的巡航高度 + 运动档读数
 const pad2 = (n) => String(n).padStart(2, '0')
 // 巡航高度框的悬停：留空时实际取的值（挂了直升机 / 多旋翼等模型 = 模型缺省，否则出厂 FL350）
-function cruiseTip(t) { const d = trajDefaultCruiseAltM(t); return d === CRUISE_ALT_M_DEFAULT ? '飞行剖面的平飞高度；留空 = 10668 m（FL350）' : `飞行剖面的平飞高度；留空 = ${d} m（模型缺省）` }
+function cruiseTip(t) { const d = trajDefaultCruiseAltM(t); return d === CRUISE_ALT_M_DEFAULT ? '飞行剖面的平飞高度；留空 = 10.668 km（FL350）' : `飞行剖面的平飞高度；留空 = ${d / 1000} km（模型缺省）` }
 // 各航迹的时间读数：经响应式代理读（改出发 / 速度 / 航点 / 钉点才重算，页面别的重渲染只取缓存）
 const trajTimings = computed(() => { const m = new Map(); for (const t of trajectories.value) m.set(t.id, trajTiming(t)); return m })
 const tmOf = (t) => trajTimings.value.get(t.id) || trajTiming(t)
@@ -12995,7 +13151,7 @@ function mkRetime(t, edit) {
   if (t) undoable('markers', byLang('已修改航迹时间', 'Track timing changed'), () => { r = applyTrajRetime(t.id, edit) }, true)
   return r
 }
-function mkSetCruise(t, v) { if (t) undoable('markers', byLang('已修改巡航高度', 'Cruise altitude changed'), () => setTrajMotion(t.id, { cruiseAltM: v }), true) }
+function mkSetCruise(t, v) { if (t) undoable('markers', byLang('已修改巡航高度', 'Cruise altitude changed'), () => setTrajMotion(t.id, { cruiseAltM: kmToMetres(v) }), true) }
 // 「定位」：时间轴落到该航迹 —— 游标到出发时刻，时间窗框住全程（两头各留 5%）。先落窗口与锚点再设时刻（次序同 reanchorAt）。
 // 固定时段没盖住这一趟时把时段扩到盖住（并集）：否则按播放会从时段起点放起（playStartMs），载具一步也走不到
 function trajLocate(t) {
@@ -13032,7 +13188,7 @@ function vehReadTxt(t) {
   if (!r || !r.moving) return ''
   const km = (v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1))
   const d = km(r.sKm) + ' / ' + km(r.totalKm) + ' km'
-  return t.kind === 'flight' ? byLang('高度 ', 'Alt ') + Math.round(r.altM) + ' m · ' + d : d
+  return t.kind === 'flight' ? byLang('高度 ', 'Alt ') + (r.altM / 1000).toFixed(3) + ' km · ' + d : d
 }
 // 只渲染一段文本：逐拍重渲染的只是它自己
 const VehReadTxt = defineComponent({ props: { t: { type: Object, required: true } }, setup: (p) => () => vehReadTxt(p.t) })
@@ -13436,10 +13592,10 @@ function pageCommands() {
     { id: 'const.sendMini', label: '发送卫星到小程序…', icon: 'external-link', group: '星座', keywords: kwId('const.sendMini'), lock: true, run: () => { shellUi.side = 'constellation'; sendSatsToMiniapp() } },
     { id: 'const.import', label: '导入星历…', icon: 'file-import', group: '星座', keywords: kwId('const.import'), lock: true, run: () => { shellUi.side = 'constellation'; importTleToLibrary() } },
     { id: 'const.finder', label: '查找卫星…', icon: 'filter', group: '星座', keywords: kwId('const.finder'), lock: true, run: () => { shellUi.side = 'constellation'; openFinder() } },
-    { id: 'poly.draw', label: '绘制 Polygon', icon: 'polygon', group: 'Polygon（协调区）', keywords: kwId('poly.draw'), lock: true, run: () => { shellUi.side = 'poly'; polyStartDraw() } },
-    { id: 'poly.import', label: '导入 Polygon…', icon: 'file-import', group: 'Polygon（协调区）', keywords: kwId('poly.import'), lock: true, run: () => { shellUi.side = 'poly'; importPolys() } },
+    { id: 'poly.draw', label: '绘制多边形', icon: 'polygon', group: '多边形区域（Polygon）', keywords: kwId('poly.draw'), lock: true, run: () => { shellUi.side = 'poly'; polyStartDraw() } },
+    { id: 'poly.import', label: '导入多边形…', icon: 'file-import', group: '多边形区域（Polygon）', keywords: kwId('poly.import'), lock: true, run: () => { shellUi.side = 'poly'; importPolys() } },
     { id: 'grd.addSat', label: '添加卫星…', icon: 'plus', group: '对地覆盖分析', keywords: kwId('grd.addSat'), lock: true, disabled: !covNav.grdAvail, run: () => { shellUi.side = 'antenna'; openAddSat() } },
-    { id: 'grd.addElev', label: '添加仰角线…', icon: 'angle', group: '对地覆盖分析', keywords: kwId('grd.addElev'), lock: true, disabled: !covNav.grdAvail, run: () => { shellUi.side = 'antenna'; openAddElevLine() } },
+    { id: 'grd.addElev', label: '添加等仰角线…', icon: 'angle', group: '对地覆盖分析', keywords: kwId('grd.addElev'), lock: true, disabled: !covNav.grdAvail, run: () => { shellUi.side = 'antenna'; openAddElevLine() } },
     { id: 'mk.pointsTable', label: '点标记表格', icon: 'table', group: '地图标记设置', keywords: kwId('mk.pointsTable'), lock: true, run: () => { shellUi.side = 'markers'; openMkTable('points') } },
     { id: 'mk.stationsTable', label: '地球站表格', icon: 'table', group: '地图标记设置', keywords: kwId('mk.stationsTable'), lock: true, run: () => { shellUi.side = 'markers'; openMkTable('stations') } },
     sw('mk.points', 'markers', 'mk-points', '点标记', showPtLayer.value, togglePtLayer, '地图标记设置', 'map-pin', kwId('mk.points')),
@@ -13451,8 +13607,8 @@ function pageCommands() {
     sw('geo.ref.j2000', 'geo', 'geo-crs', 'J2000 坐标轴', refAxes.j2000, () => toggleRefAxis('j2000'), '地图综合设置', 'axis-3d', kwId('geo.ref.j2000')),
     sw('geo.ref.equator', 'geo', 'geo-crs', '赤道面', refAxes.equator, () => toggleRefAxis('equator'), '地图综合设置', 'globe', kwId('geo.ref.equator')),
     sw('geo.space', 'geo', 'geo-space', '宇宙空间', spaceOn.value, toggleSpace, '地图综合设置', 'globe', kwId('geo.space')),
-    // 八个子项同一写法；勾 = 此刻真的在画（总开关开着且本项勾着），点它 = 反过来；总开关关着时去开 = 开总开关且只开这一项（见 setSpaceItem）
-    ...[['stars', '星空', 'star'], ['planets', '行星', 'orbit'], ['atmo', '大气辉光', 'globe'], ['sun', '太阳', 'sun'], ['moon', '月球', 'moon'], ['img', '地球影像', 'image'], ['night', '晨昏效果', 'moon'], ['line', '晨昏线', 'sun']]
+    // 七个子项同一写法；勾 = 此刻真的在画（总开关开着且本项勾着），点它 = 反过来；总开关关着时去开 = 开总开关且只开这一项（见 setSpaceItem）
+    ...[['stars', '星空', 'star'], ['planets', '行星', 'orbit'], ['atmo', '大气辉光', 'globe'], ['sun', '太阳', 'sun'], ['moon', '月球', 'moon'], ['night', '晨昏效果', 'moon'], ['line', '晨昏线', 'sun']]
       .map(([k, label, icon]) => sw('geo.space.' + k, 'geo', 'geo-space', label, spaceOn.value && space[k], () => setSpaceItem(k, !(spaceOn.value && space[k]), true), '地图综合设置', icon, kwId('geo.space.' + k))),
     { id: 'geo.proj', label: '2D 投影', icon: 'map', group: '地图综合设置', keywords: kwId('geo.proj'), lock: true,
       children: PROJECTIONS.map((pj) => ({ id: 'geo.proj.' + pj.k, label: byLang(pj.zh, pj.en), keywords: [pj.en, pj.zh], check: mapCrs.proj === pj.k, run: () => { setMapProj(pj.k); revealSection('geo', 'geo-proj') } })) },
@@ -13586,7 +13742,7 @@ function undoable(dom, label, fn, quiet) {
 // alive = 描绘还在进行：中途被别的撤销动作打断落栈后，从那一刻接着记
 function polySess(id, isNew) {
   const nm = () => { const pg = polys.value.find((p) => p.id === id); return pg ? String(pg.name || '') : '' }
-  domUndo.begin('polys', () => (isNew ? byLang(`已新建 Polygon「${nm()}」`, `Polygon “${nm()}” created`) : byLang(`已编辑 Polygon「${nm()}」`, `Polygon “${nm()}” edited`)),
+  domUndo.begin('polys', () => (isNew ? byLang(`已新建多边形「${nm()}」`, `Polygon “${nm()}” created`) : byLang(`已编辑多边形「${nm()}」`, `Polygon “${nm()}” edited`)),
     'draw:pg:' + id, () => polyDrawId.value === id && polys.value.some((p) => p.id === id))
 }
 function trajSess(id, isNew) {
@@ -13617,7 +13773,7 @@ function mkInspEnd() { const n = mkSel.value; if (n && n.id) editSessEnd('edit:m
 function polyEditBegin(pg) {
   if (!pg) return
   const id = pg.id
-  editSessBegin('polys', 'edit:pg:' + id, () => { const o = polys.value.find((p) => p.id === id); const nm = o ? String(o.name || '') : ''; return byLang(`已修改 Polygon「${nm}」`, `Polygon “${nm}” edited`) })
+  editSessBegin('polys', 'edit:pg:' + id, () => { const o = polys.value.find((p) => p.id === id); const nm = o ? String(o.name || '') : ''; return byLang(`已修改多边形「${nm}」`, `Polygon “${nm}” edited`) })
 }
 function polyEditEnd(pg) { if (pg) editSessEnd('edit:pg:' + pg.id) }
 // 分区头 ↺「恢复本节默认」：复位前后各拍一份本节状态，有变化就压进场景撤销栈，状态栏出「已恢复默认 · 撤销」。
@@ -13641,12 +13797,18 @@ const RESET_SECS = {
     run: () => resetFocusPart(part)
   }])),
   space: {
-    snap: () => ({ space: objSnap(space), key: imageryKey.value, bright: imageryBright.value }),
-    put: (v) => { spaceCmdSnap = null; objPut(space, v.space); setImageryKey(v.key); setImageryBright(v.bright); applySpaceStyle() },
+    snap: () => objSnap(space),
+    put: (v) => { spaceCmdSnap = null; objPut(space, v); applySpaceStyle() },
     run: resetSpace
   },
-  border: { snap: () => objSnap(borderStyle), put: (v) => { objPut(borderStyle, v); applyBorderStyle() }, run: resetBorderAll },
-  'border-part': { snap: () => objSnap(borderStyle), put: (v) => { objPut(borderStyle, v); applyBorderStyle() }, run: (k) => resetBorderPart(k) },
+  imagery: {
+    snap: () => ({ key: imageryKey.value, bright: imageryBright.value }),
+    put: (v) => { setImageryKey(v.key); setImageryBright(v.bright) },
+    run: () => { setImageryKey(DEFAULT_IMAGERY); setImageryBright(1) }
+  },
+  border: { snap: () => borderValues(borderStyle, boundaryKeys), put: putBorderValues, run: resetBorderAll },
+  'border-part': { snap: k => borderValues(borderStyle, BORDER_PARTS[k]), put: putBorderValues, run: resetBorderPart },
+  frame: { snap: () => objSnap(mapCrs.frame), put: setMapFrame, run: () => setMapFrame(MAP_CRS_DEF.frame) },
   name: {
     snap: () => ({ sz: [countryNameSize.value, provNameSize.value, cityNameSize.value, oceanNameSize.value, seaNameSize.value], label: objSnap(labelStyle), water: objSnap(waterOff), om: oceanNameMode.value, sm: seaNameMode.value, nm: nameMode.value }),
     put: (v) => {
@@ -13659,7 +13821,7 @@ const RESET_SECS = {
   crs: {
     snap: () => ({ crs: objSnap(mapCrs), axes: objSnap(refAxes) }),
     put: (v) => {
-      setMapCrs(v.crs); crsCenterShown.value = lon0ToCenter(mapCrs.lon0)
+      setMapCrs({ ...v.crs, frame: mapCrs.frame }); crsCenterShown.value = lon0ToCenter(mapCrs.lon0)
       if (flat) { flat.setLon0(mapCrs.lon0); flat.setProjection(mapCrs.proj, projOpts()); flat.setMapFrame(mapFrameCfg()) }
       saveFlatView()   // 同 resetCrs：同档只改参数的那一步不 fit、不回调，视图记忆按此刻的平面补记一次
       if (imageryOn.value) applyImagery(true)
@@ -13676,9 +13838,9 @@ const RESET_SECS = {
 }
 function resetSec(key, arg) {
   const D = RESET_SECS[key]; if (!D) return
-  const before = D.snap()
+  const before = D.snap(arg)
   D.run(arg)
-  const after = D.snap()
+  const after = D.snap(arg)
   if (sameSnap(before, after)) { showStatus('已是默认'); return }
   pushSceneUndo({ label: '已恢复默认', undo: () => D.put(before), redo: () => D.put(after) })
   showUndoable('已恢复默认', doSceneUndo)
@@ -13697,7 +13859,7 @@ function bsRemoveGroupUndoable(g) {
 // 某个域的撤销记录接不上此刻（这一步之后有没进栈的改动）：没回放、该域的记录已整条作废，状态栏只报这一句
 const UNDO_STALE_MSG = {
   markers: ['地图标记与链路的撤销记录已失效', 'Undo history for map markers and links is no longer valid'],
-  polys: ['Polygon 的撤销记录已失效', 'Undo history for polygons is no longer valid'],
+  polys: ['多边形的撤销记录已失效', 'Undo history for polygons is no longer valid'],
   bore: ['天线指向的撤销记录已失效', 'Undo history for antenna pointing is no longer valid']
 }
 function undoStaleSay(dom) { const m = UNDO_STALE_MSG[dom] || ['撤销记录已失效', 'Undo history is no longer valid']; showStatus(byLang(m[0], m[1]), { level: 'warn' }) }
@@ -13798,7 +13960,7 @@ function mapObjAt(x, y) {
   if (a && a.k === 'tj') { const t = trajectories.value.find((q) => q.id === a.id); if (t) return { kind: 'traj', id: t.id, name: (t.name || '').trim() || '航迹', hit: h && h.kind === 'vehicle' ? h : null } }
   const link = mapLinkObjAt(x, y)
   if (link) return link
-  if (a && a.k === 'pg') { const pg = polys.value.find((q) => q.id === a.id); if (pg) return { kind: 'poly', id: pg.id, name: (pg.name || '').trim() || 'Polygon' } }
+  if (a && a.k === 'pg') { const pg = polys.value.find((q) => q.id === a.id); if (pg) return { kind: 'poly', id: pg.id, name: (pg.name || '').trim() || byLang('未命名多边形', 'Unnamed polygon') } }
   return coverageObjAt(x, y)
 }
 const mapToolBusy = () => !!(mapTool.value || following.value || flatFollowing.value || (lnk.pickEd && lnk.pickEd.value) || ctxMenu.value)
@@ -13853,7 +14015,7 @@ function mapSelRing(h) {
   if (flat && flat.setDropHighlight) flat.setDropHighlight(flatView.value ? h : null)
 }
 function clearMapSel() { if (mapSel.value) { mapSel.value = null; mapSelRing(null) } }
-const MAP_OBJ_WORD = { station: '地球站', point: '点标记', traj: '航迹', poly: 'Polygon', coverage: '覆盖图', link: '链路' }
+const MAP_OBJ_WORD = { station: '地球站', point: '点标记', traj: '航迹', poly: '多边形', coverage: '覆盖图', link: '链路' }
 function selectMapObj(o) {
   mapSel.value = { ...o, hit: undefined }
   mapSelRing(o.hit || null)
@@ -14184,6 +14346,7 @@ onMounted(async () => {
 
   await restoreSettings()   // 恢复全部选项/设置（无感）
   if (!_pageAlive) return   // 每个 await 醒来先看页面还在不在（见 _pageAlive）
+  view.mapItems = mapViewItems
   perfHost.adopt()          // 页面重挂载前就开着的性能表窗口：桶已按存盘恢复，补推整份状态（见 perfWinHost.adopt）
   await ensureProvinces(); if (!_pageAlive) return
   await ensureCities(); if (!_pageAlive) return   // 按恢复后的省/市界开关加载数据并套用可见性（restoreSettings 只回填开关）
@@ -14204,7 +14367,8 @@ onMounted(async () => {
   ensureSearchPool().finally(onPoolSwapped)
   redrawSats()   // 恢复后立即绘制自定义卫星（关联卫星待 loadGroup 完成由 refreshPositions 跟踪）
   applyDisplayQuality()   // 套用当前画质档位（低/中/高档的 50m 底图按需加载，超高/极致档用静态 10m；110m 已于 v1.3.32 下线）
-  applySpaceStyle()   // 宇宙空间：按恢复后的开关画一次（不依赖星历，故不等 loadGroup）；地球影像在这里顶上
+  applySpaceStyle()
+  applyImagery()
   scene.setFrameMode(viewPrefs.frame)   // 存档里的参考系 / 拖拽阻尼 / 滚轮比例（restoreSettings 只回填 store）
   scene.setDragDamping(viewPrefs.dragDamping)
   scene.setWheelStep(viewPrefs.wheelStep3d)
@@ -14227,7 +14391,7 @@ onMounted(async () => {
   // 打包件里 import.meta.env.DEV 恒 false，整段被摇掉。读数只读，动作走本页自己的函数
   if (import.meta.env.DEV && /[?&]harness=(w11|p4)\b/.test(window.location.search)) {
     window.__g3dHarness = {
-      bodyRt, vis, grd,
+      bodyRt, vis, grd, joint, jointComparisons, shellUi, snapshot, importPreviewed, afterImport, applyFlat,
       modelStats: () => (modelLayer ? modelLayer.stats() : null),
       sunL: () => (modelLayer ? modelLayer._sunL() : null),
       // 包围盒读数（轴映射终案 ④）：侧栏「当前卫星」那一格 / 任意库条目形状的 meta 走同一个 bodyDimsOf
@@ -14283,7 +14447,7 @@ onMounted(async () => {
         bind: (id, modelId) => { const e = treeGeoById.get(String(id)); return e ? bindModel(modelId, e) : false }
       },
       // W18 宇宙空间：场景 / 平面图（量帧时、逐像素比对）与本节的开关动作
-      w18: { scene: () => scene, flat: () => flat, space, spaceOn, spaceSub, applySpace, applySpaceStyle, toggleSpace, setSpaceItem, spaceImgForced: () => !!(img3d && img3d.k === IMG_3D_FULL), img3d: () => (img3d ? img3d.k : ''), img2d: () => (img2d ? img2d.k : ''), setImageryKey, spaceCmdSnap: () => (spaceCmdSnap ? { ...spaceCmdSnap } : null) },
+      w18: { scene: () => scene, flat: () => flat, space, spaceOn, spaceSub, applySpace, applySpaceStyle, toggleSpace, setSpaceItem, spaceImgForced: () => !!(img3d && img3d.k !== imageryKey.value), img3d: () => (img3d ? img3d.k : ''), img2d: () => (img2d ? img2d.k : ''), setImageryKey, spaceCmdSnap: () => (spaceCmdSnap ? { ...spaceCmdSnap } : null) },
       // P4 标记实体上球（.modelharness/p4）：数据 / 写入 / 读数 / 命中 / 取帧 / 性能
       p4: p4Harness(),
       save: () => saveSettings()
@@ -14292,6 +14456,7 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   _pageAlive = false
+  if (view.mapItems === mapViewItems) view.mapItems = null
   // await 之后建的 watch 不随组件停（见 _lateStops）：先落一次盘再统一停 —— 自动落盘那条一停，排着还没跑的那次就丢了。
   // 挂载没走完就卸载的不落（_lateStops 还空着）：那时的快照还没从存档恢复全，落下去会冲掉存档
   if (_lateStops.length) { saveSettings(); for (const s of _lateStops.splice(0)) { try { s() } catch { /* 已停 */ } } }
@@ -14375,7 +14540,7 @@ onBeforeUnmount(() => {
   <div class="g3" :class="{ 'rdk-drag': rdkDrag }" ref="g3el">
     <div class="body">
       <div
-        ref="stageWrapEl" class="stage-wrap" data-pane="stage" :class="{ dragon: impDragOver, shown: stageShown, 'lnk-hov': lnkCandHov, 'obj-hov': hoverTagOn, 'nav-shift': navLock && shiftDown, 'nav-drag': navDrag }"
+        ref="stageWrapEl" class="stage-wrap" :style="{marginBottom:jointMargin}" data-pane="stage" :class="{ dragon: impDragOver, shown: stageShown, 'lnk-hov': lnkCandHov, 'obj-hov': hoverTagOn, 'nav-shift': navLock && shiftDown, 'nav-drag': navDrag }"
         @dragenter="impDragEnter" @dragover="impDragOverH" @dragleave="impDragLeave" @drop="onImpDrop"
         @wheel.passive="onStageWheel" @pointermove="onStageHover" @pointerleave="onStageLeave" @pointerdown.capture="onContourLabelDown" @pointerdown="onStagePointerDown" @pointerup="onStagePointerUp" @pointercancel="navDrag = false"
       >
@@ -14595,13 +14760,13 @@ onBeforeUnmount(() => {
             <SatLayersPanel
               :rows="setRows" :search-row="searchRow" :summary="setSummary" :solo="soloInfo" :expanded="expTag"
               :exp-items="expList" :exp-loading="expLoading" :exp-error="expErr" :exp-actions="expActions"
-              :search="setSearch" :menu-items="setMenuItems" :add-items="addItems" :epoch="customList.length ? scenarioEpochLocal : null" :default-color="DEFAULT_SAT_HEX"
+              :search="setSearch" :menu-items="setMenuItems" :add-items="addItems" :epoch="customList.length ? scenarioEpochLocal : null" :tz="tzMode" :default-color="DEFAULT_SAT_HEX"
               @toggle="r => toggleSet(r.id)" @solo="r => soloSet(r.id)" @restore="restoreSets"
               @hide-all="hideAllSets" @restore-hidden="restoreHiddenSets" @search-show="applyFilter()"
               @expand="r => expToggle(r.id, r.name)" @action="setAction" @add="onAdd" @reorder="reorderSet"
               @color="setColorOf" @color-reset="r => setColorOf(r, '')" @rename="setRename"
               @search-input="v => onSearch({ target: { value: v } })" @search-clear="clearSearch" @search-pick="pickResult" @search-toggle-pick="toggleResultSel" @open-finder="openFinder"
-              @epoch="v => applyScenarioEpoch(new Date(v))" @epoch-now="scenarioEpochNow"
+              @epoch="ms => applyScenarioEpoch(new Date(ms))" @epoch-now="scenarioEpochNow"
               @list-action="(k, p) => expOnAction(k, p)" @list-activate="expLocate"
             />
             <SatFinderDialog
@@ -14633,9 +14798,9 @@ onBeforeUnmount(() => {
              导致侧栏有「Polygon（协调区）」标题却空白（偶发）。side==='poly' 即应显示，二者本就等价。 -->
         <div v-if="shellUi.side === 'poly'" class="cov-side poly-side docked">
         <div class="sec">
-          <div class="sect acc" data-sec="poly-list" :class="{ open: isSecOpen('poly-list') }" @click="toggleSec('poly-list')" role="button" tabindex="0" :aria-expanded="isSecOpen('poly-list') ? 'true' : 'false'" @keydown.enter.self.prevent="toggleSec('poly-list')" @keydown.space.self.prevent="toggleSec('poly-list')"><Icon name="chevron-down" class="disc" :class="{ shut: !isSecOpen('poly-list') }" :size="12" /><span>Polygon</span><button type="button" class="lnk" title="从标准 GXT / KML 文件导入 Polygon（追加到列表，不影响已有；可多选）" @click.stop="importPolys"><Icon name="file-import" :size="12" /> 导入</button><button type="button" class="lnk" @click.stop="polyStartDraw"><Icon name="plus" :size="12" /> 绘制</button></div>
+          <div class="sect acc" data-sec="poly-list" :class="{ open: isSecOpen('poly-list') }" @click="toggleSec('poly-list')" role="button" tabindex="0" :aria-expanded="isSecOpen('poly-list') ? 'true' : 'false'" @keydown.enter.self.prevent="toggleSec('poly-list')" @keydown.space.self.prevent="toggleSec('poly-list')"><Icon name="chevron-down" class="disc" :class="{ shut: !isSecOpen('poly-list') }" :size="12" /><span>多边形区域（Polygon）</span><button type="button" class="lnk" title="从 GXT 或 KML 文件追加多边形，支持多选" @click.stop="importPolys"><Icon name="file-import" :size="12" /> 导入</button><button type="button" class="lnk" @click.stop="polyStartDraw"><Icon name="plus" :size="12" /> 绘制</button></div>
           <template v-if="isSecOpen('poly-list')">
-          <div v-if="!polys.length && !polyDrawId" class="tip">暂无 Polygon。</div>
+          <div v-if="!polys.length && !polyDrawId" class="tip">暂无多边形。</div>
           <PolygonCard v-for="pg in polys" :key="pg.id" :pg="pg" :expanded="expandedPoly === pg.id"
             :selected="mapSel?.kind === 'poly' && mapSel.id === pg.id" :drawing="polyDrawId === pg.id"
             :moving="polyMoveId === pg.id" :editing="polyEditId === pg.id"
@@ -14643,7 +14808,7 @@ onBeforeUnmount(() => {
             @field="(key, value) => setPolyField(pg, key, value)" @finish="polyEditEnd(pg)"
             @edit="polyEditToggle(pg)" @move="polyMoveToggle(pg)" @draw="polyDrawId === pg.id ? polyDone() : polyContinue(pg)"
             @copy="polyCopy(pg)" @offset="sign => polyOffset(pg, sign)" @clipboard="perfWriteClipboard"
-            @remove="undoable('polys', `已删除 Polygon「${pg.name}」`, () => removePoly(pg))"
+            @remove="undoable('polys', `已删除多边形「${pg.name}」`, () => removePoly(pg))"
           />
           </template>
         </div>
@@ -14652,14 +14817,14 @@ onBeforeUnmount(() => {
           <div class="sect acc" data-sec="poly-disp" :class="{ open: isSecOpen('poly-disp', false) }" @click="toggleSec('poly-disp', false)" role="button" tabindex="0" :aria-expanded="isSecOpen('poly-disp', false) ? 'true' : 'false'" @keydown.enter.self.prevent="toggleSec('poly-disp', false)" @keydown.space.self.prevent="toggleSec('poly-disp', false)"><Icon name="chevron-down" class="disc" :class="{ shut: !isSecOpen('poly-disp', false) }" :size="12" /><span>显示与操作</span></div>
           <template v-if="isSecOpen('poly-disp', false)">
           <div class="srow"><label>顶点大小</label><input class="rng" type="range" min="1" max="12" step="0.1" :value="polyDotSize" @input="e => { polyDotSize = Number(e.target.value); polyRefresh() }" /><span class="u">{{ polyDotSize.toFixed(1) }}</span></div>
-          <div class="srow"><label>扩/缩幅度</label><input class="ci" v-model="polyOffAmt" placeholder="如 0.5" @change="persistPolys" /><span class="u">°</span></div>
+          <div class="srow"><label>边界偏移量</label><input class="ci" v-model="polyOffAmt" placeholder="如 0.5" @change="persistPolys" /><span class="u">°</span></div>
           </template>
         </div>
 
         <div class="csfoot">
-          <button type="button" class="expb2" title="将当前绘制的覆盖等值线 + Polygon 一并导出为 GXT（所见即所得；Polygon 每个一条闭合等值线，值=数值栏）" @click="exportPolys('gxt')">导出 GXT（对地）</button>
-          <button type="button" class="expb2" title="将当前绘制的覆盖等值线 + Polygon 一并导出为 KML（所见即所得；覆盖按档位渐变，Polygon 保留各自名称/数值/颜色）" @click="exportPolys('kml')">导出 KML（对地）</button>
-          <button type="button" class="expb2" title="将当前绘制内容（覆盖等值线 + 显示中的 Polygon）作为一份快照发送到小程序，生成导入密钥" @click="sendToMiniapp">发送到小程序</button>
+          <button type="button" class="expb2" title="导出可见的等值线和多边形。每个多边形按其电平值导出为一条闭合等值线" @click="exportPolys('gxt')">导出 GXT（对地）</button>
+          <button type="button" class="expb2" title="导出可见的等值线和多边形，保留多边形的名称、电平值和颜色" @click="exportPolys('kml')">导出 KML（对地）</button>
+          <button type="button" class="expb2" title="将可见的等值线和多边形发送到小程序并生成导入密钥" @click="sendToMiniapp">发送到小程序</button>
         </div>
         </div>
         </div>
@@ -14667,7 +14832,7 @@ onBeforeUnmount(() => {
         <!-- 卫星天线树（覆盖分析 GRD）：卫星 → 天线 → 性能指标表 -->
         <div v-show="shellUi.side === 'antenna'" class="sview coverage-view">
         <CoverageSidebar v-if="grdOpen" class="grd-side" tree-id="grd-tree" :satellite="satEditorSide === 'antenna' ? satModal : null" @close-satellite="closeDockedSat" :grd="grd" :lines="grd.angleLines"
-                         :legacy-name="elevModal ? (elevModal.name || '仰角线') : ''" @close-legacy="closeElevModal" :selected-count="grd.selected.value.length">
+                         :legacy-name="elevModal ? (elevModal.name || '等仰角线') : ''" @close-legacy="closeElevModal" :selected-count="grd.selected.value.length">
           <template #satellite><div ref="satEditorHost" class="sat-editor-host"></div></template>
           <template #legacy>
         <div class="sdbody">
@@ -14675,8 +14840,8 @@ onBeforeUnmount(() => {
             <div class="srow"><label>名称</label><input class="ci" v-model="elevModal.name" placeholder="如 5°仰角参考" /></div>
             <div class="srow"><label>经度</label><input class="ci" type="number" step="0.1" v-model.number="elevModal.lon" /><span class="u">°E</span></div>
             <div class="srow"><label>纬度</label><input class="ci" type="number" step="0.1" v-model.number="elevModal.lat" /><span class="u">°N</span></div>
-            <div class="srow"><label>轨道高度</label><input class="ci" type="number" step="100" v-model.number="elevModal.altKm" /><span class="u">km</span><button type="button" class="btn sm" title="设为标准 GEO 轨道高度 35786km（NASA 标称值）" @click="applyElevGeoAlt">一键GEO</button></div>
-            <div class="sdiv" title="等仰角环 / 角度标注">仰角线</div>
+            <div class="srow"><label>轨道高度</label><input class="ci" type="number" step="100" v-model.number="elevModal.altKm" /><span class="u">km</span><button type="button" class="btn sm" title="将轨道高度设为 35 786 km" @click="applyElevGeoAlt">GEO 高度</button></div>
+            <div class="sdiv" title="等仰角线和角度标注">等仰角线</div>
           </template>
           <div class="srow"><label for="elev-angles">仰角值</label><input id="elev-angles" class="ci" v-model="elevModal.els" placeholder="如 5,10,20（0=地平）" /><span class="u">°</span></div>
           <div class="srow"><label>线色</label><input class="clr" type="color" v-model="elevModal.color" /></div>
@@ -14687,32 +14852,32 @@ onBeforeUnmount(() => {
         </div>
         <div class="elev-actions"><button type="button" class="btn" @click="closeElevModal">取消</button><button type="button" class="btn primary" @click="saveElevModal">保存</button></div>
           </template>
-          <template #heading><div data-sec="grd-tree"><span>卫星 / 天线</span></div></template>
+          <template #heading><div data-sec="grd-tree"><span>卫星与天线</span></div></template>
           <template #actions>
-            <button type="button" class="lnk" title="添加自定义卫星，或从星座点选/搜索关联卫星" @click.stop="openAddSat()"><Icon name="plus" :size="12" /> 卫星</button>
-            <button type="button" class="lnk" title="添加独立仰角线" @click.stop="openAddElevLine"><Icon name="plus" :size="12" /> 独立仰角线</button>
+            <button type="button" class="lnk" title="添加自定义卫星，或从星座中选择卫星并关联" @click.stop="openAddSat()"><Icon name="plus" :size="12" /> 卫星</button>
+            <button type="button" class="lnk" title="添加独立等仰角线" @click.stop="openAddElevLine"><Icon name="plus" :size="12" /> 独立等仰角线</button>
           </template>
           <template #tree>
           <div class="gtree" @dragover="onTreeDragOver" @drop="onTreeDrop">
             <template v-for="sat in grdSats" :key="sat.folder">
               <div v-if="sat.kind === 'elevline'" class="gsat gsat-el" :class="{ editing: elevModal?.folder === sat.folder }" @contextmenu.prevent.stop="openCoverageMenu($event, sat)">
-                <AngleVisibilityButton :visible="!!sat.elevShow" :color="sat.elevColor" :width="sat.elevWidth" :label="sat.satName || '仰角线'"
-                                      title="左键显示或隐藏仰角线，右键打开设置"
+                <AngleVisibilityButton :visible="!!sat.elevShow" :color="sat.elevColor" :width="sat.elevWidth" :label="sat.satName || '等仰角线'"
+                                      title="左键显示或隐藏等仰角线，右键打开设置"
                                       @click.stop="toggleSatElev(sat)" @contextmenu.stop.prevent="editElevLine(sat, true)" />
                 <button type="button" class="gsname elev-name" :title="sat.satName" @click="editElevLine(sat)">{{ sat.satName }}</button>
                 <span class="sacts">
-                  <button type="button" class="ibtn sm" title="编辑仰角线" @click.stop="editElevLine(sat)"><Icon name="pencil" :size="12" /></button>
-                  <button type="button" class="del ibtn sm danger" title="删除仰角线" @click.stop="removeSat(sat)"><Icon name="x" :size="12" /></button>
+                  <button type="button" class="ibtn sm" title="编辑等仰角线" @click.stop="editElevLine(sat)"><Icon name="pencil" :size="12" /></button>
+                  <button type="button" class="del ibtn sm danger" title="删除等仰角线" @click.stop="removeSat(sat)"><Icon name="x" :size="12" /></button>
                 </span>
               </div>
               <div v-else class="gsat" :class="{ exp: grd.isExpanded(sat.folder), cur: selFolderSet.has(sat.folder), 'sat-editing': satEditorSide === 'antenna' && satModal?.folder === sat.folder }" :data-folder="sat.folder" @contextmenu.prevent.stop="openCoverageMenu($event, sat)">
                 <button type="button" class="tri" :class="{ open: grd.isExpanded(sat.folder) }" :title="grd.isExpanded(sat.folder) ? '收起' : '展开'" :aria-label="grd.isExpanded(sat.folder) ? '收起' : '展开'" :aria-expanded="grd.isExpanded(sat.folder) ? 'true' : 'false'" @click="grd.toggleExpand(sat.folder)"><Icon name="chevron-right" :size="12" /></button>
-                <input type="checkbox" class="gck" :checked="grd.satState(sat) === 'all'" :indeterminate="grd.satState(sat) === 'some'" :disabled="!sat.antennas.length" :title="sat.antennas.length ? '全选 / 全不选该星天线' : '该星暂无天线'" @change="grd.toggleSatAll(sat)" />
+                <input type="checkbox" class="gck" :checked="grd.satState(sat) === 'all'" :indeterminate="grd.satState(sat) === 'some'" :disabled="!sat.antennas.length" :title="sat.antennas.length ? '全选或取消选择该卫星的所有天线' : '该卫星暂无天线'" @change="grd.toggleSatAll(sat)" />
                 <button type="button" class="ibtn sat-toggle" :aria-pressed="satVisible(sat)"
                         title="显示/隐藏该卫星（图标 + 名称）；如需仅隐藏图标或名称，在「卫星设置」中单独勾选" @click.stop="toggleSatLabel(sat)">
                   <CoverageTreeIcon kind="satellite" :visible="satVisible(sat)" />
                 </button>
-                <button type="button" class="gsname" @click="editSat(sat)" @dblclick.stop="focusTreeSat(sat, { force: true })" :title="sat.satName">{{ sat.satName }}<em v-if="sat.antennas.length">{{ sat.antennas.length }}</em><i v-if="sat.elements" class="simtag" title="轨道根数模拟星：星下点随时间移动">轨</i></button>
+                <button type="button" class="gsname" @click="editSat(sat)" @dblclick.stop="focusTreeSat(sat, { force: true })" :title="sat.satName">{{ sat.satName }}<em v-if="sat.antennas.length">{{ sat.antennas.length }}</em><i v-if="sat.elements" class="simtag" title="使用轨道根数计算卫星位置">轨</i></button>
                 <span v-if="linkMissSet.has(sat.folder)" class="lmiss" :title="`关联卫星 NORAD ${sat.noradId} 不在当前星历中`"><Icon name="alert-triangle" :size="12" /></span>
                 <!-- 视图开关：聚焦 / 跟随该星（对星树同款）＋ 仰角线；与右侧操作图标以竖线分组 -->
                 <span class="sdisp">
@@ -14721,7 +14886,7 @@ onBeforeUnmount(() => {
 
                 </span>
                 <span class="sacts">
-                  <button type="button" class="ibtn sm tree-add" aria-haspopup="menu" title="添加天线或仰角线" @click.stop="openCoverageMenu($event, sat)"><Icon name="plus" :size="14" /></button>
+                  <button type="button" class="ibtn sm tree-add" aria-haspopup="menu" title="添加天线或等仰角线" @click.stop="openCoverageMenu($event, sat)"><Icon name="plus" :size="14" /></button>
                   <button type="button" class="ibtn sm" title="编辑卫星" @click.stop="editSat(sat)"><Icon name="pencil" :size="12" /></button>
                   <button type="button" class="del ibtn sm danger" :class="{ arm: treeDelArm === 'sat:' + sat.folder }" :title="treeDelArm === 'sat:' + sat.folder ? '再点一次删除（GRD 原件移入回收站）' : '删除卫星（含其天线）'" @click.stop="askRemoveSat(sat)"><Icon v-if="treeDelArm !== 'sat:' + sat.folder" name="x" :size="12" /><template v-else>确认删除</template></button>
                 </span>
@@ -14731,8 +14896,8 @@ onBeforeUnmount(() => {
                                       :line="line" :collection="grd.angleLines" @menu="openAngleMenu" />
                 <div v-if="!sat.antennas.length && !grd.angleLines.list(sat.folder, 'elevation').length" class="gant noant">暂无天线。</div>
                 <template v-for="a in sat.antennas" :key="a.name">
-                <div class="gant" :class="{ on: grd.isSelected(sat.folder, a.name), foc: satEditorSide !== 'antenna' && !elevModal && !grd.angleLines.editing.value && grd.isActive(sat.folder, a.name) }" @contextmenu.prevent.stop="openCoverageMenu($event, sat, a)" title="点击编辑该天线参数（不影响是否显示）" @click="onTreeAntClick(sat, a)">
-                  <input type="checkbox" class="gck" title="勾选＝在地图上显示该天线覆盖范围" :checked="grd.isSelected(sat.folder, a.name)" @click.stop @change="grd.toggleAnt(sat, a)" />
+                <div class="gant" :class="{ on: grd.isSelected(sat.folder, a.name), foc: satEditorSide !== 'antenna' && !elevModal && !grd.angleLines.editing.value && grd.isActive(sat.folder, a.name) }" @contextmenu.prevent.stop="openCoverageMenu($event, sat, a)" title="编辑天线参数，保持当前显示状态" @click="onTreeAntClick(sat, a)">
+                  <input type="checkbox" class="gck" title="在地图上显示该天线的覆盖范围" :checked="grd.isSelected(sat.folder, a.name)" @click.stop @change="grd.toggleAnt(sat, a)" />
                   <button type="button" :aria-pressed="(grd.isSelected(sat.folder, a.name)) ? 'true' : 'false'" class="ant-btn" :title="grd.isSelected(sat.folder, a.name) ? '点击隐藏该天线覆盖范围' : '点击在地图上显示该天线覆盖范围'" @click.stop="grd.toggleAnt(sat, a)">
                     <CoverageTreeIcon kind="antenna" :visible="grd.isSelected(sat.folder, a.name)" />
                   </button>
@@ -14745,7 +14910,7 @@ onBeforeUnmount(() => {
                     <span v-if="grd.loadErrorOf(sat.folder, a.name)" class="lmiss" :title="'载入失败：' + grd.loadErrorOf(sat.folder, a.name)"><Icon name="alert-triangle" :size="12" /></span>
                     <span v-if="satEditorSide !== 'antenna' && !elevModal && !grd.angleLines.editing.value && grd.isActive(sat.folder, a.name)" class="afoc">编辑中</span>
                     <span class="sacts">
-                      <button type="button" class="ibtn sm tree-add" aria-haspopup="menu" title="添加波束角或性能指标表" @click.stop="openCoverageMenu($event, sat, a)"><Icon name="plus" :size="14" /></button>
+                      <button type="button" class="ibtn sm tree-add" aria-haspopup="menu" title="添加波束锥边界或性能指标表" @click.stop="openCoverageMenu($event, sat, a)"><Icon name="plus" :size="14" /></button>
                       <button type="button" class="ibtn sm" title="重命名天线" @click.stop="startRenameAnt(sat, a)"><Icon name="pencil" :size="12" /></button>
                       <button type="button" class="del ibtn sm danger" :class="{ arm: treeDelArm === 'ant:' + grd.keyOf(sat.folder, a.name) }" :title="treeDelArm === 'ant:' + grd.keyOf(sat.folder, a.name) ? '再点一次删除（GRD 原件移入回收站）' : '删除天线'" @click.stop="askRemoveAnt(sat, a)"><Icon v-if="treeDelArm !== 'ant:' + grd.keyOf(sat.folder, a.name)" name="x" :size="12" /><template v-else>确认删除</template></button>
                     </span>
@@ -14773,7 +14938,7 @@ onBeforeUnmount(() => {
 
         <template #footer><div class="csfoot">
           <span v-if="grdLoading" class="cst">加载中…</span>
-          <button type="button" class="cclr btn" title="清空地图上的填充/等值线/仰角线，保留各天线设置与卫星列表" @click="grdClearDrawing">清除绘图</button>
+          <button type="button" class="cclr btn" title="清除覆盖填色、等值线和等仰角线，保留卫星列表和天线设置" @click="grdClearDrawing">清除绘图</button>
         </div></template>
         </CoverageSidebar>
 
@@ -14782,8 +14947,13 @@ onBeforeUnmount(() => {
         <!-- 对星覆盖分析：同一棵天线树，投影面从地球换成轨道壳层。面板整体在 SatCovPanel 里，
              对星性能指标表浮窗挂在页面根部。 -->
         <div v-show="shellUi.side === 'satcov'" class="sview coverage-view">
+          <div class="joint-switch">
+            <button :class="{on:!joint.enabled}" @click="joint.enabled=false">{{zhEn('空间覆盖','Spatial')}}</button>
+            <button :class="{on:joint.enabled}" @click="joint.enabled=true">{{zhEn('联合分析','Joint analysis')}}</button>
+          </div>
+          <JointSettings v-if="shellUi.side==='satcov' && joint.enabled" :joint="joint" :tz="tzMode"/>
           <SatCovPanel
-            v-if="shellUi.side === 'satcov'"
+            v-else-if="shellUi.side === 'satcov'"
             :satellite-editor="satEditorSide === 'satcov' ? satModal : null" @close-satellite="closeDockedSat"
             :sc="satcov" :grd="grd" :sat-count="shownCount" :sat-search="satcovSearch"
             :tables="perfHost.tables" :table-open-keys="shellOpenSet" :sat-vis="satVisible" :sel-folders="selFolderSet" :link-miss="linkMissSet" :follow-id="followLinkId" :geo-ids="treeGeoIdMap"
@@ -14808,7 +14978,7 @@ onBeforeUnmount(() => {
               <div class="gsat" :class="{ cur: selFolderSet.has(sat.folder) }" :data-folder="sat.folder">
                 <button type="button" class="tri" :class="{ open: grd.isExpanded(sat.folder) }" :aria-expanded="grd.isExpanded(sat.folder)" :aria-label="grd.isExpanded(sat.folder) ? '收起' : '展开'" @click="grd.toggleExpand(sat.folder)"><Icon name="chevron-right" :size="12" /></button>
                 <button type="button" class="ibtn sat-toggle" :aria-pressed="satVisible(sat)" title="显示/隐藏卫星" @click="toggleSatLabel(sat)"><CoverageTreeIcon kind="satellite" :visible="satVisible(sat)" /></button>
-                <button type="button" class="gsname bs-pick" :title="sat.satName" @click="bsPickSat(sat)"><span data-i18n-skip>{{ sat.satName }}</span><em v-if="sat.antennas.length">{{ sat.antennas.length }}</em><i v-if="sat.elements" class="simtag" title="轨道根数模拟星：星下点随时间移动">轨</i></button>
+                <button type="button" class="gsname bs-pick" :title="sat.satName" @click="bsPickSat(sat)"><span data-i18n-skip>{{ sat.satName }}</span><em v-if="sat.antennas.length">{{ sat.antennas.length }}</em><i v-if="sat.elements" class="simtag" title="使用轨道根数计算卫星位置">轨</i></button>
                 <span v-if="linkMissSet.has(sat.folder)" class="lmiss" :title="`关联卫星 NORAD ${sat.noradId} 不在当前星历中`"><Icon name="alert-triangle" :size="12" /></span>
                 <span class="sacts"><button type="button" class="ibtn sm tree-add" aria-haspopup="menu" title="新建波束组" @click="openAntAddMenu($event, 'tree', { folder: sat.folder, node: 'design' })"><Icon name="plus" :size="14" /></button></span>
               </div>
@@ -14974,7 +15144,7 @@ onBeforeUnmount(() => {
           <div class="srow"><label>覆盖方式</label>
             <span role="radiogroup" class="seg sm">
               <button type="button" role="radio" :aria-checked="!!(bs.p.pamCover !== 'shaped')" class="sg" :class="{ on: bs.p.pamCover !== 'shaped' }" title="点/多波束群：在地图上放置电扫波束（每波束由阵面 Butler 电扫到该指向，sinc 旁瓣/栅瓣/扫描损失内建）" @click="bs.p.pamCover = 'spot'">点波束群</button>
-              <button type="button" role="radio" :aria-checked="!!(bs.p.pamCover === 'shaped')" class="sg" :class="{ on: bs.p.pamCover === 'shaped' }" title="赋形覆盖：Polygon 覆盖区 → Butler beamlet minimax 合成赋形等值线，产出测控上注星上波束成形网络（BFN）的激励指令（SATSOFT §6.5 + §8/§9/§10）" @click="bs.p.pamCover = 'shaped'">赋形覆盖</button>
+              <button type="button" role="radio" :aria-checked="!!(bs.p.pamCover === 'shaped')" class="sg" :class="{ on: bs.p.pamCover === 'shaped' }" title="根据多边形覆盖区合成赋形波束，生成星上波束成形网络（BFN）的激励指令" @click="bs.p.pamCover = 'shaped'">赋形覆盖</button>
             </span>
           </div>
         </div>
@@ -15028,7 +15198,7 @@ onBeforeUnmount(() => {
             <div class="bs-hex">
               <label id="bs-hex-poly-label" for="bs-hex-poly">蜂窝布满</label>
               <VisObjectSelect id="bs-hex-poly" v-model="bs.p.polyId" :groups="hexPolyGroups" />
-              <button type="button" class="sm btn" title="在所选 Polygon 内按间距六角布满（用激活设置的宽度）" @click="bs.hexFill">布满</button>
+              <button type="button" class="sm btn" title="按当前波束宽度和间距，在所选多边形内按六角形排列波束" @click="bs.hexFill">布满</button>
             </div>
             <div class="srow" v-if="bs.curSetting.value"><label>波束间距</label>
               <label class="chk-in" title="Auto＝波束间距 = 该设置的波束宽度 θ3dB（相邻波束 −3.01 dB 交叠）；取消可手动输入。间距下沉到每个波束设置（随其口径/波束宽变），故此处读写激活设置、Auto 显示实时计算值"><input type="checkbox" :checked="bs.curSetting.value.autoSpacing !== false" @change="bs.curSetting.value.autoSpacing = $event.target.checked" /><span>Auto</span></label>
@@ -15064,7 +15234,7 @@ onBeforeUnmount(() => {
                 <div class="srow"><label>编号字号</label>
                   <span role="radiogroup" class="seg sm">
                     <button type="button" role="radio" :aria-checked="!!(bs.p.skNumMode === 'auto')" class="sg" :class="{ on: bs.p.skNumMode === 'auto' }" title="随各波束在图上的大小自动取字号：编号始终置于波束内，缩放联动，过小自动隐藏（避免相互重叠）" @click="bs.p.skNumMode = 'auto'">自适应</button>
-                    <button type="button" role="radio" :aria-checked="!!(bs.p.skNumMode === 'fixed')" class="sg" :class="{ on: bs.p.skNumMode === 'fixed' }" title="固定基准字号（世界尺寸，随地图缩放联动；与 Polygon 标签同口径）" @click="bs.p.skNumMode = 'fixed'">固定</button>
+                    <button type="button" role="radio" :aria-checked="!!(bs.p.skNumMode === 'fixed')" class="sg" :class="{ on: bs.p.skNumMode === 'fixed' }" title="固定基准字号（世界尺寸，随地图缩放联动；与多边形标签一致）" @click="bs.p.skNumMode = 'fixed'">固定</button>
                   </span>
                   <input v-if="bs.p.skNumMode === 'auto'" class="ci sm" type="number" step="10" min="30" max="300" v-model.number="bs.p.skNumScale" /><span v-if="bs.p.skNumMode === 'auto'" class="u">%</span>
                   <input v-if="bs.p.skNumMode === 'fixed'" class="ci sm" type="number" step="1" min="4" max="64" v-model.number="bs.p.skNumSize" /><span v-if="bs.p.skNumMode === 'fixed'" class="u">px</span>
@@ -15133,14 +15303,14 @@ onBeforeUnmount(() => {
             <template v-if="isSecOpen('bs-pcov')">
             <div v-if="polys.length" class="bs-plist">
               <div v-for="pg in polys" :key="pg.id" class="bs-prow">
-                <label class="bs-pchk" :title="(pg.name || 'Polygon') + '（' + pg.pts.length + '点）'">
+                <label class="bs-pchk" :title="(pg.name || byLang('未命名多边形', 'Unnamed polygon')) + '（' + pg.pts.length + '点）'">
                   <input type="checkbox" :checked="bs.p.polyIds.includes(pg.id)" @change="bs.togglePoly(pg.id)" />
                   <LinkNodeIcon kind="pg" :object-id="pg.id" :size="16" />
-                  <span class="bs-pnm" data-i18n-skip>{{ pg.name || 'Polygon' }}</span>
+                  <span class="bs-pnm" data-i18n-skip>{{ pg.name || byLang('未命名多边形', 'Unnamed polygon') }}</span>
                 </label>
               </div>
             </div>
-            <div v-if="!polys.length" class="tip">暂无 Polygon。</div>
+            <div v-if="!polys.length" class="tip">暂无多边形。</div>
             <div class="srow"><label>指向误差</label><input class="ci" type="number" step="0.05" min="0" v-model.number="bs.p.expandDeg" title="航天器指向误差（°）：合成前把覆盖区外扩此角度（SATSOFT Expand Coverage (Pointing Error)），保证卫星有指向误差时覆盖区内仍达标；空/0＝不外扩" /><span class="u">°</span></div>
             </template>
           </div>
@@ -15156,12 +15326,12 @@ onBeforeUnmount(() => {
             </div>
             <div class="srow"><label>数字大小</label><input class="ci" type="number" step="1" min="5" max="24" v-model.number="bs.p.stNumSize" title="站点数字字号（px）：编号与偏置数值共用" /><span class="u">px</span></div>
             <label class="chk2"><input type="checkbox" v-model="bs.p.stNumBold" /><span>粗体</span></label>
-            <div class="srow"><label>栅密度</label><input class="ci" type="number" step="0.5" min="0" v-model.number="bs.p.stDens" title="站点密度（站/阵面波束宽，SATSOFT Grid Density）：区内步距=θ3/密度，密度翻倍站点数变四倍；0＝每个 Polygon 在质心生成单站。手册 §9.1：1.7~2 足够，教程用 3~4；不设上限（§1.1.2 站点数 unlimited），仅在超过 50 万站时拦截并报出数目" /><span class="u">/θ3</span></div>
+            <div class="srow"><label>采样密度</label><input class="ci" type="number" step="0.5" min="0" v-model.number="bs.p.stDens" title="每个阵面波束宽度内的采样点数。设为 0 时仅取各多边形的质心" /><span class="u">/θ3</span></div>
             <div class="srow"><label>栅类型</label><select v-model="bs.p.stType" title="站点栅晶格类型（SATSOFT Type）"><option value="tri">三角栅</option><option value="rect">矩形栅</option></select></div>
             <div class="srow"><label>旋转</label><input class="ci" type="number" step="5" v-model.number="bs.p.stRot" title="站点栅朝向（SATSOFT Rotation）" /><span class="u">°</span></div>
             <div class="srow"><label>中心偏移</label><input class="ci" type="number" step="0.1" v-model.number="bs.p.stXOff" title="中心站相对 boresight（＝覆盖区质心，SATSOFT Auto Position Boresight）的 X 位移" /><span class="u">,</span><input class="ci" type="number" step="0.1" v-model.number="bs.p.stYOff" title="中心站相对 boresight 的 Y 位移（SATSOFT Y Offset）" /><span class="u">°</span></div>
             <div class="srow"><label>生成</label>
-              <label class="chk-in" title="在 Polygon 的顶点上生成边界站点（SATSOFT Add Border Points）：与栅密度无关——边界形状分辨率由 Polygon 顶点密度决定"><input type="checkbox" :checked="bs.p.stBorder !== false" @change="bs.p.stBorder = $event.target.checked" /><span>边界点</span></label>
+              <label class="chk-in" title="将多边形顶点作为边界站点，点间距由顶点分布决定"><input type="checkbox" :checked="bs.p.stBorder !== false" @change="bs.p.stBorder = $event.target.checked" /><span>边界点</span></label>
               <label class="chk-in" title="覆盖区外自动铺一圈抑制站（本引擎附加档）：SATSOFT 生成站点栅时站点全为 Contour，Sidelobe 站须手工指定"><input type="checkbox" :checked="bs.p.stSup === true" @change="bs.p.stSup = $event.target.checked" /><span>界外抑制</span></label>
             </div>
             <div class="srow"><label>站点大小</label><input class="ci" type="number" step="1" min="2" max="30" v-model.number="bs.p.stSizePct" title="站点符号大小（%阵面波束宽，SATSOFT Station Size）：仅显示符号，非物理量" /><span class="u">%</span></div>
@@ -15279,14 +15449,14 @@ onBeforeUnmount(() => {
             <template v-if="isSecOpen('bs-cov')">
             <div v-if="polys.length" class="bs-plist">
               <div v-for="pg in polys" :key="pg.id" class="bs-prow">
-                <label class="bs-pchk" :title="(pg.name || 'Polygon') + '（' + pg.pts.length + '点）'">
+                <label class="bs-pchk" :title="(pg.name || byLang('未命名多边形', 'Unnamed polygon')) + '（' + pg.pts.length + '点）'">
                   <input type="checkbox" :checked="bs.p.polyIds.includes(pg.id)" @change="bs.togglePoly(pg.id)" />
                   <LinkNodeIcon kind="pg" :object-id="pg.id" :size="16" />
-                  <span class="bs-pnm" data-i18n-skip>{{ pg.name || 'Polygon' }}</span>
+                  <span class="bs-pnm" data-i18n-skip>{{ pg.name || byLang('未命名多边形', 'Unnamed polygon') }}</span>
                 </label>
               </div>
             </div>
-            <div v-if="!polys.length" class="tip">暂无 Polygon。</div>
+            <div v-if="!polys.length" class="tip">暂无多边形。</div>
             <div class="srow"><label>指向误差</label><input class="ci" type="number" step="0.05" min="0" v-model.number="bs.p.expandDeg" title="航天器指向误差（°）：合成前把覆盖区外扩此角度（SATSOFT Expand Coverage (Pointing Error)），保证卫星有指向误差时覆盖区内仍达标；空/0＝不外扩" /><span class="u">°</span></div>
             </template>
           </div>
@@ -15303,12 +15473,12 @@ onBeforeUnmount(() => {
             </div>
             <div class="srow"><label>数字大小</label><input class="ci" type="number" step="1" min="5" max="24" v-model.number="bs.p.stNumSize" title="站点数字字号（px）：编号与偏置数值共用" /><span class="u">px</span></div>
             <label class="chk2"><input type="checkbox" v-model="bs.p.stNumBold" /><span>粗体</span></label>
-            <div class="srow"><label>栅密度</label><input class="ci" type="number" step="0.5" min="0" v-model.number="bs.p.stDens" title="站点密度（站/成分波束宽，SATSOFT Grid Density）：区内步距=θ3/密度，密度翻倍站点数变四倍；0＝每个 Polygon 在质心生成单站。手册 §9.1：1.7~2 足够，教程用 3~4；不设上限（§1.1.2 站点数 unlimited），仅在超过 50 万站时拦截并报出数目" /><span class="u">/θ3</span></div>
+            <div class="srow"><label>采样密度</label><input class="ci" type="number" step="0.5" min="0" v-model.number="bs.p.stDens" title="每个成分波束宽度内的采样点数。设为 0 时仅取各多边形的质心" /><span class="u">/θ3</span></div>
             <div class="srow"><label>栅类型</label><select v-model="bs.p.stType" title="站点栅晶格类型（SATSOFT Type）"><option value="tri">三角栅</option><option value="rect">矩形栅</option></select></div>
             <div class="srow"><label>旋转</label><input class="ci" type="number" step="5" v-model.number="bs.p.stRot" title="站点栅朝向（SATSOFT Rotation）" /><span class="u">°</span></div>
             <div class="srow"><label>中心偏移</label><input class="ci" type="number" step="0.1" v-model.number="bs.p.stXOff" title="中心站相对 boresight（＝覆盖区质心，SATSOFT Auto Position Boresight）的 X 位移" /><span class="u">,</span><input class="ci" type="number" step="0.1" v-model.number="bs.p.stYOff" title="中心站相对 boresight 的 Y 位移（SATSOFT Y Offset）" /><span class="u">°</span></div>
             <div class="srow"><label>生成</label>
-              <label class="chk-in" title="在 Polygon 的顶点上生成边界站点（SATSOFT Add Border Points）：与栅密度无关——边界形状分辨率由 Polygon 顶点密度决定"><input type="checkbox" :checked="bs.p.stBorder !== false" @change="bs.p.stBorder = $event.target.checked" /><span>边界点</span></label>
+              <label class="chk-in" title="将多边形顶点作为边界站点，点间距由顶点分布决定"><input type="checkbox" :checked="bs.p.stBorder !== false" @change="bs.p.stBorder = $event.target.checked" /><span>边界点</span></label>
               <label class="chk-in" title="覆盖区外自动铺一圈抑制站（本引擎附加档）：SATSOFT 生成站点栅时站点全为 Contour，Sidelobe 站须手工指定"><input type="checkbox" :checked="bs.p.stSup === true" @change="bs.p.stSup = $event.target.checked" /><span>界外抑制</span></label>
             </div>
             <div class="srow"><label>站点大小</label><input class="ci" type="number" step="1" min="2" max="30" v-model.number="bs.p.stSizePct" title="站点符号大小（%成分波束宽，SATSOFT Station Size）：仅显示符号，非物理量" /><span class="u">%</span></div>
@@ -15342,7 +15512,7 @@ onBeforeUnmount(() => {
         <div class="sec bs-genfoot" data-sec="bs-gen">
           <button type="button" v-if="bs.mode.value === 'stk'" :disabled="!bs.beams.value.length" class="bs-gen btn primary" title="按本组波束与方向图参数在所选卫星下生成解析天线；生成后本组改动自动同步到该天线" @click="bsGenerate"><Icon name="check" :size="12" /> {{ bs.genAntExists.value ? '生成 / 更新此组' : '生成天线' }}</button>
           <button type="button" v-else class="bs-gen btn primary" title="按本组草图计算方向图（GRD），在所选卫星下生成/更新此组天线" @click="bsGenerate"><Icon name="check" :size="12" /> 生成 / 更新此组</button>
-          <div v-if="bs.genStale.value" class="vis-stale bs-stale" title="组参数、波束或覆盖 Polygon 已改，地图上的天线仍是上次生成的">输入已变</div>
+          <div v-if="bs.genStale.value" class="vis-stale bs-stale" title="波束组、波束或覆盖区域已更改，地图仍显示上次生成的天线">输入已变</div>
           <div v-if="bs.status.value" class="bs-status">{{ bs.status.value }}</div>
         </div>
         </template>
@@ -15372,7 +15542,7 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="visSatErr" class="tip">{{ visSatErr }}</div>
             <!-- 目标下拉恒占整行：选项是「地球站 / 点 / 航迹 / Polygon」的名字（用户自命名，长度不设限），
-                 连占位那句「（选择地球站 / 点 / Polygon）」都比半行宽 —— 跟标签挤一行必然裁字 -->
+                 连占位那句「（选择地球站 / 点标记 / 多边形）」都比半行宽 —— 跟标签挤一行必然裁字 -->
             <div v-if="vis.mode.value !== 'coverage'" class="srow stack"><label id="vis-object-target-label" for="vis-object-target">目标</label>
               <VisObjectSelect id="vis-object-target" :model-value="vis.targetKind.value + '|' + vis.targetId.value"
                                :groups="visTargetGroups" @update:model-value="visPickTarget" />
@@ -15458,9 +15628,10 @@ onBeforeUnmount(() => {
                   </div>
                   <!-- 时基行：UTC/本地显示切换（导出恒双时区，此开关只管屏上）+ 本次时窗的绝对起止 -->
                   <div class="vis-tbase">
-                    <TzPicker class="vis-tzp" :model-value="vis.accessTz.value" :ms="vis.accessBaseMs.value"
-                              title="过境时刻的显示时区：本机 / UTC / UTC±N（导出 Excel 恒双时区，此档位仅作用于屏幕显示）"
-                              @update:model-value="v => vis.accessTz.value = v">{{ visTzNow }}</TzPicker>
+                    <label class="vis-follow"><input type="checkbox" v-model="vis.followTimeline.value" />跟随时间轴</label>
+                    <TzPicker class="vis-tzp" :model-value="visDisplay"  :ms="vis.accessBaseMs.value"
+                              :stations="tzStations" @open="loadStationZones"
+                              @update:model-value="v => { vis.followTimeline.value = false; vis.accessTz.value = v }">{{ visTzNow }}</TzPicker>
                     <span class="vis-tspan" data-i18n-skip :title="'时窗起点 ' + visBoth(vis.accessBaseMs.value) + '\n时窗终点 ' + visBoth(accEndMs)">{{ visYmdHm(vis.accessBaseMs.value) }} → {{ visYmdHm(accEndMs) }}</span>
                   </div>
                   <!-- 甘特与过境表各自渲染隔离：结果几千颗星时，每拍整页重渲不再把这两张表的 vnode 重建一遍（只在结果 / 悬停 / 展开变了才重渲） -->
@@ -15499,7 +15670,7 @@ onBeforeUnmount(() => {
                         <!-- 行展开详情：AOS/峰值/LOS × 本地/UTC 全量时刻（年份见时基行；跨月才需月-日前缀） -->
                         <div v-if="accExpKey === row.key" class="vis-acc-det">
                           <div class="vexp-grid">
-                            <span></span><span class="h" data-i18n-skip>{{ visTzTag() }}</span><span class="h" data-i18n-skip>UTC</span>
+                            <span></span><span class="h" data-i18n-skip>{{ visTzRange(visAltTz, visAbsMs(row.w.startMin), visAbsMs(row.w.endMin)) }}</span><span class="h" data-i18n-skip>UTC</span>
                             <span class="l">AOS</span><span class="t">{{ visMdHms(visAbsMs(row.w.startMin), false) }}</span><span class="t">{{ visMdHms(visAbsMs(row.w.startMin), true) }}</span>
                             <span class="l">峰值</span><span class="t">{{ visMdHms(visAbsMs(row.w.peakMin), false) }}</span><span class="t">{{ visMdHms(visAbsMs(row.w.peakMin), true) }}</span>
                             <span class="l">LOS</span><span class="t">{{ visMdHms(visAbsMs(row.w.endMin), false) }}</span><span class="t">{{ visMdHms(visAbsMs(row.w.endMin), true) }}</span>
@@ -15520,7 +15691,7 @@ onBeforeUnmount(() => {
                 <select :value="vis.covRegionKind.value" @change="e => vis.covRegionKind.value = e.target.value">
                   <option value="global">全球</option>
                   <option value="bounds">自定义边界</option>
-                  <option value="poly" :disabled="!polys.length">Polygon 区域</option>
+                  <option value="poly" :disabled="!polys.length">多边形区域</option>
                 </select>
               </div>
               <template v-if="vis.covRegionKind.value === 'bounds'">
@@ -15662,7 +15833,7 @@ onBeforeUnmount(() => {
                 <button type="button" v-if="lnkCurSel < 0" class="lk-add" @click="lnkAddAt(lnkSel.id)"><Icon name="plus" :size="12" /><span>添加节点</span></button>
               </div>
               <div class="srow lk-tg"><label>可导入</label><span class="u">{{ lnkTargetsText(lnkSel) }}</span></div>
-              <div v-if="lnkStrands(lnkSel) > 1" class="srow lk-tg2" title="Polygon / 航迹节点的代表点逐一组合成的具体路径条数；导入链路预算时一条支路成一行（一条链）"><label>支路</label><span class="u" data-i18n-skip>{{ lnkStrands(lnkSel) }}</span></div>
+              <div v-if="lnkStrands(lnkSel) > 1" class="srow lk-tg2" title="多边形与航迹的代表点组合形成的路径数，导入链路预算时每条路径占一行"><label>支路</label><span class="u" data-i18n-skip>{{ lnkStrands(lnkSel) }}</span></div>
             </template>
           </div>
 
@@ -15815,11 +15986,11 @@ onBeforeUnmount(() => {
               </div>
               <!-- Polygon 档：取数窗仍是外接矩形（子集服务只吃 bbox），出图裁到多边形内 -->
               <template v-if="envLive.region.value === 'poly'">
-                <div class="srow"><label id="live-poly-label" for="live-poly">Polygon</label>
+                <div class="srow"><label id="live-poly-label" for="live-poly">多边形</label>
                   <VisObjectSelect id="live-poly" v-model="envLive.polyId.value" :groups="livePolyGroups"
-                                   title="取数窗为该 Polygon 的外接矩形并各外扩一格；成图裁剪至 Polygon 内，Polygon 外的格不计算" />
+                                   title="按多边形外接矩形向外扩展一格获取数据，仅计算和显示区域内的网格" />
                 </div>
-                <div v-if="!envLive.polyList.value.length" class="srow"><span class="tip inl cov-msg">暂无 Polygon。</span></div>
+                <div v-if="!envLive.polyList.value.length" class="srow"><span class="tip inl cov-msg">暂无多边形。</span></div>
               </template>
               <template v-if="envLive.region.value === 'cst'">
                 <div class="srow"><label>纬度</label>
@@ -15927,12 +16098,12 @@ onBeforeUnmount(() => {
                 </select>
               </div>
               <div class="srow"><label>路径模型</label>
-                <select :value="envLive.pathModel.value" @change="e => envLive.pathModel.value = e.target.value" title="由格点雨强推算整条斜路径的口径。「统计折减」采用 ITU-R P.618 按 0.01% 超越概率标定的折减因子，用于瞬时值时对小雨偏高、对大雨偏低，两个方向均非上下界">
+                <select :value="envLive.pathModel.value" @change="e => envLive.pathModel.value = e.target.value" title="斜路径雨强模型">
                   <option v-for="o in envLive.PATH_MODELS" :key="o.v" :value="o.v">{{ o.label }}</option>
                 </select>
               </div>
               <div class="srow"><label>云衰</label>
-                <select :value="envLive.cloudMode.value" @change="e => envLive.cloudMode.value = e.target.value" title="实测档取模式输出的柱云水（含冰相，偏高）；统计档取 ITU-R P.840 长期分布，与当前天气无关。数据源无柱云水时自动回退统计档，并在读数行标明">
+                <select :value="envLive.cloudMode.value" @change="e => envLive.cloudMode.value = e.target.value" title="实测档取模式输出的柱云水（含冰相，偏高）；统计档取 ITU-R P.840 长期分布，与当前天气无关。实测档缺失柱云水时合计留空，统计档只显示分项">
                   <option v-for="o in envLive.CLOUD_MODES" :key="o.v" :value="o.v">{{ o.label }}</option>
                 </select>
               </div>
@@ -16155,6 +16326,51 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- 地图综合设置：海陆配色 / 国界省界市界 / 名称标注 -->
+        <div v-show="shellUi.side === 'tz'" class="sview">
+        <div class="cov-side geo-side docked tz-side">
+        <div class="sec">
+          <div class="sect" data-sec="view-tz"><span>时区</span><button type="button" class="ibtn sm sect-rst" title="恢复本节默认" aria-label="恢复本节默认" @click.stop="resetSec('tz')"><Icon name="rotate-ccw" :size="12" /></button><button type="button" class="layersw sect-layersw" :class="{ on: tz.on.value }" role="switch" :aria-checked="tz.on.value ? 'true' : 'false'" :title="(tz.on.value ? '隐藏时区图层' : '显示时区图层') + '\n' + TZ_CREDIT" @click.stop="tz.on.value = !tz.on.value"><i></i></button></div>
+
+          <div class="tz-heading"><label for="tz-quick">高亮偏移</label><button v-if="tz.picks.value.length" type="button" class="lnk" title="清除全部选择" @click="tz.picks.value = []">清除全部</button></div>
+          <div class="tz-chosen">
+            <div v-for="row in tzReadings" :key="row.off" class="tz-row" data-i18n-skip>
+              <b>{{ tz.offShort(row.off) }}</b><span>{{ row.date }}</span><span>{{ row.time }}</span>
+              <span :title="byLang('匹配区域','Matching areas')">{{ row.count }}</span>
+              <button class="ibtn sm" :aria-label="byLang('移除','Remove') + ' ' + tzOffLabel(row.off)" @click="tz.togglePick(row.off)"><Icon name="x" :size="12" /></button>
+            </div>
+          </div>
+          <div class="tz-entry">
+            <input id="tz-quick" class="ci" v-model.trim="tzQuick" placeholder="+5:30" aria-label="高亮偏移" :aria-invalid="!!tzQuick && parseOffset(tzQuick) == null" @keydown="tzQuickKey" />
+            <button type="button" class="btn" :disabled="parseOffset(tzQuick) == null" @click="addOffset">添加</button>
+            <button type="button" class="btn" :aria-expanded="tzGrid" @click="tzGrid = !tzGrid">全部偏移 <Icon :name="tzGrid ? 'chevron-up' : 'chevron-down'" :size="11" /></button>
+          </div>
+          <div v-if="tzGrid" class="tz-picks" role="group" aria-label="高亮偏移" @keydown="tzGridKey">
+            <button v-for="o in TZ_PICK_OFFS" :key="o" type="button" class="tz-pk" :class="{ on: tz.picks.value.includes(o) }" :aria-pressed="tz.picks.value.includes(o)" :title="tzOffLabel(o)" @click="tz.togglePick(o)">{{ tz.offShort(o) }}</button>
+          </div>
+        </div>
+        <div class="sec">
+          <div class="srow"><label>时区口径</label>
+            <span class="seg nseg" role="radiogroup" aria-label="时区口径">
+              <button type="button" role="radio" :aria-checked="!!tz.civil.value" class="sg" :class="{ on: tz.civil.value }" title="此刻各地实际使用的时间（含夏令时）" @click="tz.civil.value = true">民用时</button>
+              <button type="button" role="radio" :aria-checked="!tz.civil.value" class="sg" :class="{ on: !tz.civil.value }" title="不含夏令时（与 CIA 时区图同口径）" @click="tz.civil.value = false">标准时</button>
+            </span>
+          </div>
+          <label class="chk2"><input type="checkbox" v-model="tz.fill.value" /><span>色块</span></label>
+          <div v-if="tz.fill.value" class="srow sub"><label>不透明度</label><input class="rng" type="range" min="0.05" max="1" step="0.01" v-model.number="tz.alpha.value" /><span class="u">{{ Number(tz.alpha.value).toFixed(2) }}</span></div>
+          <label class="chk2"><input type="checkbox" v-model="tz.labels.value" /><span>时区号</span></label>
+          <template v-if="tz.labels.value">
+            <label class="chk2 sub" title="时区号下加一行当地时刻，随仿真时钟走"><input type="checkbox" v-model="tz.localTime.value" /><span>当地时刻</span></label>
+            <label class="chk2 sub"><input type="checkbox" v-model="tz.bold.value" /><span>粗体</span></label>
+          </template>
+          <label class="chk2" title="平面图上下沿：各航海带的时区号，与此刻各带的当地时刻（跨日处分段标日期）"><input type="checkbox" :disabled="!tzStripSupported" v-model="tz.strips.value" /><span>时区条</span></label>
+          <label class="chk2"><input type="checkbox" v-model="tz.idl.value" /><span>国际日期变更线</span></label>
+          <label class="chk2"><input type="checkbox" v-model="tz.hoverHi.value" /><span>悬停描亮</span></label>
+          <div v-if="tz.msg.value" class="tz-st warn">{{ tz.msg.value }}</div>
+          <div v-else-if="tz.busy.value" class="tz-st">加载中…</div>
+        </div>
+        </div>
+        </div>
+
         <div v-show="shellUi.side === 'geo'" class="sview">
         <div class="cov-side geo-side docked">
         <div class="sec">
@@ -16224,30 +16440,6 @@ onBeforeUnmount(() => {
             </span>
           </div>
           </template>
-          <!-- 经纬图框（SATSOFT 式，与视频导出同一支 geo/geoFrame.js）：留白 + 四边刻度 + 度数标注 + 轴标题 + 点线网格 -->
-          <div class="swrow" title="图框外留白、四边刻度、度数标注与轴标题；仅 2D 平面图，PNG / PDF 导出一并带上"><span id="cm-sw-geoframe">经纬图框</span><button type="button" class="layersw" :class="{ on: mapCrs.frame.on }" role="switch" aria-labelledby="cm-sw-geoframe" :aria-checked="mapCrs.frame.on ? 'true' : 'false'" @click="setMapFrame({ on: !mapCrs.frame.on })"><i></i></button></div>
-          <template v-if="mapCrs.frame.on">
-            <div class="srow sub"><label>间隔</label>
-              <select :value="mapCrs.frame.step" @change="setMapFrame({ step: Number($event.target.value) })">
-                <option :value="0">{{ byLang('自动', 'Auto') }}</option>
-                <option v-for="s in GEO_STEPS" :key="s" :value="s">{{ s }}°</option>
-              </select>
-            </div>
-            <div class="srow sub"><label>标注</label>
-              <span class="seg nseg" role="radiogroup" aria-label="标注">
-                <button type="button" role="radio" :aria-checked="!!(mapCrs.frame.fmt !== 'hemi')" class="sg" :class="{ on: mapCrs.frame.fmt !== 'hemi' }" @click="setMapFrame({ fmt: 'num' })">−50.00</button>
-                <button type="button" role="radio" :aria-checked="!!(mapCrs.frame.fmt === 'hemi')" class="sg" :class="{ on: mapCrs.frame.fmt === 'hemi' }" @click="setMapFrame({ fmt: 'hemi' })">50°W</button>
-              </span>
-            </div>
-            <div class="srow sub"><label>底色</label>
-              <span class="seg nseg" role="radiogroup" aria-label="底色">
-                <button type="button" role="radio" :aria-checked="!!(mapCrs.frame.theme === 'auto')" class="sg" :class="{ on: mapCrs.frame.theme === 'auto' }" @click="setMapFrame({ theme: 'auto' })">跟随外观</button>
-                <button type="button" role="radio" :aria-checked="!!(mapCrs.frame.theme === 'light')" class="sg" :class="{ on: mapCrs.frame.theme === 'light' }" @click="setMapFrame({ theme: 'light' })">浅色</button>
-                <button type="button" role="radio" :aria-checked="!!(mapCrs.frame.theme === 'dark')" class="sg" :class="{ on: mapCrs.frame.theme === 'dark' }" @click="setMapFrame({ theme: 'dark' })">深色</button>
-              </span>
-            </div>
-            <label class="chk2 sub"><input type="checkbox" :checked="mapCrs.frame.lines" @change="setMapFrame({ lines: $event.target.checked })" /><span>网格线</span></label>
-          </template>
           </template>
         </div>
         <div class="sec" :class="{ hid: !spaceOn }">
@@ -16262,13 +16454,6 @@ onBeforeUnmount(() => {
           <label class="chk2" title="NASA LRO 月面贴图（LROC 彩色镶嵌 + LOLA 地形），按真实地心位置、月相与天平动绘制，含地照与月食地影；仅 3D 球体"><input type="checkbox" :checked="space.moon" @change="setSpaceItem('moon', $event.target.checked)" /><span>月球</span></label>
           <div v-if="space.moon" class="srow sub" title="显示半径的放大倍数，1× 为真实大小；仅放大显示，位置、月相与食象仍按真实几何计算"><label>大小</label><input class="rng" type="range" min="1" max="10" step="0.01" v-model.number="space.moonScale" @input="applySpace" /><span class="u">{{ space.moonScale.toFixed(2) }}×</span></div>
           <label class="chk2" title="水星、金星、火星、木星、土星、天王星：VSOP87 行星理论计算真实地心位置（对 JPL 星历误差 < 2″），视星等含相位与土星环倾角，亮度跟随星空亮度；仅 3D 球体"><input type="checkbox" :checked="space.planets" @change="setSpaceItem('planets', $event.target.checked)" /><span>行星</span></label>
-          <label class="chk2" title="真彩卫星影像，3D 球体与平面图同一份；「高精」档平面图用瓦片金字塔、3D 球体用 16K 整幅（显卡纹理上限不足 16384 时自动落到 8K）"><input type="checkbox" :checked="space.img" @change="setSpaceItem('img', $event.target.checked)" /><span>地球影像</span></label>
-          <div v-if="space.img" class="srow sub"><label>分辨率</label>
-            <span class="seg nseg" role="radiogroup" aria-label="影像分辨率">
-              <button type="button" v-for="im in IMAGERY_SOURCES" :key="im.k" role="radio" :aria-checked="!!(imageryKey === im.k)" class="sg" :class="{ on: imageryKey === im.k }" :title="imageryTitle(im)" @click="setImageryKey(im.k)">{{ im.zh }}</button>
-            </span>
-          </div>
-          <div v-if="space.img" class="srow sub"><label>亮度</label><input class="rng" type="range" min="0.3" max="1.2" step="0.01" :value="imageryBright" title="压暗影像，让边界线与覆盖场看得清；100% 为原图" @input="setImageryBright" /><span class="u">{{ Math.round(imageryBright * 100) }}%</span></div>
           <label class="chk2" title="夜半球按太阳高度角从 0° 到 −18° 平滑压暗（民用 −6° / 航海 −12° / 天文 −18° 曙暮光），卫星模型按太阳方向受光、进入地影时变暗；不勾选时地球与卫星均为全亮。适用于 3D 球体与平面图"><input type="checkbox" :checked="space.night" @change="setSpaceItem('night', $event.target.checked)" /><span>晨昏效果</span></label>
           <div v-if="space.night" class="srow sub"><label>夜区颜色</label><input class="clr" type="color" v-model="space.nightColor" @input="applySpace" /><input class="ci hex" :value="space.nightColor" spellcheck="false" maxlength="7" aria-label="颜色值" @change="e => { const v = hexIn(e, space.nightColor); if (v) { space.nightColor = v; applySpace() } }" /></div>
           <div class="srow sub" v-if="space.night" title="太阳高度角 −18° 以下（全黑夜）的不透明度"><label>夜区强度</label><input class="rng" type="range" min="0" max="0.95" step="0.01" v-model.number="space.nightOpacity" @input="applySpace" /><span class="u">{{ space.nightOpacity.toFixed(2) }}</span></div>
@@ -16330,12 +16515,6 @@ onBeforeUnmount(() => {
           </div>
           <template v-for="r in BORDER_ROWS" :key="'d' + r.k">
             <template v-if="borderPick === r.k">
-              <div v-if="r.vis" class="swrow"><span :id="'cm-sw-bd-' + r.k">显示</span><button type="button" class="layersw" :class="{ on: borderStyle.gridOn !== false }" role="switch" :aria-labelledby="'cm-sw-bd-' + r.k" :aria-checked="borderStyle.gridOn !== false ? 'true' : 'false'" @click="setBorderVal('gridOn', borderStyle.gridOn === false)"><i></i></button></div>
-              <div v-if="r.step" class="srow"><label>间隔</label>
-                <span class="seg nseg" role="radiogroup" aria-label="经纬网间隔">
-                  <button type="button" v-for="g in GRID_STEPS" :key="g" role="radio" :aria-checked="!!(borderStyle.gridStep === g)" class="sg" :class="{ on: borderStyle.gridStep === g }" @click="setBorderVal('gridStep', g)">{{ g }}°</button>
-                </span>
-              </div>
               <div class="srow"><label>颜色</label><input class="clr" type="color" v-model="borderStyle[r.k + 'Color']" @input="applyBorderStyle" /><input class="ci hex" :value="borderStyle[r.k + 'Color']" spellcheck="false" maxlength="7" aria-label="颜色值" @change="e => { const v = hexIn(e, borderStyle[r.k + 'Color']); if (v) { borderStyle[r.k + 'Color'] = v; applyBorderStyle() } }" /></div>
               <div class="srow"><label>线粗</label><input class="rng" type="range" min="0.1" max="8" step="0.01" v-model.number="borderStyle[r.k + 'Width']" @input="applyBorderStyle" /><span class="u">{{ borderStyle[r.k + 'Width'].toFixed(2) }}</span></div>
               <div class="srow"><label>不透明度</label><input class="rng" type="range" min="0" max="1" step="0.01" v-model.number="borderStyle[r.k + 'Opacity']" @input="applyBorderStyle" /><span class="u">{{ borderStyle[r.k + 'Opacity'].toFixed(2) }}</span></div>
@@ -16430,35 +16609,6 @@ onBeforeUnmount(() => {
             </span>
           </div>
           <div class="srow"><label></label><button type="button" class="lnk" title="本节恢复出厂设置（含逐条显隐）" @click="resetSec('chains')">恢复默认</button></div>
-          </template>
-        </div>
-
-        <!-- 时区：打开即把地图换成一张时区图（陆地按时区实色、海区航海带浅调、时区号、上下时区条、日界线） -->
-        <div class="sec" :class="{ hid: !tz.on.value }">
-          <div class="sect acc" data-sec="geo-tz" :class="{ open: isSecOpen('geo-tz', false) }" @click="toggleSec('geo-tz', false)" role="button" tabindex="0" :aria-expanded="isSecOpen('geo-tz', false) ? 'true' : 'false'" @keydown.enter.self.prevent="toggleSec('geo-tz', false)" @keydown.space.self.prevent="toggleSec('geo-tz', false)"><Icon name="chevron-down" class="disc" :class="{ shut: !isSecOpen('geo-tz', false) }" :size="12" /><span>时区</span><button type="button" class="ibtn sm sect-rst" title="恢复本节默认" aria-label="恢复本节默认" @click.stop="resetSec('tz')"><Icon name="rotate-ccw" :size="12" /></button><button type="button" class="layersw sect-layersw" :class="{ on: tz.on.value }" role="switch" :aria-checked="tz.on.value ? 'true' : 'false'" :title="(tz.on.value ? '隐藏时区图层' : '显示时区图层') + '\n' + TZ_CREDIT" @click.stop="tz.on.value = !tz.on.value"><i></i></button></div>
-          <template v-if="isSecOpen('geo-tz', false)">
-          <div class="srow"><label>口径</label>
-            <span class="seg nseg" role="radiogroup" aria-label="时区口径">
-              <button type="button" role="radio" :aria-checked="!!tz.civil.value" class="sg" :class="{ on: tz.civil.value }" title="此刻各地实际使用的时间（含夏令时）" @click="tz.civil.value = true">现行</button>
-              <button type="button" role="radio" :aria-checked="!tz.civil.value" class="sg" :class="{ on: !tz.civil.value }" title="不含夏令时（与 CIA 时区图同口径）" @click="tz.civil.value = false">标准时</button>
-            </span>
-          </div>
-          <label class="chk2"><input type="checkbox" v-model="tz.fill.value" /><span>色块</span></label>
-          <div v-if="tz.fill.value" class="srow sub"><label>不透明度</label><input class="rng" type="range" min="0.05" max="1" step="0.01" v-model.number="tz.alpha.value" /><span class="u">{{ Number(tz.alpha.value).toFixed(2) }}</span></div>
-          <label class="chk2"><input type="checkbox" v-model="tz.labels.value" /><span>时区号</span></label>
-          <template v-if="tz.labels.value">
-            <label class="chk2 sub" title="时区号下加一行当地时刻，随仿真时钟走"><input type="checkbox" v-model="tz.localTime.value" /><span>当地时刻</span></label>
-            <label class="chk2 sub"><input type="checkbox" v-model="tz.bold.value" /><span>粗体</span></label>
-          </template>
-          <label class="chk2" title="平面图上下沿：各航海带的时区号，与此刻各带的当地时刻（跨日处分段标日期）"><input type="checkbox" v-model="tz.strips.value" /><span>时区条</span></label>
-          <label class="chk2"><input type="checkbox" v-model="tz.idl.value" /><span>国际日期变更线</span></label>
-          <div class="srow"><label>选择时区</label><button v-if="tz.picks.value.length" type="button" class="lnk" title="清除全部选择" @click="tz.picks.value = []">清除</button></div>
-          <div class="tz-picks" role="group" aria-label="选择时区">
-            <button v-for="o in TZ_PICK_OFFS" :key="o" type="button" class="tz-pk" :class="{ on: tz.picks.value.includes(o), frac: o % 60 !== 0 }" :aria-pressed="tz.picks.value.includes(o) ? 'true' : 'false'" :title="tzOffLabel(o)" @click="tz.togglePick(o)">{{ tz.offShort(o) }}</button>
-          </div>
-          <label class="chk2" title="光标处同偏移的全部区域勾出外轮廓"><input type="checkbox" v-model="tz.hoverHi.value" /><span>悬停描亮</span></label>
-          <div v-if="tz.msg.value" class="srow"><span class="tz-st warn">{{ tz.msg.value }}</span></div>
-          <div v-else-if="tz.busy.value" class="srow"><span class="tz-st">加载中…</span></div>
           </template>
         </div>
 
@@ -16627,7 +16777,7 @@ onBeforeUnmount(() => {
             <!-- 时间：出发 / 到达 / 历时 / 速度 四项联动（TrajTimeFields，口径见 core/models/trajTiming.mjs）+ 飞行的巡航高度 + 运动档读数。没排程 = 载具钉在航迹头 -->
             <div class="bsub"><span>时间</span></div>
             <TrajTimeFields :t="mkSelObj" layout="form" :tz="tzMode" :def-speed="trajDefSpeedKmh(mkSelObj)" :apply="(e) => mkRetime(mkSelObj, e)" :locate="() => trajLocate(mkSelObj)" />
-            <div v-if="mkSelObj.kind === 'flight'" class="srow"><label>巡航高度</label><NumIn :model-value="Number.isFinite(mkSelObj.cruiseAltM) ? mkSelObj.cruiseAltM : null" allow-empty :min="0" :max="30000" :placeholder="String(trajDefaultCruiseAltM(mkSelObj))" :title="cruiseTip(mkSelObj)" @commit="(v) => mkSetCruise(mkSelObj, v)" /><span class="u">m</span></div>
+            <div v-if="mkSelObj.kind === 'flight'" class="srow"><label>巡航高度</label><NumIn :model-value="Number.isFinite(mkSelObj.cruiseAltM) ? mkSelObj.cruiseAltM / 1000 : null" allow-empty :min="0" :max="30" :placeholder="String(trajDefaultCruiseAltM(mkSelObj) / 1000)" :title="cruiseTip(mkSelObj)" @commit="(v) => mkSetCruise(mkSelObj, v)" /><span class="u">km</span></div>
             <div v-if="vehOn.has(mkSelObj.id)" class="srow"><label>状态</label><span class="mki-rd" :title="mkSelObj.kind === 'flight' ? '高度 · 已飞 / 全程' : '已航行 / 全程'"><VehReadTxt :t="mkSelObj" /></span></div>
           </template>
           <!-- 图层样式：点标记 -->
@@ -17084,6 +17234,15 @@ onBeforeUnmount(() => {
           </div>
         </template>
       </aside>
+      <RenderIsolate>
+        <div v-if="jointOpen && joint.result" class="joint-dock">
+          <JointResults :snapshot="joint.result" :view="joint.view" :now-ms="clock.tMs" :tz-mode="tzMode" :stale="joint.stale"
+            :comparisons="jointComparisons" @seek="seekJoint" @exchange="joint.request" @refine="joint.refine"/>
+        </div>
+      </RenderIsolate>
+      <JointExchange v-if="joint.modal" :snapshot="joint.result" :mode="joint.modal" :plan="joint.plan" :catalog="joint.catalog.rows"
+        :resources="[...joint.geometry,...joint.antennas]" :external="joint.external" :filtered-ids="joint.filteredIds"
+        @close="joint.modal=''" @targets="joint.setTargets" @external="joint.setExternal" @restore="joint.restore"/>
       <!-- 视频导出面板：地图右侧停靠（与卫星信息栏同一种右侧栏，开着时地图让出宽度、取景框落在可见区内） -->
       <VideoExportPanel v-if="vexp.open.value" :vx="vexp" />
     </div>
@@ -17152,16 +17311,23 @@ onBeforeUnmount(() => {
           </span>
         </div>
         <div class="tl-grp c">
-          <!-- 读数块即按钮：点开的面板头上是「跳到指定时刻」（输入框 + 跳转），下面是时区档位。
-               gap=3：读数块顶边恰在标尺基线下 4px，按默认 4px 空隙开出来面板底边正落在基线 / 偏移色带上，叠成灰 + 蓝两道边；
-               3px 让面板压住基线与色带，底边只剩一道灰边，面板外与基线接齐 -->
-          <TzPicker ref="roEl" class="tlab2 tzsw" :class="{ scrub: scrubbing }" :style="roStyle" :model-value="tzMode" :ms="tzRefMs" align="right" :gap="3"
-                    tabindex="0" role="button" aria-haspopup="dialog" :aria-expanded="roOpen ? 'true' : 'false'"
-                    title="跳到指定时刻 / 时刻显示时区（本机 / UTC / UTC±N；仅改变显示，星位与过境一律按 UTC 计算）"
-                    @update:model-value="setTzMode" @open="onRoOpen" @close="roOpen = false"
-                    @keydown.enter.prevent="$event.currentTarget.click()" @keydown.space.prevent="$event.currentTarget.click()"><span class="t1" data-i18n-skip>{{ timeParts.m }}</span><span class="t2"><span class="d" data-i18n-skip>{{ timeParts.d }}</span><span class="o" :class="{ lv: live }">{{ timeParts.o }}</span><span class="z" data-i18n-skip>{{ timeParts.z }}</span></span>
-            <template #head><span class="rogo"><input ref="gotoInp" class="ci" type="datetime-local" step="1" v-model="gotoVal" @input="noteGoto($event.target.value)" @keydown.enter="applyGoto" /><button type="button" class="btn" @click="applyGoto">跳转</button></span></template>
-          </TzPicker>
+          <span class="tlab2" :class="{ scrub: scrubbing, open: roOpen }" :style="roStyle">
+            <TzPicker ref="roEl" class="ro-time" :model-value="tzMode" :ms="tzRefMs" align="right" :gap="3"
+                      title="跳到指定时刻" @open="onRoOpen" @close="roOpen = false">
+              <span class="t1" data-i18n-skip>{{ timeParts.m }}</span><span class="d" data-i18n-skip>{{ timeParts.d }}</span>
+              <template #head="{ source }">
+                <div class="rogo"><input ref="gotoInp" class="ci" type="datetime-local" step="1" v-model="gotoVal" @keydown.enter="!$event.isComposing && $event.keyCode !== 229 && applyGoto()" />
+                  <button type="button" class="btn" :disabled="gotoTimes.length !== 1" @click="applyGoto()">跳转</button>
+                </div>
+                <div class="ro-preview" data-i18n-skip>{{ source }} {{ gotoTimes.length === 1 && source !== 'UTC' ? tzTag(tzMode, gotoTimes[0]) : '' }}</div>
+                <div v-if="!gotoTimes.length" class="ro-preview warn" role="alert">当地时刻无效</div>
+                <div v-else-if="gotoTimes.length === 1" class="ro-preview" data-i18n-skip>UTC {{ fmtTzTime(gotoTimes[0], 'utc') }}</div>
+                <button v-else v-for="t in gotoTimes" :key="t" class="btn ro-choice" @click="applyGoto(t)" data-i18n-skip>{{ tzTag(tzMode,t) }} · {{ fmtTzTime(t, 'utc') }} UTC</button>
+              </template>
+            </TzPicker>
+            <TzPicker class="z tzsw" :model-value="tzMode" :ms="tzRefMs" :stations="tzStations" :gap="3" align="right" @open="loadStationZones" @update:model-value="setTzMode">{{ timeParts.z }}</TzPicker>
+            <span class="o" :class="{ lv: live }">{{ timeParts.o }}</span>
+          </span>
           <!-- 仿真时钟走带：反向连播 / 步退 / 播放·暂停 / 步进 ｜ 回到此刻（「导出视频」不是走带动作，在右组） -->
           <span class="stg" role="group" aria-label="仿真时钟">
             <button type="button" class="st tic" :class="{ act: revPlaying }" :aria-pressed="revPlaying ? 'true' : 'false'" :title="revPlaying ? '暂停' : '反向播放'" @click="togglePlay(-1)"><Icon name="rewind" :size="12" /></button>
@@ -17206,7 +17372,7 @@ onBeforeUnmount(() => {
         <div ref="satFormBody" class="sdbody" :id="satEditorSide ? 'sat-editor-fields' : undefined" :role="satEditorSide ? 'tabpanel' : undefined"
              :aria-labelledby="satEditorSide ? 'sat-editor-tab-' + satFormTab : undefined">
           <template v-if="!satEditorSide || satFormTab === 'info'">
-          <div v-if="!satEditorSide" class="sdiv">卫星（图标 / 卫星名）</div>
+          <div v-if="!satEditorSide" class="sdiv">卫星参数</div>
           <div class="srow"><label>名称</label><input class="ci sat-name-input" v-model="satModal.name" placeholder="卫星名称" @change="applySatLive" @keyup.enter="applySatLive" /></div>
           <div v-if="!satModal.noradId" class="srow"><label>定位方式</label>
             <button type="button" :aria-pressed="(satModal.posMode !== 'orbit') ? 'true' : 'false'" class="pmode" :class="{ on: satModal.posMode !== 'orbit' }" @click="satModal.posMode = 'fixed'; applySatLive()">固定经纬度</button>
@@ -17215,10 +17381,10 @@ onBeforeUnmount(() => {
           <template v-if="satModal.posMode !== 'orbit' || satModal.noradId">
             <div class="srow"><label>经度</label><input class="ci" type="number" step="0.1" :value="satPosVal('lon')" @input="satPosInput('lon', $event)" @change="satPosDone" @blur="satPosDone" @keyup.enter="satPosDone" :disabled="!!satModal.noradId" :title="satModal.noradId ? '已关联星座卫星，位置随星历实时解算，不可手动输入' : ''" /><span class="u">°E</span></div>
             <div class="srow"><label>纬度</label><input class="ci" type="number" step="0.1" :value="satPosVal('lat')" @input="satPosInput('lat', $event)" @change="satPosDone" @blur="satPosDone" @keyup.enter="satPosDone" :disabled="!!satModal.noradId" :title="satModal.noradId ? '已关联星座卫星，位置随星历实时解算，不可手动输入' : ''" /><span class="u">°N</span></div>
-            <div class="srow"><label>轨道高度</label><input class="ci" type="number" step="100" :value="satPosVal('altKm')" @input="satPosInput('altKm', $event)" @change="satPosDone" @blur="satPosDone" @keyup.enter="satPosDone" :disabled="!!satModal.noradId" :title="satModal.noradId ? '已关联星座卫星，位置随星历实时解算，不可手动输入' : ''" /><span class="u">km</span><button type="button" v-if="!satModal.noradId" class="btn sm" title="设为标准 GEO 轨道高度 35786km（NASA 标称值）" @click="applyGeoAlt">一键GEO</button></div>
+            <div class="srow"><label>轨道高度</label><input class="ci" type="number" step="100" :value="satPosVal('altKm')" @input="satPosInput('altKm', $event)" @change="satPosDone" @blur="satPosDone" @keyup.enter="satPosDone" :disabled="!!satModal.noradId" :title="satModal.noradId ? '已关联星座卫星，位置随星历实时解算，不可手动输入' : ''" /><span class="u">km</span><button type="button" v-if="!satModal.noradId" class="btn sm" title="将轨道高度设为 35 786 km" @click="applyGeoAlt">GEO 高度</button></div>
           </template>
           <template v-else>
-            <div class="srow stack"><label>历元</label><input class="ci" type="datetime-local" step="1" :value="satEpochVal()" @input="satEpochEdit = $event.target.value" @blur="satEpochDone" @keyup.enter="satEpochDone" /><span class="u">{{ satEpochTz() }}</span><button type="button" class="btn sm" title="设为时间轴当前时刻" @click="satEpochNow">此刻</button></div>
+            <div class="srow stack"><label>历元</label><WallTimeInput class="ci" :key="satModal.id" :value="satEpochVal()" :tz="tzMode" @commit="satEpochDone" /><span class="u">{{ satEpochTz() }}</span><button type="button" class="btn sm" title="设为时间轴当前时刻" @click="satEpochNow">此刻</button></div>
             <div class="srow"><label>轨道高度</label><input class="ci" type="number" step="50" v-model.number="satModal.elements.altKm" @change="applySatLive" @keyup.enter="applySatLive" /><span class="u">km</span></div>
             <div class="srow"><label>偏心率</label><input class="ci" type="number" step="0.001" min="0" max="0.999" v-model.number="satModal.elements.ecc" @change="applySatLive" @keyup.enter="applySatLive" /></div>
             <div class="srow"><label>倾角</label><input class="ci" type="number" step="0.1" v-model.number="satModal.elements.incl" @change="applySatLive" @keyup.enter="applySatLive" /><span class="u">°</span></div>
@@ -17227,7 +17393,7 @@ onBeforeUnmount(() => {
             <div class="srow"><label>平近点角</label><input class="ci" type="number" step="0.1" v-model.number="satModal.elements.ma" @change="applySatLive" @keyup.enter="applySatLive" /><span class="u">°</span></div>
           </template>
           <div class="sdiv">从星座选取</div>
-          <div class="srow"><button type="button" class="pickbtn btn" :aria-pressed="satPick" @click="toggleSatPick">{{ satPick ? '取消点选' : '在地图上点选卫星' }}</button></div>
+          <div class="srow"><button type="button" class="pickbtn btn" :aria-pressed="satPick" @click="toggleSatPick">{{ satPick ? '取消点选' : '从地图选择卫星' }}</button></div>
           <div class="srow"><input class="ci search-field" :value="satSearchKw" placeholder="搜索卫星名 / 编号" @input="onSatSearch" /></div>
           <div v-if="satSearchRes.length" class="sres">
             <div v-for="r in satSearchRes" :key="r.noradId" class="sresi" @click="pickSatSearch(r)">
@@ -17255,7 +17421,7 @@ onBeforeUnmount(() => {
 
     <!-- 星座生成/编辑器已内联到左侧「星座」侧栏（见 .cedit），不再用居中弹窗（可对着地图实时调整） -->
     <!-- 模式横幅只报状态；怎么操作挂在 title 上（界面不写教学文字） -->
-    <div v-if="satModal && satPick" class="sat-banner" title="点击地图上的卫星填入位置">
+    <div v-if="satModal && satPick" class="sat-banner" title="选择地图上的卫星以关联其位置">
       点选模式<template v-if="flatView"> · 平面图无星点</template>
       <ShiftNavHint :on="shiftDown" />
       <button type="button" class="lnk" @click="satPick = false">完成 / 取消</button>
@@ -17274,6 +17440,50 @@ onBeforeUnmount(() => {
         <template #footer><button type="button" class="btn" @click="cancelStation">取消</button><button type="button" class="btn primary" @click="confirmStation">{{ stPrompt.id ? '确定' : '添加' }}</button></template>
     </AppDialog>
     <ModelPickPop v-if="stPrompt && stPick" :anchor="stPick" :lib="modelLib.list" domain="ground" :value="stPromptModel" @pick="(id) => { stPromptModel = id }" @clear="stPromptModel = ''" @close="stPick = null" />
+
+    <AppDialog v-if="graticuleOpen" title="经纬网与图框设置" :width="400" flush initial-focus=".layersw" @close="graticuleOpen = false">
+      <section class="sec">
+        <div class="sect">
+          <strong id="cm-grid">经纬网</strong>
+          <button type="button" class="ibtn sm sect-rst" title="恢复本节默认" aria-label="恢复本节默认" @click="resetSec('border-part', 'grid')"><Icon name="rotate-ccw" :size="12" /></button>
+          <button type="button" class="layersw sect-layersw" role="switch" aria-labelledby="cm-grid" :class="{ on: borderStyle.gridOn !== false }" :aria-checked="borderStyle.gridOn !== false" @click="toggleGrid"><i></i></button>
+        </div>
+        <div class="srow"><label>间隔</label>
+          <select aria-label="经纬网间隔" :value="borderStyle.gridStep" @change="setBorderVal('gridStep', Number($event.target.value))">
+            <option :value="0">{{ byLang('自动', 'Auto') }}</option>
+            <option v-for="s in GRID_STEPS" :key="s" :value="s">{{ s }}°</option>
+          </select>
+        </div>
+        <div class="srow"><label>颜色</label><input class="clr" type="color" aria-label="颜色" v-model="borderStyle.gridColor" @input="applyBorderStyle" /><input class="ci hex" :value="borderStyle.gridColor" spellcheck="false" maxlength="7" aria-label="颜色值" @change="e => { const v = hexIn(e, borderStyle.gridColor); if (v) { borderStyle.gridColor = v; applyBorderStyle() } }" /></div>
+        <div class="srow"><label>线粗</label><input class="rng" type="range" min="0.1" max="8" step="0.01" aria-label="线粗" v-model.number="borderStyle.gridWidth" @input="applyBorderStyle" /><span class="u">{{ borderStyle.gridWidth.toFixed(2) }}</span></div>
+        <div class="srow"><label>不透明度</label><input class="rng" type="range" min="0" max="1" step="0.01" aria-label="不透明度" v-model.number="borderStyle.gridOpacity" @input="applyBorderStyle" /><span class="u">{{ borderStyle.gridOpacity.toFixed(2) }}</span></div>
+        <div class="srow"><label>线型</label>
+          <span class="seg nseg" role="radiogroup" aria-label="线型">
+            <button type="button" v-for="d in DASH_OPTS" :key="d.k" role="radio" :aria-checked="!!(borderStyle.gridDash === d.k)" class="sg" :class="{ on: borderStyle.gridDash === d.k }" @click="setBorderVal('gridDash', d.k)">{{ d.label }}</button>
+          </span>
+        </div>
+      </section>
+      <section class="sec">
+        <div class="sect">
+          <strong id="cm-frame">2D 经纬图框</strong>
+          <button type="button" class="ibtn sm sect-rst" title="恢复本节默认" aria-label="恢复本节默认" @click="resetSec('frame')"><Icon name="rotate-ccw" :size="12" /></button>
+          <button type="button" class="layersw sect-layersw" role="switch" aria-labelledby="cm-frame" :class="{ on: mapCrs.frame.on }" :aria-checked="mapCrs.frame.on" @click="toggleMapFrame"><i></i></button>
+        </div>
+        <div class="srow"><label>标注</label>
+          <span class="seg nseg" role="radiogroup" aria-label="标注">
+            <button type="button" role="radio" :aria-checked="!!(mapCrs.frame.fmt !== 'hemi')" class="sg" :class="{ on: mapCrs.frame.fmt !== 'hemi' }" @click="setMapFrame({ fmt: 'num' })">−50.00</button>
+            <button type="button" role="radio" :aria-checked="!!(mapCrs.frame.fmt === 'hemi')" class="sg" :class="{ on: mapCrs.frame.fmt === 'hemi' }" @click="setMapFrame({ fmt: 'hemi' })">50°W</button>
+          </span>
+        </div>
+        <div class="srow"><label>底色</label>
+          <span class="seg nseg" role="radiogroup" aria-label="底色">
+            <button type="button" role="radio" :aria-checked="!!(mapCrs.frame.theme === 'auto')" class="sg" :class="{ on: mapCrs.frame.theme === 'auto' }" @click="setMapFrame({ theme: 'auto' })">跟随外观</button>
+            <button type="button" role="radio" :aria-checked="!!(mapCrs.frame.theme === 'light')" class="sg" :class="{ on: mapCrs.frame.theme === 'light' }" @click="setMapFrame({ theme: 'light' })">浅色</button>
+            <button type="button" role="radio" :aria-checked="!!(mapCrs.frame.theme === 'dark')" class="sg" :class="{ on: mapCrs.frame.theme === 'dark' }" @click="setMapFrame({ theme: 'dark' })">深色</button>
+          </span>
+        </div>
+      </section>
+    </AppDialog>
 
     <!-- 卫星组管理器：左＝组列表（新建/复制/删除），右＝当前组（改名 + 搜索添加 + 成员表移出）。
          与地图渲染态解耦：不必先把卫星显示出来，直接搜全量目录勾选入组；组成员是 {NORAD,名称} 快照，
@@ -17458,16 +17668,16 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Polygon 绘制横幅：「完成」闭合成多边形 -->
-    <div v-if="polyDrawId" class="traj-banner" title="单击或右键添加顶点 · 按住拖动连续添加点 · Backspace 撤销上点 · Enter 完成 · Esc 取消（至少 3 点）">
-      正在绘制 Polygon「{{ curPoly() ? curPoly().name : '' }}」
+    <div v-if="polyDrawId" class="traj-banner" title="单击或右键添加顶点 · 按住拖动连续添加点 · Backspace 撤销上一顶点 · Enter 完成 · Esc 取消（至少 3 点）">
+      正在绘制多边形「{{ curPoly() ? curPoly().name : '' }}」
       <ShiftNavHint :on="shiftDown" />
-      <button type="button" class="lnk" @click="polyUndo">撤销上点</button>
+      <button type="button" class="lnk" @click="polyUndo">撤销上一顶点</button>
       <button type="button" class="lnk" @click="polyDone">完成</button>
       <button type="button" class="lnk" @click="polyCancel">取消</button>
     </div>
 
-    <div v-if="grd.dragBore.value" class="traj-banner" title="拖动改指向 · Enter / Esc 完成">
-      正在拖拽波束「{{ grd.activeName() }}」
+    <div v-if="grd.dragBore.value" class="traj-banner" title="拖动调整天线指向 · Enter / Esc 完成">
+      正在拖动波束「{{ grd.activeName() }}」
       <ShiftNavHint :on="shiftDown" />
       <button type="button" class="lnk" @click="grd.setDragBore(false)">完成</button>
     </div>
@@ -17480,7 +17690,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Polygon 整体拖动横幅：按住多边形内部平移整个多边形 -->
-    <div v-if="polyMoveId" class="traj-banner" title="在平面图上按住 Polygon 内部拖动 · Enter / Esc 完成">
+    <div v-if="polyMoveId" class="traj-banner" title="在平面图上拖动多边形内部以平移整个区域 · Enter / Esc 完成">
       正在整体拖动「{{ curMovePoly() ? curMovePoly().name : '' }}」
       <ShiftNavHint :on="shiftDown" />
       <button type="button" class="lnk" @click="polyMoveStop">完成</button>
@@ -17551,7 +17761,7 @@ onBeforeUnmount(() => {
         </template>
         <button type="button" v-if="ctxMenu.sid && !lnk.draw.value" class="ctx-item menu-item" role="menuitem" @click="ctxLinkFrom('sat')">从此卫星新建链路</button>
         <template v-if="ctxMenu.area && !ctxMenu.sid && !lnk.draw.value">
-          <button type="button" v-if="ctxMenu.area.k === 'pg'" class="ctx-item menu-item" role="menuitem" @click="ctxLinkFrom('area')">从此 Polygon 新建链路</button>
+          <button type="button" v-if="ctxMenu.area.k === 'pg'" class="ctx-item menu-item" role="menuitem" @click="ctxLinkFrom('area')">从此多边形新建链路</button>
           <button type="button" v-else class="ctx-item menu-item" role="menuitem" @click="ctxLinkFrom('area')">从此航迹新建链路</button>
         </template>
         <!-- 压着 Polygon：它自己的编辑操作（与 Polygon 侧栏同一组函数） -->
@@ -17582,11 +17792,17 @@ onBeforeUnmount(() => {
           <button type="button" v-if="ctxMenu.ent.has" class="ctx-item menu-item" role="menuitem" @click="ctxEntUnmount">移除模型</button>
           <div class="ctx-sep menu-sep" role="separator"></div>
         </template>
+        <template v-if="ctxZone">
+          <button class="ctx-item menu-item" role="menuitemcheckbox" :aria-checked="tz.picks.value.includes(ctxZone.value)" @click="ctxTime('pick')"><span>高亮偏移</span> {{ ctxZone.off }} {{ tz.picks.value.includes(ctxZone.value) ? '✓' : '' }}</button>
+          <button class="ctx-item menu-item" role="menuitem" @click="ctxTime('fixed')"><span>固定显示偏移</span> {{ ctxZone.off }}</button>
+          <button class="ctx-item menu-item" role="menuitem" :disabled="!ctxZone.zone" :class="{ dis: !ctxZone.zone }" @click="ctxTime('zone')"><span>跟随当地地区</span> {{ ctxZone.zone }}</button>
+          <div class="menu-sep"></div>
+        </template>
         <button type="button" class="ctx-item menu-item" role="menuitem" :class="{ dis: !ctxMenu.ll }" @click="ctxAddPoint">添加点标记（当前经纬度）</button>
         <button type="button" class="ctx-item menu-item" role="menuitem" :class="{ dis: !ctxMenu.ll }" @click="ctxAddStation">添加地球站（当前经纬度）</button>
         <button type="button" class="ctx-item menu-item" role="menuitem" :class="{ dis: !ctxMenu.ll }" @click="ctxStartTraj('sea')">添加航行轨迹</button>
         <button type="button" class="ctx-item menu-item" role="menuitem" :class="{ dis: !ctxMenu.ll }" @click="ctxStartTraj('flight')">添加飞行轨迹</button>
-        <button type="button" class="ctx-item menu-item" role="menuitem" :class="{ dis: !ctxMenu.ll }" @click="ctxStartPoly">绘制 Polygon（协调区）</button>
+        <button type="button" class="ctx-item menu-item" role="menuitem" :class="{ dis: !ctxMenu.ll }" @click="ctxStartPoly">绘制多边形区域（Polygon）</button>
         <button type="button" class="ctx-item menu-item" role="menuitem" :class="{ dis: !ctxMenu.ll }" @click="ctxSetLandColor">设置此国大地颜色</button>
         <div class="ctx-sep menu-sep" role="separator"></div>
         <button type="button" v-if="ctxHave.pt" class="ctx-item menu-item" role="menuitem" @click="ctxHidePoints">隐藏所有点标记</button>
@@ -17594,11 +17810,11 @@ onBeforeUnmount(() => {
         <button type="button" v-if="ctxHave.st" class="ctx-item menu-item" role="menuitem" @click="ctxHideStations">隐藏所有地球站</button>
         <button type="button" v-if="ctxHave.tj" class="ctx-item menu-item" role="menuitem" @click="ctxHideTrajs">隐藏所有航迹</button>
         <button type="button" v-if="(ctxHave.pt ? 1 : 0) + (ctxHave.st ? 1 : 0) + (ctxHave.tj ? 1 : 0) > 1" class="ctx-item menu-item" role="menuitem" @click="ctxHideAllMk">隐藏所有标记</button>
-        <button type="button" v-if="ctxHave.pg" class="ctx-item menu-item" role="menuitem" @click="ctxClearPolys">隐藏所有 Polygon</button>
+        <button type="button" v-if="ctxHave.pg" class="ctx-item menu-item" role="menuitem" @click="ctxClearPolys">隐藏所有多边形</button>
         <button type="button" v-if="ctxHave.lk" class="ctx-item menu-item" role="menuitem" @click="ctxHideLinks">隐藏所有链路</button>
         <button type="button" v-if="grdApiOk || covApiOk" class="ctx-item menu-item" role="menuitem" @click="clearAllCoverage">清除所有覆盖图</button>
         <button type="button" v-if="grdApiOk" class="ctx-item menu-item" role="menuitem" @click="ctxClearShellCov">清除壳层覆盖</button>
-        <button type="button" v-if="grdApiOk" class="ctx-item menu-item" role="menuitem" @click="ctxHideShellGuides">隐藏壳层参照网</button>
+        <button type="button" v-if="grdApiOk" class="ctx-item menu-item" role="menuitem" @click="ctxHideShellGuides">隐藏壳层经纬网</button>
         <div class="ctx-sep menu-sep" role="separator"></div>
         <button type="button" class="ctx-item menu-item" role="menuitem" @click="ctxOpenSide('geo')">地图综合设置</button>
         <button type="button" class="ctx-item menu-item" role="menuitem" @click="ctxOpenSide('focus')">卫星聚焦特效设置</button>
@@ -17694,7 +17910,7 @@ onBeforeUnmount(() => {
               <button type="button" role="radio" :aria-checked="!!(mkCurTraj().kind === 'flight')" class="sg" :class="{ on: mkCurTraj().kind === 'flight' }" @click="mkSetKind(mkCurTraj(), 'flight')">飞行</button>
             </span>
             <template v-if="mkCurTraj().kind === 'flight'">
-              <label>巡航高度</label><NumIn class="mkp-n" :model-value="Number.isFinite(mkCurTraj().cruiseAltM) ? mkCurTraj().cruiseAltM : null" allow-empty :min="0" :max="30000" :placeholder="String(trajDefaultCruiseAltM(mkCurTraj()))" :title="cruiseTip(mkCurTraj())" @commit="(v) => mkMotEdit(mkCurTraj(), () => setTrajMotion(mkTrajId, { cruiseAltM: v }))" /><span class="u">m</span>
+              <label>巡航高度</label><NumIn class="mkp-n" :model-value="Number.isFinite(mkCurTraj().cruiseAltM) ? mkCurTraj().cruiseAltM / 1000 : null" allow-empty :min="0" :max="30" :placeholder="String(trajDefaultCruiseAltM(mkCurTraj()) / 1000)" :title="cruiseTip(mkCurTraj())" @commit="(v) => mkMotEdit(mkCurTraj(), () => setTrajMotion(mkTrajId, { cruiseAltM: kmToMetres(v) }))" /><span class="u">km</span>
             </template>
             <TrajTimeFields layout="bar" :t="mkCurTraj()" :tz="tzMode" :def-speed="trajDefSpeedKmh(mkCurTraj())" :apply="(e) => mkMotApply(mkCurTraj(), e)" :locate="() => trajLocate(mkCurTraj())" />
             <span class="mkp-r" data-i18n-skip>{{ mkTrajRead }}</span>
@@ -17759,20 +17975,33 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 性能表选项弹窗（对标 SATSOFT Performance Table Options）：显示列 / 过滤 / 波束类型 / 计算口径 / 指向误差 -->
+    <GrdBatchExport v-if="covTool?.sat && ['kml','gxt'].includes(covTool.kind)" :grd="grd" :sat="covTool.sat" :format="covTool.kind" :time-ms="clock.tMs" @close="covTool = null"/>
+    <RegionWindow v-if="covTool?.kind === 'region'" :key="covTool.key" :grd="grd" :initial-key="covTool.key" :polygons="polys" :stage="stageWrapEl" :view="lnkView" @locate="locateCoveragePoint" @close="covTool = null"/>
+    <PatternCutsWindow v-if="covTool?.kind === 'cuts'" :key="covTool.key" :grd="grd" :initial-key="covTool.key" :stage="stageWrapEl" :view="lnkView" @close="covTool = null"/>
     <Teleport v-if="antAddMenu && antAddMenu.src === 'tree'" to="body">
       <div class="lmenu-bd menu-mask" @mousedown="antAddMenu = null" @contextmenu.prevent="antAddMenu = null"></div>
       <div ref="antMenuEl" class="lmenu antm menu" role="menu" :style="{ left: antAddMenu.x + 'px', top: antAddMenu.y + 'px' }">
         <template v-if="antAddMenu.node === 'antenna'">
-          <button type="button" class="lmi menu-item" role="menuitem" @click="addAngleFromMenu()"><span class="menu-ico"><Icon name="crosshair" :size="12" /></span><span>添加波束角</span></button>
+          <button type="button" class="lmi menu-item" role="menuitem" @click="addAngleFromMenu()"><span class="menu-ico"><Icon name="crosshair" :size="12" /></span><span>添加波束锥边界</span></button>
         </template>
         <button v-if="antAddMenu.node === 'antenna'" type="button" class="lmi menu-item" role="menuitem" @click="addPerfFromMenu"><span class="menu-ico"><Icon name="table" :size="12" /></span><span>添加性能指标表</span></button>
+        <template v-if="antAddMenu.kind === 'ground' && antAddMenu.node === 'antenna'">
+          <button class="lmi menu-item" role="menuitem" @click="openCoverageTool('region')"><span class="menu-ico"><Icon name="table" :size="12"/></span>{{byLang('区域性能分析…','Polygon performance…')}}</button>
+          <button class="lmi menu-item" role="menuitem" @click="openCoverageTool('cuts')"><span class="menu-ico"><Icon name="chart-bell-curve" :size="12"/></span>{{byLang('方向图剖面…','Pattern cuts…')}}</button>
+        </template>
+        <div v-if="antAddMenu.kind === 'ground' && antAddMenu.node === 'sat' && antAddMenu.context" class="cov-export-menu">
+          <button class="lmi menu-item" role="menuitem" aria-haspopup="menu" @click="antAddMenu.exporting = !antAddMenu.exporting"><span class="menu-ico"><Icon name="file-export" :size="12"/></span>{{byLang('导出文件','Export files')}} ▸</button>
+          <div class="menu cov-export-sub" :class="{shown:antAddMenu.exporting,reverse:antAddMenu.reverse}" role="menu">
+            <button v-for="ext in ['kml','gxt']" :key="ext" class="lmi menu-item" role="menuitem" @click="openCoverageTool(ext)">{{byLang('批量导出','Batch export')}} {{ext.toUpperCase()}}…</button>
+          </div>
+        </div>
         <button v-if="menuSynthGroup" type="button" class="lmi menu-item" role="menuitem" @click="openSynthGroup(menuSynthGroup.id)"><span class="menu-ico"><Icon name="satellite-dish" :size="12" /></span><span>在天线仿真中编辑</span></button>
         <template v-if="antAddMenu.node === 'design'">
           <button v-for="(name, mode) in bsModes" :key="mode" type="button" class="lmi menu-item" role="menuitem" @click="bsAddGroup(mode)"><span class="menu-ico"><Icon name="plus" :size="12" /></span><span>{{ name }}</span></button>
         </template>
         <template v-if="antAddMenu.node === 'sat'">
           <button type="button" class="lmi menu-item" role="menuitem" @click="antAddPick('grd')"><span class="menu-ico"><Icon name="file-import" :size="12" /></span><span>导入方向图文件…</span></button>
-          <button type="button" class="lmi menu-item" role="menuitem" @click="addAngleFromMenu"><span class="menu-ico"><Icon name="angle" :size="12" /></span><span>添加仰角线</span></button>
+          <button type="button" class="lmi menu-item" role="menuitem" @click="addAngleFromMenu"><span class="menu-ico"><Icon name="angle" :size="12" /></span><span>添加等仰角线</span></button>
           <button type="button" class="lmi menu-item" role="menuitem" @click="antAddPick('gauss')"><span class="menu-ico"><Icon name="chart-bell-curve" :size="12" /></span><span>高斯天线</span></button>
         </template>
         <button v-if="antAddMenu.context" type="button" class="lmi menu-item danger" role="menuitem" @click="removeFromCoverageMenu"><span class="menu-ico"><Icon name="trash" :size="12" /></span><span>{{ treeDelArm === antAddMenu.delKey ? '确认删除' : '删除' }}</span></button>
@@ -17916,7 +18145,12 @@ onBeforeUnmount(() => {
    两列都定宽：列 1 = JS 按当前界面字体量出的「HH:MM:SS 最宽可能」（--ro-c1，单位 em），列 2 = max(11ch, 偏移 / 时区最宽可能 --ro-c2)；
    任何读数、任何字体下块宽恒定 → 尺子永不被推。DOM 仍是 .t1 + .t2(.d .o .z)，.t2 用 display: contents 让三格直接进网格 */
 .tlab2 { --ro-fs: var(--fs-5); display: grid; grid-template-columns: max(calc(var(--ro-c1, 3.98) * var(--ro-fs)), calc(var(--ro-d1, 0) * 1em)) max(11ch, calc(var(--ro-c2, 0) * 1em)); grid-template-rows: 12px 10px; column-gap: 7px; align-items: baseline; flex: none; height: 22px; padding: 2px 6px; margin: -2px -6px; box-sizing: content-box; border-radius: var(--r-box); font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: var(--fs-1); line-height: 13px; color: var(--text-faint); white-space: nowrap; cursor: pointer; user-select: none; contain: layout; transition: background-color var(--dur-1) linear; }
-.tlab2 .t2 { display: contents; }
+.tlab2 .ro-time { grid-area: 1 / 1 / 3 / 2; display: grid; grid-template-rows: 12px 10px; align-items: baseline; }
+.tlab2 .z { align-self: stretch; }
+.tlab2 .z:hover { text-decoration: underline; }
+.ro-preview { font-size: var(--fs-3); padding: 3px 2px; font-variant-numeric: tabular-nums; }
+.ro-preview.warn { color: var(--warn); }
+.ro-choice { margin-top: 4px; }
 .tlab2 .t1 { grid-area: 1 / 1; font-size: var(--ro-fs); line-height: 12px; letter-spacing: var(--ls-tight); color: var(--text); }
 .tlab2 .z { grid-area: 1 / 2; color: var(--text-muted); transition: color var(--dur-1) linear; }
 .tlab2 .d { grid-area: 2 / 1; }
@@ -17990,7 +18224,11 @@ onBeforeUnmount(() => {
   .tl .stg .st.now { padding: 0 3px; }
   .tlab2 { column-gap: 4px; }
 }
-.body { flex: 1; min-height: 0; display: flex; }
+.body { flex: 1; min-height: 0; display: flex; position:relative; }
+.joint-dock { position:absolute; inset:0; z-index:26; display:flex; flex-direction:column; justify-content:flex-end; pointer-events:none }
+.joint-switch {display:flex;flex:none;gap:3px;padding:6px 8px;background:var(--surface)}
+.joint-switch button {flex:1;border:0;border-radius:4px;background:var(--surface-2);color:var(--text-muted);font-size:var(--fs-2);height:26px;cursor:pointer}
+.joint-switch button.on {color:var(--accent-ui);background:var(--accent-ui-wash);font-weight:600}
 .stage-wrap { flex: 1; min-width: 0; position: relative; }
 .vexp-pv { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; }
 .stage { width: 100%; height: 100%; background: #070b12; }
@@ -18804,8 +19042,9 @@ html:not([lang="en"]) .env-side .srow:not(.sub) { --srow-lab: 72px; }
 .vis-acc-row.hov { background: color-mix(in srgb, var(--accent-ui) 12%, transparent); }
 .vis-acc-row > span:not(.vis-lname) { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 /* —— 时段过境：时基行（时区切换 + 时窗绝对起止）/ 甘特刻度轴 / 日期分隔 / 行展开详情 —— */
-.vis-tbase { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; min-width: 0; }
+.vis-tbase { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0 0 6px; min-width: 0; }
 /* 显示时区档位：一枚角标即按钮（点开是本机 / UTC / UTC±N 的列表，见 TzPicker） */
+.vis-follow { display: inline-flex; align-items: center; white-space: nowrap; font-size: var(--fs-2); }
 .vis-tzp { display: inline-flex; flex: none; align-items: center; padding: 1px 7px; border: 1px solid var(--border); border-radius: var(--r-card); color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-1); line-height: 1.6; }
 .vis-tzp:hover, .vis-tzp.open { color: var(--text); border-color: var(--border-strong); }
 .vis-tspan { color: var(--text-muted); font-size: var(--fs-2); font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -19158,12 +19397,18 @@ html:not([lang="en"]) .env-side .srow:not(.sub) { --srow-lab: 72px; }
 .geo-side .sec.hid > :not(.sect) { opacity: .5; }
 .geo-side .tz-st { font-size: var(--fs-2); color: var(--text-faint); line-height: 1.5; }   /* 时区分区：只放运行时状态（取数中 / 取数失败） */
 .geo-side .tz-st.warn { color: var(--warn); }
-.geo-side .tz-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: 3px; margin: 2px 0 6px; }
+.tz-side .tz-heading, .tz-entry { display: flex; align-items: center; gap: 5px; margin: 7px 0; }
+.tz-side .tz-heading { justify-content: space-between; }
+.tz-side .tz-entry .ci { width: 0; min-width: 45px; flex: 1; }
+.tz-entry .ci[aria-invalid=true] { border-color: var(--warn); }
+.tz-chosen { overflow-x: hidden; overflow-y: auto; max-height: 148px; }
+.tz-row { display: grid; grid-template-columns: 1fr 1.75fr 1.4fr .5fr 22px; gap: 2px; align-items: center; min-height: 28px; border-bottom: 1px solid var(--border); font: var(--fs-2) Arial, sans-serif; font-variant-numeric: tabular-nums; }
+.tz-row span:nth-child(4) { color: var(--text-muted); text-align: right; }
+.geo-side .tz-picks { max-height: 192px; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: 3px; margin: 2px 0 6px; }
 .geo-side .tz-pk { height: 22px; padding: 0 2px; border: 1px solid var(--border); border-radius: var(--r-ctl); background: var(--field-bg); color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-2); font-variant-numeric: tabular-nums; cursor: pointer; white-space: nowrap; }
 .geo-side .tz-pk.frac { color: var(--text-faint); }
 .geo-side .tz-pk:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
-.geo-side .tz-pk.on { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--accent-on); }
-.geo-side .tz-pk.on:hover { background: var(--accent-fill-hover); border-color: var(--accent-fill-hover); }
+.geo-side.tz-side .tz-pk.on, .geo-side.tz-side .seg .sg.on { background: #335878; border-color: #335878; color: white; }
 /* 列表行里的小色块（链路行）：显示这一条当前的实际颜色 */
 .mrow .clr.mkc { flex: none; width: 22px; height: 16px; min-width: 0; }
 /* 隐藏的条目：拨杆留亮，其余退到后景（同 .plg.hid） */
@@ -19458,4 +19703,9 @@ html:not([lang="en"]) .env-side .srow:not(.sub) { --srow-lab: 72px; }
 :root[data-skin='studio'] .tlab2 { --ro-fs: var(--fs-6); }
 @container (max-width: 744px) { :root[data-skin='studio'] .tlab2 { --ro-fs: var(--fs-5); } }
 @container (max-width: 732px) { :root[data-skin='studio'] .tlab2 { --ro-fs: var(--fs-4); } }
+.lmenu.antm:has(.cov-export-menu) {overflow:visible}
+.cov-export-menu { position: relative }
+.cov-export-sub { display:none; position:absolute; top:-4px; left:calc(100% - 2px); min-width:157px; }
+.cov-export-sub.reverse {left:auto;right:calc(100% - 2px)}
+.cov-export-menu:hover .cov-export-sub,.cov-export-menu:focus-within .cov-export-sub,.cov-export-sub.shown {display:block}
 </style>

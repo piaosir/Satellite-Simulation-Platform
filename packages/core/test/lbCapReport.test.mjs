@@ -54,7 +54,7 @@ function gsoModel(lang, pbw = CAP_PBW.SUM, opts = {}) {
 {
   const r = gsoModel('zh')
   ok('① kind = cap、v = 1、hasCap', r.kind === 'cap' && r.v === 1 && r.hasCap === true)
-  ok('① 报告名「…卫星 … 频段容量汇总」', r.doc.title === '中星 6D 卫星 Ku 频段容量汇总' && capReportTitle('', '', 'en') === 'Satellite Capacity Summary', r.doc.title)
+  ok('① 报告名「…卫星容量汇总」', r.doc.title === '中星 6D 卫星容量汇总' && capReportTitle('', '', 'en') === 'Satellite Capacity Summary', r.doc.title)
   const none = buildCapReportModel({ lang: 'zh', sections: [{ key: '', model: buildCapModel(ITEMS(false).map((x) => Object.assign(x, { cap: { off: true } })), null, {}), noOf }] })
   ok('① 全不列入 → hasCap 为假、没有节', none.hasCap === false && none.sections.length === 0)
   ok('① 没有模型（星间激光）→ hasCap 为假', buildCapReportModel({ sections: [{ key: 'laser', model: null }] }).hasCap === false)
@@ -141,7 +141,7 @@ function gsoModel(lang, pbw = CAP_PBW.SUM, opts = {}) {
   const txt = JSON.stringify(Object.assign({}, r, { scheme: null }))
   const hit = txt.match(new RegExp(HAN.source + '.{0,12}'))
   ok('⑦ 英文模型全文无汉字（体制描述子除外）', !hit, hit ? hit[0] : '')
-  ok('⑦ 英文报告名', r.doc.title === 'SAT-A Satellite Ku-Band Capacity Summary', r.doc.title)
+  ok('⑦ 英文报告名', r.doc.title === 'SAT-A Satellite Capacity Summary', r.doc.title)
 }
 
 // —— ⑧ 渲染器 ——

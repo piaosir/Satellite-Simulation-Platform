@@ -49,7 +49,7 @@ export function carrierAutoName(form) {
 }
 
 // 卫星：
-//   GSO          星名 · 频段 · 轨位（「CHINASAT 6D · Ku · 110.5°E」）
+//   GSO          星名 · 轨位（「CHINASAT 6D · 110.5°E」）
 //   NGSO/再生式  星名（2026-08-15 起）——星历检索来的星名本就长（「STARLINK-31234」「QIANFAN-0123」），
 //                再挂上频段与「h=1145 km i=53°」，列表里一条名字要折两行，反倒认不出是哪颗星；
 //                频段与轨道改由列表摘要报（见各窗口 satLibSummary / satSummary）。
@@ -61,7 +61,7 @@ export function carrierAutoName(form) {
 const SAT_NAME_PLACEHOLDER = 'Satellite'
 // 链路预算四窗「配置」的自动名（名字随内容，2026-10-06 自动保存起）同一口径：占位符不算星名，名字里略去
 export const isSatNamePlaceholder = (nm) => { const t = s(nm); return !t || t === SAT_NAME_PLACEHOLDER }
-// legacy=true 出旧版形状（原样数字+°E，2026-08-17 改 °E/°W 前的样子）——只给 satLegacyAutoName 用于
+// legacy=true 出旧版形状（原样数字+°E，2026-08-17 改 °E/°W 前的样子）——只给 matchesLegacySatName 用于
 // 旧库推定：旧格式的自动名要还认得出是自动名，否则改格式那一刻它们会被钉成自定义名（见文件头）。
 function satOrbitText(f, legacy) {
   const pos = s(f.orbitPosition)
@@ -84,26 +84,26 @@ export function satAutoName(cfg) {
   if (!nm) return ''
   if (cfg && cfg.ngsoSat) return nm                // NGSO / 再生式：只报星名
   const f = (cfg && cfg.form) || {}
-  return [nm, s(f.frequencyBand), satOrbitText(f)].filter(Boolean).join(' · ')
+  return [nm, satOrbitText(f)].filter(Boolean).join(' · ')
 }
 
-// 旧版自动名「星名 · 频段 · 轨道」。只用于旧库推定：NGSO/再生式改规则（2026-08-15 星名单独成名）前、
-// 及 GSO 轨位改 °E/°W 折算（2026-08-17）前入库的自动名还是这个形状，同样算「没起过名字」，
-// 否则改规则那一刻它们会被一次性钉成自定义名。
-function satLegacyAutoName(cfg) {
+// 无 nameAuto 的旧库可能使用原始经度或折算后的 °E/°W。只认与条目参数一致的旧名。
+function matchesLegacySatName(cfg, name) {
   const nm = satName(cfg)
-  if (!nm) return ''
-  const f = (cfg && cfg.form) || {}
-  return [nm, s(f.frequencyBand), satOrbitText(f, true)].filter(Boolean).join(' · ')
+  if (!nm) return false
+  const f = cfg.form || {}
+  const band = s(f.frequencyBand)
+  return [satOrbitText(f, true), satOrbitText(f)].some(orbit =>
+    [nm, band, orbit].filter(Boolean).join(' · ') === name)
 }
 
 // 各库的自动名算法 + 无参数可用时的兜底名 + 旧库默认名的形状（含 syncAutoNames 加的 ' 2' 重名后缀）
 // 兜底名中英各备一份：它是纯界面语汇（不含任何参数），而自动名是数据、呈现层翻不到，只能生成时就出对语言。
 // legacy 正则一并收进英文形状——英文模式下建的库回到中文模式，那些名字同样算「没起过名字」。
 const KINDS = {
-  es: { name: (c) => esAutoName(c.form), fallback: ['地球站', 'Earth Station'], legacy: /^(默认|站型|地球站|Earth Station)(\d+)?( \d+)*$/, legacyName: (c) => esLegacyAutoName(c.form) },
+  es: { name: (c) => esAutoName(c.form), fallback: ['地球站', 'Earth Station'], legacy: /^(默认|站型|地球站|Earth Station)(\d+)?( \d+)*$/, matchesLegacy: (c, name) => name === s(esLegacyAutoName(c.form)) },
   carrier: { name: (c) => carrierAutoName(c.form), fallback: ['载波', 'Carrier'], legacy: /^(默认|配置|载波|基带|Carrier)(\d+)?( \d+)*$/ },
-  sat: { name: (c) => satAutoName(c), fallback: ['卫星', 'Satellite'], legacy: /^(默认卫星|卫星|Satellite)(\d+)?( \d+)*$/, legacyName: (c) => satLegacyAutoName(c) }
+  sat: { name: (c) => satAutoName(c), fallback: ['卫星', 'Satellite'], legacy: /^(默认卫星|卫星|Satellite)(\d+)?( \d+)*$/, matchesLegacy: matchesLegacySatName }
 }
 const fallbackOf = (kind) => byLang(...KINDS[kind].fallback)
 
@@ -126,13 +126,13 @@ export const autoNameOf = (kind, cfg) => {
 export const isAutoNamed = (kind, cfg) => !!(cfg && cfg.nameAuto && autoNameOf(kind, cfg))
 
 // 旧库条目（没存过 nameAuto）的一次性推定：名字还是历史默认名（「站型2」「默认」…），
-// 或者恰好就等于当前参数的自动名（含改规则前的旧版自动名形状，见 legacyName）——都说明它没被真正起过名字。
+// 或者恰好就等于当前参数的自动名（含改规则前的旧版自动名形状，见 matchesLegacy）——都说明它没被真正起过名字。
 export function legacyAutoFlag(kind, cfg) {
   const k = KINDS[kind]
   if (!k || !cfg) return false
   const nm = s(cfg.name)
   if (!nm) return true
-  return k.legacy.test(nm) || nm === autoNameOf(kind, cfg) || (!!k.legacyName && nm === s(k.legacyName(cfg)))
+  return k.legacy.test(nm) || nm === autoNameOf(kind, cfg) || (!!k.matchesLegacy && k.matchesLegacy(cfg, nm))
 }
 
 // 入库/载入时定标志位：存过的以存的为准，没存过的按历史默认名推定

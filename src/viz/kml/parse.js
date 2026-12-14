@@ -164,12 +164,18 @@ function containerMeta(el) {
   const ed = extData(el)
   const desc = kidText(el, 'description')
   const out = {}
+  if (ed.satsimBatch === '1' && ed.beamId && ed.antenna) {
+    out.beamId = ed.beamId
+    out.antName = ed.antenna
+    out.peakDb = numOr(ed.peakDb)
+    out.ctype = ed.contourType
+  }
   const lon = numOr(ed.satLon, numOr((/轨道位置[:：]\s*(-?\d+(?:\.\d+)?)/.exec(desc) || [])[1]))
   if (lon != null) out.lon = lon
   const band = ed.band || (/频段[:：]\s*([^\s　]+)/.exec(desc) || [])[1]
   if (band) out.band = String(band)
   const type = ed.type || (/类型[:：]\s*([^\s　]+)/.exec(desc) || [])[1]
-  if (type) out.type = /gt|g\s*\/\s*t/i.test(type) ? 'GT' : 'EIRP'
+  if (type) out.type = type === 'dB' ? 'dB' : /gt|g\s*\/\s*t/i.test(type) ? 'GT' : 'EIRP'
   return out
 }
 
@@ -203,10 +209,12 @@ export function parseKmlBeams(text) {
     const beamName = path.length ? path[path.length - 1] : (docName || '波束')
     const satName = path.length >= 2 ? path[path.length - 2] : (docName || beamName)
     const key = satName + ' ' + beamName
-    let b = buckets.get(key)
+    const group = meta.beamId ? JSON.stringify([satName, meta.antName, meta.beamId, beamName]) : key
+    let b = buckets.get(group)
     if (!b) {
       b = { satName, beamName, lon: meta.lon != null ? meta.lon : null, band: meta.band || '', type: meta.type || 'EIRP', bore: [], contours: [] }
-      buckets.set(key, b)
+      if (meta.beamId) Object.assign(b, { antName: meta.antName, beamId: meta.beamId, peakDb: meta.peakDb, ctype: meta.ctype, type: 'dB' })
+      buckets.set(group, b)
     } else if (b.lon == null && meta.lon != null) b.lon = meta.lon
     return b
   }
@@ -214,12 +222,22 @@ export function parseKmlBeams(text) {
   const visitPlacemark = (pm, path, meta) => {
     const polyEls = els(pm, 'Polygon')
     const pointEls = els(pm, 'Point')
-    if (!polyEls.length && !pointEls.length) return
+    const lineEls = meta.beamId ? els(pm, 'LineString') : []
+    if (!polyEls.length && !pointEls.length && !lineEls.length) return
     const b = bucketFor(path, meta)
     for (const pt of pointEls) {
       const coordsEl = firstEl(pt, 'coordinates')
       const p = coordsEl ? parseCoords(coordsEl.textContent) : []
       if (p.length) b.bore.push(p[0])
+    }
+    if (lineEls.length) {
+      const p = []
+      for (const line of lineEls) {
+        const pts = parseCoords(textOf(line, 'coordinates'))
+        if (p.length && pts.length && Math.abs(p.at(-1)[0] - pts[0][0]) === 360 && p.at(-1)[1] === pts[0][1]) pts.shift()
+        for (const pt of pts) p.push(pt)
+      }
+      if (p.length >= 2) b.contours.push({ g: gainOf(pm), p })
     }
     if (!polyEls.length) return
     const g = gainOf(pm)

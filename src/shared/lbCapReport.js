@@ -10,20 +10,13 @@
 //   ② 明细只列【列入且算出结果】的链路——未列入 / 计算失败的只在「汇总范围」里报编号，不进账；
 //   ③ 链路编号用导出流程给的全篇 #N（noOf），与总报告、SLA 报告同一套编号；
 //   ④ 纯数字：定义与计算式可以成段写（报告是交付文档不是界面），但不出「达标 / 受限」一类文字判定（见仓库根 CLAUDE.md）。
-import { labelBundle, schemeOf, schemeName, schemeSub, defaultDocInfo, translate } from './lbReport.js'
+import { reportSubject, labelBundle, schemeOf, schemeName, schemeSub, defaultDocInfo, translate } from './lbReport.js'
 import { CAP_PBW, CAP_DEC, capUnits, capFx, capReportBlock, capMembersText } from './lbCapacity.js'
 
-/** 报告名：与弹窗同名（「容量汇总」），前缀卫星与频段 */
-export function capReportTitle(satName, band, lang) {
+/** 报告名：与弹窗同名（「容量汇总」），前缀为卫星名 */
+export function capReportTitle(satName, _band, lang) {
   const en = lang === 'en'
-  const sat = String(satName || '').trim()
-  const bd = String(band || '').trim()
-  if (en) {
-    const head = [sat && sat + ' Satellite', bd && bd + '-Band'].filter(Boolean).join(' ')
-    return (head ? head + ' ' : 'Satellite ') + 'Capacity Summary'
-  }
-  const head = [sat && sat + ' 卫星', bd && bd + ' 频段'].filter(Boolean).join(' ')
-  return (head || '卫星') + '容量汇总'
+  return reportSubject(satName, lang) + (en ? 'Capacity Summary' : '容量汇总')
 }
 
 // 这份报告自己的章名与栏名（按 lang 出好随模型走）。再生式的分组是「模块 × 卫星」不是转发器，章名随之换说法

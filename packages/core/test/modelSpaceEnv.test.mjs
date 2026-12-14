@@ -371,7 +371,7 @@ t('太阳被地球挡住的系数：正对太阳 1、太阳在地球正背后 0�
 // ───────────── ⑥ 设置口径 ─────────────
 t('出厂：总开关另存（缺省关）；晨昏线以外都勾；数值都在滑块范围内；月球放大倍数 = 日面的放大口径', () => {
   const d = FX.SPACE_DEF
-  assert.deepEqual([d.stars, d.atmo, d.sun, d.moon, d.img, d.night, d.line], [true, true, true, true, true, true, false])
+  assert.deepEqual([d.stars, d.atmo, d.sun, d.moon, d.night, d.line], [true, true, true, true, true, false])
   assert.equal(d.planets, true)
   assert.equal(d.moonScale, FX.MOON_SCALE_DEF)
   near(d.moonScale, 0.008 / 0.00465, 0.05, '日面 SUN_R_VIS / SUN_R_TRUE')
@@ -382,7 +382,7 @@ t('出厂：总开关另存（缺省关）；晨昏线以外都勾；数值都�
 t('新存档：逐字段合并、类型不对的保留出厂值、数值夹进滑块范围、颜色只认 #rrggbb', () => {
   const r = FX.spaceFromSaved({ spaceOn: true, space: { stars: false, starGain: 9, nightOpacity: -1, nightColor: 'red', lineColor: '#ABCDEF', line: 'yes', img: false, moonScale: 99 } })
   assert.equal(r.on, true)
-  assert.equal(r.space.stars, false); assert.equal(r.space.img, false)
+  assert.equal(r.space.stars, false); assert.ok(!('img' in r.space))
   assert.equal(r.space.starGain, 2); assert.equal(r.space.nightOpacity, 0)
   assert.equal(r.space.nightColor, FX.SPACE_DEF.nightColor); assert.equal(r.space.lineColor, '#abcdef')
   assert.equal(r.space.line, false)   // 'yes' 不是布尔 → 出厂值
@@ -396,27 +396,26 @@ t('老存档迁移：termOn=true → 总开关开、晨昏线（旧夜区遮罩 
   // 旧版只开夜区遮罩：晨昏线勾上、阴影照搬、线透明度 0（只剩阴影）；晨昏效果（柔和过渡带 + 卫星按日照明暗）不勾
   const a = FX.spaceFromSaved({ termOn: true, termNight: true, termLine: false, termStyle: { nightColor: '#0A1120', nightOpacity: 0.42, lineColor: '#ffd27a', lineWidth: 2, lineOpacity: 0.5 } })
   assert.equal(a.on, true)
-  assert.deepEqual([a.space.stars, a.space.atmo, a.space.sun, a.space.moon, a.space.img, a.space.night, a.space.line], [false, false, false, false, false, false, true])
+  assert.deepEqual([a.space.stars, a.space.atmo, a.space.sun, a.space.moon, a.space.night, a.space.line], [false, false, false, false, false, true])
   assert.equal(a.space.planets, false)
   assert.equal(a.space.shadeColor, '#0a1120'); assert.equal(a.space.shadeOpacity, 0.42); assert.equal(a.space.lineWidth, 2); assert.equal(a.space.lineOpacity, 0)
   assert.equal(a.space.nightColor, FX.SPACE_DEF.nightColor); assert.equal(a.space.nightOpacity, FX.SPACE_DEF.nightOpacity)   // 晨昏效果的样式不受旧遮罩牵连
   // 老存档缺 termNight / termLine（老版本的缺省都是开）：线 + 阴影都在
   const b = FX.spaceFromSaved({ termOn: true })
-  assert.deepEqual([b.space.night, b.space.line, b.space.stars, b.space.img], [false, true, false, false])
+  assert.deepEqual([b.space.night, b.space.line, b.space.stars], [false, true, false])
   assert.equal(b.space.shadeOpacity, FX.SPACE_DEF.shadeOpacity); assert.equal(b.space.lineOpacity, FX.SPACE_DEF.lineOpacity)
   // 旧版只开分界线：阴影强度 0（只剩线），越界的旧透明度夹进滑块范围
   const d = FX.spaceFromSaved({ termOn: true, termNight: false, termStyle: { nightOpacity: 3, lineOpacity: 0.6 } })
   assert.equal(d.space.shadeOpacity, 0); assert.equal(d.space.lineOpacity, 0.6)
   const c = FX.spaceFromSaved({ termOn: false, termNight: false, termStyle: { nightOpacity: 0.1 } })
   assert.equal(c.on, false); assert.deepEqual(c.space, { ...FX.SPACE_DEF })
-  // 影像底图并进宇宙空间：旧 imagery.on=true → 总开关开、只勾地球影像（星空 / 大气 / 太阳 / 晨昏不上屏）
-  const e = FX.spaceFromSaved({ imagery: { on: true, k: 'bm8k', bright: 0.8 } })
-  assert.equal(e.on, true)
-  assert.deepEqual([e.space.stars, e.space.atmo, e.space.sun, e.space.moon, e.space.img, e.space.night, e.space.line], [false, false, false, false, true, false, false])
-  const f = FX.spaceFromSaved({ termOn: true, imagery: { on: true } })
-  assert.deepEqual([f.on, f.space.img, f.space.line, f.space.night], [true, true, true, false])
-  assert.equal(FX.spaceFromSaved({ imagery: { on: false } }).on, false)
-  // 新旧都在：以新的为准（新存档里影像归 space.img，旧 imagery.on 不再参与）
+  assert.equal(FX.spaceFromSaved({ imagery: { on: true } }), null)
+  assert.equal(FX.spaceFromSaved({ termOn: true, imagery: { on: true } }).space.line, true)
+  assert.equal(FX.savedImageryOn({ imagery: { on: true }, spaceOn: false, space: {} }), true)
+  assert.equal(FX.savedImageryOn({ imagery: { on: false }, spaceOn: true, space: {} }), false)
+  assert.equal(FX.savedImageryOn({ spaceOn: true, space: { img: true } }), true)
+  assert.equal(FX.savedImageryOn({ spaceOn: false, space: { img: true } }), false)
+  assert.equal(FX.savedImageryOn({ spaceOn: true, space: { img: false } }), false)
   assert.equal(FX.spaceFromSaved({ termOn: true, spaceOn: false, space: { stars: true } }).on, false)
   assert.equal(FX.spaceFromSaved({ imagery: { on: true }, spaceOn: false, space: { img: true } }).on, false)
 })

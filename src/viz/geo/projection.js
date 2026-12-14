@@ -265,7 +265,8 @@ export function makeProjection(kind, lon0, opts) {
     // 图廓（地球在这张平面上的外轮廓）单独一条出口，走细精度那份实例。
     // ★ 别拿 path({type:'Sphere'}) 画图廓：那份实例的精度是按地物的代价定的，图廓在它那里只有几十段折线。
     spherePath: (target) => { geoPath(d3s, target)({ type: 'Sphere' }); return target },
-    graticule: (step) => geoGraticule().step([step, step]).stepMinor([step, step])
+    // 仅生成主网。小数步长时 d3 的次网取模会有舍入误差，导致部分经纬线重复描边。
+    graticule: (step) => geoGraticule().stepMajor([step, step]).extentMinor([[0, 0], [0, 0]])
   }
 }
 

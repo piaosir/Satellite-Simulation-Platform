@@ -4,6 +4,7 @@
 // 方位等距 / 阿尔伯斯的自动间隔按视图比例定、经纬网按平面缓存且只描图框里那几段、经度标注不出 [−180°, 360°]（2026-10-08 深度排查 #23 / #45）。
 // 运行：npm test -- videoGeoFrame
 import { autoGeoStep, minorGeoStep, fmtGeoTick, edgeCrossings, geoFrameLayout, geoFrameMargins, drawGeoFrame, thinGeoLabels, graticuleOf, traceGraticule } from '../../../src/viz/geo/geoFrame.js'
+import { GRID_STEPS, gridSpacing, gridLatitudes, savedGridSettings } from '../../../src/viz/geo/borderStyle.js'
 import { makeProjection } from '../../../src/viz/geo/projection.js'
 
 let pass = 0, fail = 0
@@ -94,7 +95,10 @@ function viewOf(pj, stageW, stageH, W, H, zoom = 1, panX = 0, panY = 0) {
   const pj = makeProjection('equirect', -180)
   const W = 1920, H = 1080
   const ctx = fakeCtx()
+  let strokes = 0
+  ctx.stroke = () => { strokes++ }
   const area = drawGeoFrame(ctx, W, H, viewOf(pj, 1600, 900, W, H), { step: 0, fmt: 'num', theme: 'light', lines: true }, { size: 1 }, (zh) => zh)
+  ok('⑥ 旧档即使带 lines 也只画图框，不再画第二层网格', strokes === 0)
   ok('⑥ 返回图框内区且在画面内', area && area.x > 0 && area.y >= 0 && area.x + area.w < W && area.y + area.h < H)
   ok('⑥ 轴标题：东经（°）/ 北纬（°）', ctx.texts.includes('东经（°）') && ctx.texts.includes('北纬（°）'))
   ok('⑥ 标注落笔（含 0.00）', ctx.texts.includes('0.00'))
@@ -126,29 +130,44 @@ function viewOf(pj, stageW, stageH, W, H, zoom = 1, panX = 0, panY = 0) {
 // ⑧ 档位存储（stores/mapCrs）：出厂开、逐项合并、认不得的值留原值、出厂表不被改到；读回旧存档按 MAP_CRS_REV 迁
 {
   const { mapCrs, setMapCrs, restoreMapCrs, MAP_CRS_DEF, MAP_CRS_REV, frameThemeOf } = await import('../../../src/stores/mapCrs.js')
-  ok('⑧ 出厂：开、自动间隔、SATSOFT 标注、跟随外观、带网格线', JSON.stringify(mapCrs.frame) === JSON.stringify({ on: true, step: 0, fmt: 'num', theme: 'auto', lines: true }))
+  ok('⑧ 图框只存开关、标注和底色', JSON.stringify(mapCrs.frame) === JSON.stringify({ on: true, fmt: 'num', theme: 'auto' }))
+  ok('⑧ 旧档优先沿用自定义经纬网，保留关闭状态', JSON.stringify(savedGridSettings({ gridStep: 10, gridOn: false }, { step: 30, lines: true })) === '{"gridStep":10,"gridOn":false}')
+  ok('⑧ 经纬网为默认间隔时沿用旧图框手选值', savedGridSettings({ gridStep: 15 }, { step: 20 }).gridStep === 20)
+  ok('⑧ 保留自动档，非法间隔回退到默认值', savedGridSettings({ gridStep: 0 }, { step: 20 }).gridStep === 0 && savedGridSettings({ gridStep: -1 }, { step: 666 }).gridStep === 15)
+  ok('⑧ 自动档随比例尺变密，固定档不随缩放改变', gridSpacing(0, 2) > gridSpacing(0, 20) && GRID_STEPS.every(s => gridSpacing(s, 2) === s && gridSpacing(s, 200) === s))
+  const pj = makeProjection('equirect', -30)
+  for (const step of GRID_STEPS) {
+    const L = geoFrameLayout(1600, 900, viewOf(pj, 1600, 900, 1600, 900), { step }, 12)
+    const ticks = L.ticks.l.filter(q => q.major && Math.abs(q.v) < 90).map(q => q.v).sort((a, b) => a - b)
+    ok('⑧ 底图纬线与图框主刻度一致 ' + step + '°', JSON.stringify(ticks) === JSON.stringify(gridLatitudes(step)))
+  }
+  const projected = makeProjection('robinson', -30)
+  for (const step of [0.1, 0.2, 20, 60]) {
+    const coords = projected.graticule(step)().coordinates
+    ok('⑧ 曲线投影仅一层经纬网 ' + step + '°', coords.length === 360 / step + gridLatitudes(step).length)
+  }
   ok('⑧ 跟随外观按当前外观解析；手选的浅 / 深色不跟', frameThemeOf('auto', 'dark') === 'dark' && frameThemeOf('auto', 'light') === 'light' && frameThemeOf('light', 'dark') === 'light' && frameThemeOf('dark', 'light') === 'dark')
   setMapCrs({ frame: { on: false, fmt: 'hemi' } })
-  ok('⑧ 只给两项：其余保持', mapCrs.frame.on === false && mapCrs.frame.fmt === 'hemi' && mapCrs.frame.step === 0 && mapCrs.frame.theme === 'auto' && mapCrs.frame.lines === true)
+  ok('⑧ 只给两项：其余保持', mapCrs.frame.on === false && mapCrs.frame.fmt === 'hemi' && mapCrs.frame.theme === 'auto')
   setMapCrs({ frame: { step: 'x', fmt: 'deg', theme: 'red', lines: 'no', on: 1 } })
-  ok('⑧ 坏值一律留原值', mapCrs.frame.on === false && mapCrs.frame.step === 0 && mapCrs.frame.fmt === 'hemi' && mapCrs.frame.theme === 'auto' && mapCrs.frame.lines === true)
+  ok('⑧ 坏值一律留原值', mapCrs.frame.on === false && mapCrs.frame.fmt === 'hemi' && mapCrs.frame.theme === 'auto')
   setMapCrs({ frame: { step: 30, theme: 'dark', lines: false } })
-  ok('⑧ 合法值收下', mapCrs.frame.step === 30 && mapCrs.frame.theme === 'dark' && mapCrs.frame.lines === false)
+  ok('⑧ 只收底色，旧的网格参数不再写入图框', mapCrs.frame.theme === 'dark' && !('step' in mapCrs.frame) && !('lines' in mapCrs.frame))
   setMapCrs({ datum: 'wgs84' })
-  ok('⑧ 存档里没有 frame 键（旧档）：图框档不动', mapCrs.frame.step === 30 && mapCrs.frame.on === false)
+  ok('⑧ 存档里没有 frame 键（旧档）：图框档不动', mapCrs.frame.theme === 'dark' && mapCrs.frame.on === false)
   setMapCrs(MAP_CRS_DEF)
-  ok('⑧ 恢复出厂：回到开；出厂表本身没被改', mapCrs.frame.on === true && mapCrs.frame.step === 0 && MAP_CRS_DEF.frame.on === true && mapCrs.frame !== MAP_CRS_DEF.frame)
+  ok('⑧ 恢复出厂：回到开；出厂表本身没被改', mapCrs.frame.on === true && MAP_CRS_DEF.frame.on === true && mapCrs.frame !== MAP_CRS_DEF.frame)
   // 读回视图快照：出厂改开之前存的（无 rev）里那个 on 是旧出厂值顺手存下来的 → 不认、留新出厂值，其余项照收；带 rev 的照存档
   restoreMapCrs({ datum: 'wgs84', frame: { on: false, step: 15, fmt: 'hemi', theme: 'dark', lines: false } })
-  ok('⑧ 旧存档（无 rev）：开关与底色按新出厂值，其余项照收', mapCrs.frame.on === true && mapCrs.frame.step === 15 && mapCrs.frame.fmt === 'hemi' && mapCrs.frame.theme === 'auto' && mapCrs.frame.lines === false)
+  ok('⑧ 旧存档（无 rev）：开关与底色按新出厂值，其余项照收', mapCrs.frame.on === true && mapCrs.frame.fmt === 'hemi' && mapCrs.frame.theme === 'auto' && !('lines' in mapCrs.frame))
   restoreMapCrs({ rev: 1, frame: { on: false, theme: 'light' } })
   ok('⑧ rev 1 存档：开关照收，底色（旧出厂浅色）按新出厂「跟随外观」', mapCrs.frame.on === false && mapCrs.frame.theme === 'auto')
   restoreMapCrs({ rev: MAP_CRS_REV, frame: { on: true, theme: 'light' } })
   ok('⑧ 新存档：手选的浅色照收', mapCrs.frame.theme === 'light')
   restoreMapCrs({ rev: MAP_CRS_REV, frame: { on: false } })
-  ok('⑧ 新存档（带 rev）：用户关掉的照关', mapCrs.frame.on === false && mapCrs.frame.step === 15)
+  ok('⑧ 新存档（带 rev）：用户关掉的照关', mapCrs.frame.on === false && mapCrs.frame.fmt === 'hemi')
   restoreMapCrs({ lon0: -30 })
-  ok('⑧ 更早的存档（没有 frame 键）：图框档不动', mapCrs.frame.on === false && mapCrs.frame.step === 15)
+  ok('⑧ 更早的存档（没有 frame 键）：图框档不动', mapCrs.frame.on === false && mapCrs.frame.fmt === 'hemi')
   setMapCrs(MAP_CRS_DEF)
 }
 
@@ -250,7 +269,7 @@ function viewOf(pj, stageW, stageH, W, H, zoom = 1, panX = 0, panY = 0) {
   const draws = []
   for (let i = 0; i < 4; i++) {
     const c = opsCtx()
-    drawGeoFrame(c, cw, ch, { pj, k: b, tx: cw / 2 - 180 * b + i * 37, ty: ch / 2 - 180 * b - i * 11, crop: { x: 0, y: 0, w: cw, h: ch } }, { step: 2, fmt: 'num', lines: true }, { fsA: 12, lw: 1, cache: { key: '', pj: null, L: null } }, (z) => z)
+    traceGraticule(c, graticuleOf(pj, 2), b, cw / 2 - 180 * b + i * 37, ch / 2 - 180 * b - i * 11, { x: 0, y: 0, w: cw, h: ch }, 4, 1)
     draws.push(c.ops)
   }
   const G = graticuleOf(pj, 2)

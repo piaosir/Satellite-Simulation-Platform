@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { useLbReport } from '../../../src/shared/useLbReport.js'
 import { buildCapModel, CAP_PBW } from '../../../src/shared/lbCapacity.js'
-import { pinReportTitle, resolveReportTitle } from '../../../src/shared/lbReport.js'
+import { pinReportTitle, resolveReportTitle, reportTitle, reportTitlePinKey } from '../../../src/shared/lbReport.js'
 import { reportDiagnosticTranslator, localizeReportLinkDiagnostics, reportClassification } from '../../../src/shared/lbReportDiagnostics.js'
 import { createRequire } from 'node:module'
 
@@ -79,8 +79,17 @@ assert.equal(errors.length, 0)
 assert.deepEqual(source, { linkmargin: '3.125', allocBandwidthResult: '1200', capacityResult: '2400' })
 
 // A custom title in one language must not leak into the other language.
-const zhTitle = 'SAT-A 卫星 Ku 频段链路预算报告'
-const enTitle = 'SAT-A Satellite Ku Band Link Budget Report'
+const zhTitle = reportTitle('SAT-A', 'Ku', 'zh')
+const enTitle = reportTitle('SAT-A', 'Ku', 'en')
+assert.equal(zhTitle, 'SAT-A 卫星链路预算报告')
+assert.equal(enTitle, 'SAT-A Satellite Link Budget Report')
+const kuKey = reportTitlePinKey(zhTitle, 'SAT-A', 'Ku', 'zh')
+const kaKey = reportTitlePinKey(zhTitle, 'SAT-A', 'Ka', 'zh')
+const oldPins = pinReportTitle(null, 'SAT-A 卫星 Ku 频段链路预算报告', '客户 Ku 方案')
+assert.equal(resolveReportTitle(oldPins, zhTitle, kuKey), '客户 Ku 方案')
+assert.equal(resolveReportTitle(oldPins, zhTitle, kaKey), zhTitle)
+assert.equal(resolveReportTitle(pinReportTitle(oldPins, zhTitle, zhTitle, kuKey), zhTitle, kuKey), zhTitle)
+assert.equal(reportTitlePinKey(enTitle, 'SAT-A', 'Ku', 'en'), 'SAT-A Satellite Ku-Band Link Budget Report')
 let pins = pinReportTitle(null, zhTitle, '客户甲方案')
 assert.equal(resolveReportTitle(pins, enTitle), enTitle)
 pins = pinReportTitle(pins, enTitle, 'Customer A solution')

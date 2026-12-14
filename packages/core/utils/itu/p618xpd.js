@@ -56,7 +56,8 @@ function rainXpd(Ap, f, tau, el, p, rainCtx) {
 
 // 旧接口 Infinity 仅作为干扰功率和中的缺省项；对外使用 rainXpd 的数值与状态。
 function calculateRainXPD_P618_14(Ap, f, tau, el, p, rainCtx) {
-  return rainXpd(Ap, f, tau, el, p, rainCtx).XPD ?? Infinity;
+  const out = rainXpd(Ap, f, tau, el, p, rainCtx);
+  return out.status === 'clear' ? Infinity : out.XPD;
 }
 
 module.exports = { calculatePolarizationAngle, rainAttenAt6GHz, calculateRainXPD_P618_14, rainXpd, xpdTerms };

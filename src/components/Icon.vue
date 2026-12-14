@@ -4,6 +4,20 @@ import satellite from '../assets/coverage-satellite.svg'
 // 用法：<Icon name="check" :size="16" />；颜色跟随 currentColor，全软件不再使用 ▾✓▤ 等文本字符做图标。
 // 新增图标：从 lucide.dev 复制该图标 <svg> 的内部标记粘到 ICONS 表即可。
 const ICONS = {
+  // 对地观测卫星：双翼、星下成像范围与地表弧线。小尺寸下用实色区分太阳翼和仪器舱。
+  'satellite-image': `
+    <g transform="translate(10.9 6.8) rotate(-17)">
+      <path d="M-5 0H-2.5M2.5 0H5" stroke-width="1.65"/>
+      <g fill="currentColor" stroke="none">
+        <path d="M-10.5-1.5q0-1 1-1h1.7v5h-1.7q-1 0-1-1Zm3.5-1h2.6v5H-7Zm11.4 0H7v5H4.4Zm3.4 0h1.7q1 0 1 1v3q0 1-1 1H7.8Z"/>
+        <rect x="-2.7" y="-3.4" width="5.4" height="6.8" rx="1.2"/>
+      </g>
+      <path d="M-1 4.8H1" stroke-width="1.45"/>
+    </g>
+    <path d="M12.5 12.4 8 18.7Q14 17 20 20Z" stroke="none" fill="currentColor" opacity=".28"/>
+    <path d="m11.3 14-3.2 4.5m6.5-5.2 5 6" stroke-width="1.45"/>
+    <path d="M2 21.4a17 17 0 0 1 20 0" stroke-width="2.1"/>
+  `,
   'chevron-down': '<path d="m6 9 6 6 6-6"/>',
   'chevron-up': '<path d="m18 15-6-6-6 6"/>',
   'chevron-right': '<path d="m9 18 6-6-6-6"/>',

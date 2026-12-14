@@ -326,6 +326,10 @@ for (const d of ['10m', '50m', '110m']) {
   const mtm = seg(SCENE, 'function makeTileMesh', 'function dropTileMesh')
   const tg = seg(SCENE, 'function tileGeometry', 'function makeTileMesh')
   const tt = seg(SCENE, 'function tileTexture', 'const geoCache')
+  ok('细节瓦片只着色，分带填充与背面遮挡共用底球深度',
+    !mtm.includes('polygonOffset') && mtm.includes('if (z > imgBaseZ)') &&
+    mtm.includes('mat.depthWrite = false') && mtm.includes('mat.depthTest = false') &&
+    mtm.includes('m.renderOrder = z') && SCENE.includes('baseGroup.renderOrder = -2') && SCENE.includes('tileGroup.renderOrder = -1'))
   ok('⑥ makeTileMesh 走 tileClip 并对 null 跳过', /tileClip\(/.test(mtm) && /if \(!q\) return null/.test(mtm))
   ok('⑥ 几何按裁过的跨度建（不再用整片 b.span）',
     /tileGeometry\(z, r, q\.spanX, q\.spanY\)/.test(mtm) && /spanX \* Math\.PI \/ 180/.test(tg) && /spanY \* Math\.PI \/ 180/.test(tg))

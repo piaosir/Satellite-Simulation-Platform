@@ -1,18 +1,5 @@
-// 资源库卫星编辑器：换条目不许套频段预设（2026-10-16 体检 #1）。运行：npm test -- lbSatPanelBand
-//
-// 现象：资源库里从 Ku 条目点到 C 条目，C 的手填频率被改成频段预设 6.15 / 3.95 GHz，约 0.5 s 后落盘，
-// 所有引用它的配置都按预设频率算 FSL / 增益 / 雨衰；点回 Ku，Ku 也被改。根因两层：
-//   ① 三窗库编辑器没加 :key —— 同一组件实例换了 form；
-//   ② 频段 watcher 只盯 form.frequencyBand —— 把「换了一份表单」当成「改了频段」。
-// 两道一起验：
-//   · 静态：三窗库编辑器标签带 :key="cfg.id"；
-//   · 真组件挂载：GSO / NGSO / 再生式三个面板的 <script setup> 原样编译，按 LbLibrary 的结构挂上去——
-//     不加 key（同一实例换 form）也不许套预设；加 key 换条目照样不套；库从盘上重载成新对象（同 id、
-//     组件不重建、form 换了身份）不套；同一份表单里改频段照旧套预设（功能本身不能丢）。
-//
-// 挂载办法：@vue/compiler-sfc 只编 <script setup>（不编模板，渲染函数换成空的——这里验的是脚本里的 watcher），
-// import 改写成本测试给的模块表：vue → @vue/runtime-core（与下面的无 DOM 渲染器同一实例）、频段预设用真文件，
-// 联网 / IPC / 组件类依赖给桩，其余纯模块照真文件加载。
+// 资源库卫星编辑器：四窗字段、旧库频段与手填频率。运行 npm test -- lbSatPanelBand
+import { satelliteBand } from '../../../src/shared/lbSatBand.js'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -30,6 +17,12 @@ function ok(name, cond, extra) {
   cond ? pass++ : fail++
 }
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
+
+for (const file of ['linkbudget/params', 'ngso/ngsoParams', 'regen/regenParams', 'e2e/e2eParams']) {
+  const { SAT_FIELDS } = await import('../../../src/' + file + '.js')
+  ok(file + ' 卫星库无旧选项', !SAT_FIELDS.some(f => ['rainXpdMode', 'frequencyBand', 'art21Date', 'art21Res147'].includes(f.key)))
+  if (file === 'linkbudget/params') ok('GSO 轨位为主参数', SAT_FIELDS.find(f => f.key === 'orbitPosition')?.hero)
+}
 
 // —— ① 静态：三窗库编辑器带 :key="cfg.id" ——
 for (const [win, tag] of [
@@ -92,16 +85,16 @@ const POOL_STUB = { ensureSearchPool: async () => ({ all: [], customNames: [] })
 const GEO_SLOT_STUB = { fmtGeoSlot: () => '', geoSlotOfOmm: () => '', geoSlotOfSatrec: () => '', geoLonAtEpoch: () => null, isGeoSatrec: () => false }
 const PANELS = [
   {
-    name: 'GSO SatellitePanel', file: 'src/linkbudget/SatellitePanel.vue', presets: 'src/linkbudget/satPresets.js', stubs: {},
+    name: 'GSO SatellitePanel', file: 'src/linkbudget/SatellitePanel.vue', stubs: {},
     props: (c) => ({ form: c.form, fields: [], satTree: [], sel: c.grd, localFolder: 'lb:' + c.id })
   },
   {
-    name: 'NGSO NgsoSatellitePanel', file: 'src/ngso/NgsoSatellitePanel.vue', presets: 'src/ngso/satPresets.js',
+    name: 'NGSO NgsoSatellitePanel', file: 'src/ngso/NgsoSatellitePanel.vue',
     stubs: { './satSearchPool.js': POOL_STUB, '../shared/geoSlot.js': GEO_SLOT_STUB },
     props: (c) => ({ form: c.form, fields: [], satTree: [], ngsoSat: c.ngsoSat, showTree: true, showSearch: true })
   },
   {
-    name: '再生式 RegenSatPanel', file: 'src/regen/RegenSatPanel.vue', presets: 'src/ngso/satPresets.js',
+    name: '再生式 RegenSatPanel', file: 'src/regen/RegenSatPanel.vue',
     stubs: { '../ngso/satSearchPool.js': POOL_STUB, '../shared/geoSlot.js': GEO_SLOT_STUB },
     props: (c) => ({ form: c.form, fields: [], ngsoSat: c.ngsoSat, satTree: [] })
   }
@@ -123,7 +116,6 @@ const freqOf = (c) => `${c.form.centerFrequency}/${c.form.rxCenterFrequency}`
 
 for (const P of PANELS) {
   const Panel = await loadPanel(P.file, P.stubs)
-  const { BAND_FREQ } = await import(pathToFileURL(join(ROOT, P.presets)).href)
   // 父组件 = LbLibrary 的骨架：v-if="selected" 里 <slot :cfg="selected" />；keyed 决定插槽内容带不带 :key
   const mount = (sats, selId, keyed) => {
     let made = 0
@@ -142,7 +134,7 @@ for (const P of PANELS) {
     return { app, made: () => made }
   }
 
-  // a. 不加 key（故障现场的组件结构）：同一实例换 form，watcher 自己也不许套预设
+  // a. 不加 key（故障现场的组件结构）：同一实例换 form，手填频率不变
   {
     const sats = mkSats(), selId = ref('sat1')
     const m = mount(sats, selId, false)
@@ -153,11 +145,11 @@ for (const P of PANELS) {
     ok(`${P.name}：再点回 Ku 条目，手填频率不动`, freqOf(sats[0]) === '14.0/12.25', freqOf(sats[0]))
     ok(`${P.name}：确是同一实例在换 form（复现故障结构）`, m.made() === 1, '实例数 ' + m.made())
     sats[0].form.frequencyBand = 'Ka'; await tick()
-    ok(`${P.name}：同一份表单里改频段照旧套预设`, freqOf(sats[0]) === `${BAND_FREQ.Ka.up}/${BAND_FREQ.Ka.dn}`, freqOf(sats[0]))
+    ok(`${P.name}：旧频段变化不改手填频率`, freqOf(sats[0]) === '14.0/12.25', freqOf(sats[0]))
     m.app.unmount()
   }
 
-  // b. 加 key（三窗现行结构）：换条目即重建；新实例的 watcher 照常工作
+  // b. 加 key（三窗现行结构）：换条目即重建
   {
     const sats = mkSats(), selId = ref('sat1')
     const m = mount(sats, selId, true)
@@ -165,7 +157,7 @@ for (const P of PANELS) {
     selId.value = 'sat2'; await tick()
     ok(`${P.name}（:key）：换到 C 条目即重建、手填频率不动`, m.made() === 2 && freqOf(sats[1]) === '5.925/3.7', `实例数 ${m.made()} · ${freqOf(sats[1])}`)
     sats[1].form.frequencyBand = 'Ku'; await tick()
-    ok(`${P.name}（:key）：新实例上改频段套预设`, freqOf(sats[1]) === `${BAND_FREQ.Ku.up}/${BAND_FREQ.Ku.dn}`, freqOf(sats[1]))
+    ok(`${P.name}（:key）：重建后仍按实际频率识别 C 频段`, freqOf(sats[1]) === '5.925/3.7' && satelliteBand(sats[1].form) === 'C', freqOf(sats[1]))
     // 库从盘上重载（applyLibrary 整组换成新对象，id 不变）：组件不重建、form 换了身份，频段也不同——不是用户改频段
     sats.splice(0, sats.length, ...mkSats().map((c) => (c.id === 'sat2' ? { ...c, form: { frequencyBand: 'Ka', centerFrequency: '27.8', rxCenterFrequency: '17.9' } } : c)))
     await tick()
