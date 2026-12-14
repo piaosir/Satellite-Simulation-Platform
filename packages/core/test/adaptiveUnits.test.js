@@ -126,60 +126,30 @@ console.log('=== 显示单位自适应测试 ===\n');
   }
   ok('显示串与机读 num 逐格一致', !bad, bad || `${checked} 格全对`);
 
-  // ⑦ 工况对照段（晴空 / 降雨 / 雨致代价）——引擎只算降雨一档，晴空档由 builder 按 dB 反推。
-  // 用构造数据精确核对：上行只加雨衰，下行加雨衰 + G/T 劣化，合成以引擎的 carrierTotalCN 为锚、
-  // 只叠加并联式算出的增量（直接拿并联绝对值会与引擎差个舍入尾数，无雨时显示成假台阶 −0.01）。
+  // ⑦ 工作点保持 EIRP 与等效 C/I。晴空传播增量只作用于热噪声项。
   {
-    const par = (a, bb) => -10 * Math.log10(Math.pow(10, -a / 10) + Math.pow(10, -bb / 10));
-    // 下行功率链字段要配齐：GEO 构建器要靠它们反解「转嫁到下行的上行残余雨衰」
-    // （dnResidualRain = 下行热噪声C/N − G/T劣化 − 下行C/N − 下行干扰损失）。缺字段时 null 按 0 参与
-    // 算术，会反解出一个上百 dB 的假残余量。此处配成残余量恰为 0 的一组。
-    const segsW = buildWaterfallSegments({
-      results: {
-        linkmargin: '3.00', thresholdCN: '4.50', RXnoiseBW: '65.00',
-        uplinkCN: '12.00', downlinkCN: '10.00', carrierTotalCN: '7.50',
-        uplinkRainAttenuation: '3.50', downlinkRainAttenuationResult: '7.60',
-        gOverTdegradationResult: '2.90',
-        uplinkPowerRatioResult: '10', downlinkPowerRatioResult: '20',  // 下行主导 → 下行降雨衰减/劣化计入
-        transponderOutputEIRP: '50.00', downlinkFSLResult: '206.00', gOverTeResult: '12.90',
-        downlinkInterferenceLossResult: '0.00'
-      },
-      lang: 'zh', orbitType: 'GEO', adaptUnits: true
-    });
-    const w = segsW.find((s) => s.id === 'weather');
-    const row = (label) => w && w.rows.find((x) => x.key === label);
-    ok('工况对照段存在且为双列', !!w && w.cols === 2 && w.heads.join('/') === '晴空/降雨',
-      w && w.cols + ' 列 ' + (w.heads || []).join('/'));
+    const par = (...db) => -10 * Math.log10(db.reduce((sum, n) => sum + 10 ** (-n / 10), 0));
+    const sample = {
+      linkmargin: 3, RXnoiseBW: 65, uplinkThermalCN: 12, downlinkThermalCN: 10,
+      uplinkCN: par(12, 14), downlinkCN: par(10, 20), carrierTotalCN: par(12, 14, 10, 20, 22),
+      uplinkInterferenceCN: 14, downlinkInterferenceCN: 20, islHopsResult: 1, islCascadeCNResult: 22,
+      uplinkClearGasResult: .5, uplinkTotalAttenuationResult: 4,
+      downlinkClearGasResult: .4, downlinkAppliedAttenuationResult: 8, appliedGtLossResult: 2.9
+    };
+    const weather = results => buildWaterfallSegments({ results, lang: 'zh', orbitType: 'NGSO', adaptUnits: true })
+      .find(s => s.id === 'weather');
+    const w = weather(sample);
+    const row = label => w.rows.find(x => x.key === label);
+    ok('工况对照段存在且为双列', w.cols === 2 && w.heads.join('/') === '晴空/工作点');
     const up = row('上行 C/(N+I)'), dn = row('下行 C/(N+I)'), tot = row('合成 C/(N+I)');
-    ok('上行晴空 = 降雨 + 上行降雨衰减', up && up.up === '15.50' && up.down === '12.00',   // 2026-10-14 起级联 / 对照行定两位小数
-      up && `${up.up} / ${up.down}`);
-    ok('下行晴空 = 降雨 + 下行降雨衰减 + G/T 劣化', dn && dn.up === '20.50' && dn.down === '10.00',
-      dn && `${dn.up} / ${dn.down}`);
-    // 代价明细行落在「降雨」列
-    const cost = (label) => { const x = row(label); return x ? x.down : null; };
-    ok('代价明细逐条列出（上行降雨衰减 / 下行降雨衰减 / G-T 劣化）',
-      cost('上行总衰减增量') === '3.50' && cost('下行总衰减增量') === '7.60' && cost('接收系统 G/T 劣化量') === '2.90',
-      `${cost('上行总衰减增量')} / ${cost('下行总衰减增量')} / ${cost('接收系统 G/T 劣化量')}`);
-    const expClear = Math.round((7.5 + (par(15.5, 20.5) - par(12, 10))) * 100) / 100;
-    ok('合成晴空以引擎值为锚 + 并联增量', tot && Math.abs(parseFloat(tot.up) - expClear) < 0.011,
-      tot && `${tot.up} vs 期望 ${expClear}`);
-    // 无雨时不得出现「雨致代价 −0.01」这种舍入假台阶
-    const segsDry = buildWaterfallSegments({
-      results: {
-        linkmargin: '3.00', thresholdCN: '4.50', RXnoiseBW: '65.00',
-        uplinkCN: '12.80', downlinkCN: '13.03', carrierTotalCN: '9.91',
-        uplinkRainAttenuation: '0.00', downlinkRainAttenuationResult: '0.00', gOverTdegradationResult: '0.00',
-        uplinkPowerRatioResult: '10', downlinkPowerRatioResult: '20',
-        transponderOutputEIRP: '50.00', downlinkFSLResult: '206.00', gOverTeResult: '5.43',
-        downlinkInterferenceLossResult: '0.00'
-      },
-      lang: 'zh', orbitType: 'GEO', adaptUnits: true
-    });
-    const wd = segsDry.find((s) => s.id === 'weather');
-    // 无雨：晴空档与降雨档必须逐行相等（并联式重算若不以引擎值为锚，这里会差出 0.01 的假台阶）
-    const bad = wd && wd.rows.filter((x) => x.up !== '' && x.down !== '' && x.up !== x.down);
-    ok('无雨时晴空档与降雨档逐行相等（无舍入假台阶）', bad && bad.length === 0,
-      bad && bad.map((x) => `${x.key}: ${x.up} vs ${x.down}`).join(', '));
+    ok('晴空上行保留干扰上限', up.up === par(15.5, 14).toFixed(2) && up.down === sample.uplinkCN.toFixed(2));
+    ok('晴空下行恢复热噪声 C/N 后才合成干扰', dn.up === par(20.5, 20).toFixed(2) && dn.down === sample.downlinkCN.toFixed(2));
+    ok('工作点增量由实际采用的总大气衰减与晴空气体相减', row('上行总衰减增量').down === '3.50'
+      && row('下行总衰减增量').down === '7.60' && row('接收系统 G/T 劣化量').down === '2.90');
+    ok('合成晴空保留 ISL 噪声', tot.up === par(15.5, 14, 20.5, 20, 22).toFixed(2));
+    const dry = weather({ ...sample, uplinkTotalAttenuationResult: .5, downlinkAppliedAttenuationResult: .4, appliedGtLossResult: 0 });
+    ok('晴空工作点逐行相等', dry.rows.every(x => !x.up || x.up === x.down));
+    ok('旧记录缺少晴空基准，不假造对照值', !weather({ linkmargin: 3, uplinkCN: 12, downlinkCN: 10, uplinkRainAttenuation: 2 }));
   }
 
   // 段元数据：报表端按 id / no 认段，不受 lang 影响
@@ -193,7 +163,7 @@ console.log('=== 显示单位自适应测试 ===\n');
     en[0].title);
 }
 
-// ⑨ 列头与行名按语言出字（体检 #13）：工况对照段的「晴空 / 降雨」列头与「下行降雨衰减」等行名，Excel / Word / PDF
+// ⑨ 列头与行名按语言出字（体检 #13）：工况对照段的「晴空 / 工作点」列头与「下行降雨衰减」等行名，Excel / Word / PDF
 //    三个出口都直接拿 seg.heads 与 row.label 印，英文报表里不许漏成中文。
 //    再生式单跳（上行 / 下行）的时延行只讲本跳：叫「链路时延(单程)」，读 linkDelayResult（窗口已纠成本跳单程），
 //    RTT 按同一个数 ×2；NGSO 弯管那一行仍是「单程·端到端」（体检 #11）。
@@ -201,6 +171,8 @@ console.log('=== 显示单位自适应测试 ===\n');
   const HAN = /[一-鿿]/;
   const R = {
     linkmargin: '3.00', thresholdCN: '4.50', RXnoiseBW: '65.00',
+    uplinkThermalCN: 12, downlinkThermalCN: 10, appliedGtLossResult: 2.9,
+    uplinkClearGasResult: .5, downlinkClearGasResult: .4, uplinkTotalAttenuationResult: 4, downlinkAppliedAttenuationResult: 8,
     uplinkCN: '12.00', downlinkCN: '10.00', carrierTotalCN: '7.50',
     uplinkRainAttenuation: '3.50', downlinkRainAttenuationResult: '7.60', gOverTdegradationResult: '2.90',
     uplinkPowerRatioResult: '10', downlinkPowerRatioResult: '20',
@@ -209,14 +181,16 @@ console.log('=== 显示单位自适应测试 ===\n');
   };
   const wz = buildWaterfallSegments({ results: R, lang: 'zh', orbitType: 'GEO' }).find((s) => s.id === 'weather');
   const we = buildWaterfallSegments({ results: R, lang: 'en', orbitType: 'GEO' }).find((s) => s.id === 'weather');
-  ok('工况对照列头：中文「晴空 / 降雨」', wz && wz.heads.join('/') === '晴空/降雨', wz && wz.heads.join('/'));
-  ok('工况对照列头：英文按语言出字', we && we.heads.join('/') === 'Clear Sky/Rain', we && we.heads.join('/'));
+  ok('工况对照列头：中文「晴空 / 工作点」', wz && wz.heads.join('/') === '晴空/工作点', wz && wz.heads.join('/'));
+  ok('工况对照列头：英文按语言出字', we && we.heads.join('/') === 'Clear Sky/Operating Point', we && we.heads.join('/'));
   const left = we ? we.rows.filter((x) => HAN.test(x.label)).map((x) => x.label) : ['(没有工况对照段)'];
   ok('工况对照英文段：行名无中文残留（含「下行降雨衰减」）', left.length === 0, left.join(', '));
 
   // 再生式单跳：上行 / 下行各一份，中英两版
   const regen = (linkType, lang) => buildWaterfallSegments({
     results: {
+      uplinkThermalCN: 10, downlinkThermalCN: 9, appliedGtLossResult: .5,
+      uplinkClearGasResult: .5, downlinkClearGasResult: .4, uplinkTotalAttenuationResult: 1.5, downlinkAppliedAttenuationResult: 2.4,
       linkType, linkmargin: '2.00', thresholdCN: '4.50', linkDelayResult: '36.7',
       uplinkCN: '10.00', uplinkRainAttenuation: '1.00', downlinkCN: '9.00', downlinkRainAttenuationResult: '2.00', gOverTdegradationResult: '0.50'
     },
@@ -234,7 +208,7 @@ console.log('=== 显示单位自适应测试 ===\n');
     const oneEn = segsEn.find((s) => s.id === 'satellite').rows.find((x) => x.id === 'linkDelayResult');
     ok(`再生式${linkType}：英文时延行`, oneEn && oneEn.label === 'Link Delay (One-way)', oneEn && oneEn.label);
     const wEn = segsEn.find((s) => s.id === 'weather');
-    ok(`再生式${linkType}：工况对照英文列头`, wEn && wEn.heads.join('/') === 'Clear Sky/Rain', wEn && wEn.heads.join('/'));
+    ok(`再生式${linkType}：工况对照英文列头`, wEn && wEn.heads.join('/') === 'Clear Sky/Operating Point', wEn && wEn.heads.join('/'));
   }
   // NGSO 弯管：上行 + 下行两段之和，「单程·端到端」口径不变
   const ng = buildWaterfallSegments({ results: { linkmargin: '2.00', linkDelayResult: '58.2' }, lang: 'zh', orbitType: 'NGSO' });

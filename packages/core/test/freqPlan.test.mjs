@@ -26,7 +26,7 @@ import { fcLabel, fmtBeamNos, beamSynthText } from '../../../src/shared/freqPlan
 import { MARK_KINDS, isMark, markSide, foldMark, setChannelKind } from '../../../src/shared/freqPlanModel.js'
 import { loadSynthGroups } from '../../../src/shared/freqPlanBeamSynth.js'
 import { fcCss } from '../../../src/shared/freqReuseColors.js'
-import { computeLoading, autoPlace, newCarrier } from '../../../src/shared/freqPlanCapacity.js'
+import { computeLoading, autoPlace, trialCarrier, newCarrier } from '../../../src/shared/freqPlanCapacity.js'
 // 频率分配表：逐转发器成组的行模型 + 载波频带两端的录入
 import { buildAllocation, setCarrierEdge } from '../../../src/shared/freqPlanCapacity.js'
 import { layout, toSvg, fmtFreq, loNoteText, beaconNoteText, layoutMulti, toSvgMulti, exportStyle, markGeom } from '../../../src/shared/freqPlanRender.js'
@@ -2082,6 +2082,64 @@ ok('toMHz: 1000 当 MHz（边界）', near(toMHz(1000), 1000))
       ok(`${fc}MHz/${n}路恰好满填/${side}：累计误差不漏末条`, full.every((c) => Number.isFinite(c.fcMHz)))
     }
   }
+}
+
+// 新业务试排：36 MHz 上行 14000~14036，下行显式指定为 12000~12036。
+{
+  const channel = (id, upBw = 36) => newChannel({
+    id, no: 'C1', up: { fcMHz: 14018, bwMHz: upBw }, dn: { fcMHz: 12018, bwMHz: 36 }
+  })
+  const plan = newPlan({ channels: [channel('a'), channel('b')] })
+  const c = (offset, occ, pwr = occ, id = 'a') => newCarrier({
+    channelId: id, fcMHz: offset == null ? null : 14000 + offset, occBwMHz: occ, pwrBwMHz: pwr
+  })
+  const trial = (list, occ = 8, pwr = 8, guard = 0, p = plan) => {
+    const alloc = buildAllocation(p, list, { side: 'dn', guardMHz: guard })
+    return trialCarrier(alloc.groups, { occBwMHz: occ, pwrBwMHz: pwr, guardMHz: guard })
+  }
+  const first = (...args) => trial(...args).find(r => r.group.channelId === 'a')
+  const loads = [c(15, 30, 10), c(5, 10, 30, 'b')]
+  ok('整星剩余逐转发器核算，带宽与功率不可跨组抵扣', near(computeLoading(plan, loads).summary.freeBwMHz, 12))
+  ok('超配不挤占其他转发器余量', near(computeLoading(plan, [c(12, 24, 42)]).summary.freeBwMHz, 36))
+  const mixed = trial(loads)
+  ok('两只都放不下，分别差 2 MHz 频谱、2 MHz 功率', mixed.every(r => !r.carrier)
+    && mixed[0].bwMarginMHz === -2 && mixed[1].pwrMarginMHz === -2)
+  const fragmented = [c(10, 12), c(26, 12)]
+  const before = JSON.stringify(fragmented)
+  const rows = trial(fragmented)
+  ok('同号按 id 独立，候选在前', rows[0].carrier?.channelId === 'b' && rows[1].group.channelId === 'a')
+  ok('三段各 4 MHz 装不下 8 MHz', rows[1].maxMHz === 4 && rows[1].bwMarginMHz === -4 && rows[1].dnFc === null)
+  ok('试排不改原计划', before === JSON.stringify(fragmented))
+  const exact = first(fragmented, 4, 12)
+  ok('等宽空档选低频，功率刚好用完', exact.dnFc === 12002 && exact.carrier?.fcMHz === 14002 && exact.pwrMarginMHz === 0)
+  ok('保护带两端各半段，载波之间整段', first(fragmented, 3, 1, 1).maxMHz === 2.5
+    && first(fragmented, 2.5, 1, 1).dnFc === 12001.75)
+  ok('空转发器也扣除带边保护带', first([], 35, 36, 1).dnFc === 12018 && !first([], 36, 36, 1).carrier)
+  const placed = first([c(22, 8)], 5, 6, 2)
+  ok('先占较小的高频空档，保留大块频谱', placed.maxMHz === 15 && placed.dnFc === 12030.5)
+  for (const side of ['up', 'dn']) {
+    const after = computeLoading(plan, [c(22, 8), newCarrier(placed.carrier)], { side, guardMHz: 2 })
+    ok('试排写回后两侧无冲突 ' + side, !after.summary.issueCount && after.transponders[0].count === 2)
+  }
+  ok('未定频、缺带宽、缺功率均不出候选', [c(null, 3), c(5, null, 3), c(5, 4, null)].every(x => !first([x]).carrier))
+  ok('功率未填时仍能量频谱，功率不当成零', first([c(5, 4, null)]).maxMHz === 29 && first([c(5, 4, null)]).pwrMarginMHz === null)
+  ok('输入非正或未填不落频', !first([], null).carrier && !first([], 8, null).carrier && !first([], -1).carrier && !first([], 8, 0).carrier)
+  ok('存量越界、重叠、间距不足时不再加载', !first([c(1, 4)]).carrier && !first([c(5, 4), c(6, 3)]).carrier
+    && !first([c(5, 4), c(10, 4)], 3, 2, 2).carrier)
+  const narrow = newPlan({ channels: [channel('a', 18)] })
+  ok('收发不等宽取交集', first([], 18, 10, 0, narrow).dnFc === 12018 && !first([], 19, 10, 0, narrow).carrier)
+  narrow.channels[0].dn.fcMHz = null
+  ok('缺下行不出试排数值', first([], 2, 2, 0, narrow).maxMHz === null)
+  const beams = [newBeam({ name: '东', bwMHz: 18 }), newBeam({ name: '西', bwMHz: 18 })]
+  const split = newPlan({ channels: [channel('a')], beams })
+  split.channels[0].beamUpIds = beams.map(b => b.id)
+  const alternatives = trial([], 12, 16, 0, split)
+  ok('波束分段独立试排且写入正确的波束', alternatives.length === 2 && alternatives[0].dnFc === 12006
+    && alternatives[1].dnFc === 12024 && alternatives[1].carrier?.beamId === beams[1].id)
+  ok('不能跨波束拼带宽', trial([], 20, 1, 0, split).every(r => !r.carrier && r.maxMHz === 18))
+  const tiny = first([c(18, 35.999, 2)], 0.0005, 1)
+  ok('500 Hz 整段保留中心精度，超 1 Hz 不排', near(tiny.carrier?.fcMHz, 14000.00025, 1e-10)
+    && !first([c(18, 35.999, 2)], 0.000501, 1).carrier)
 }
 
 console.log(`  ${pass} 通过, ${fail} 失败`)

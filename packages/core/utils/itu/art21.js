@@ -29,6 +29,7 @@
 //   N, Nv      No.21.16.6 的星座颗数与最大可见颗数
 //   NN, NS     No.21.16.15 的南北半球同频同时发射颗数（或直接给 NcoMax = max(NN, NS)）
 
+const { freeSpacePfd } = require('../fluxDensity.js');
 const TABLE = require('./art21Table214.json');
 // 区域 / 国家面（约 400 KB）只在频段行带区域或国家限定时才用到——首次用时再载，不拖引擎冷启动
 let _ituRegion = null;
@@ -292,7 +293,7 @@ const log10 = Math.log10;
  */
 function assessPfd(p) {
   const eirp = num(p && p.eirpDbw), dKm = num(p && p.slantRangeKm), B = num(p && p.occBwHz);
-  const pfdTotal = (Number.isFinite(eirp) && dKm > 0) ? eirp - 10 * log10(4 * Math.PI * Math.pow(dKm * 1000, 2)) : null;
+  const pfdTotal = freeSpacePfd(eirp, dKm);
   const res = limitAt(p && p.fGHz, p && p.deltaDeg, p && p.ctx);
   const out = { pfdTotal, pfdRef: null, limit: null, margin: null, refBwHz: null, limitCarrierBw: null, rowId: null, footnotes: [], missing: [], source: null, table: res };
   // A carrier can enter 18.6–18.8 GHz even when its centre lies outside.

@@ -99,8 +99,12 @@ const OUTPUT_GROUPS = [
       // 的 PSD 门限，下行与到达地面通量密度同属落地约束），「这条链路搬到哪儿还合规」问的
       // 就是它——铺成平面看得见哪片站址会顶到门限。上行那条在固定带宽下是发信站 EIRP 平移
       // 一个常数（同形），照列不误：合不合规看的是这条线本身落在哪，不是它的形状。
-      { key: 'stationPSDResult', label: '发信站功率谱密度', labelEn: 'Tx Station PSD', unit: 'dBW/Hz', geoSide: 'both', geoField: true },
+      { key: 'stationPSDResult', label: '上行 EIRP 谱密度', labelEn: 'Uplink EIRP Spectral Density', unit: 'dBW/Hz', geoSide: 'both', geoField: true },
+      { key: 'uplinkFreePFDResult', label: '到达卫星功率通量密度（自由空间）', labelEn: 'Free-Space PFD at Satellite', unit: 'dBW/m²', geoSide: 'both', geoField: true },
+      { key: 'uplinkClearPFDResult', label: '到达卫星功率通量密度（晴天）', labelEn: 'PFD at Satellite (Clear Sky)', unit: 'dBW/m²', geoSide: 'both', geoField: true },
       { key: 'arrivalPFDAtSatelliteResult', label: '到达卫星功率通量密度', labelEn: 'PFD at Satellite', unit: 'dBW/m²', geoSide: 'both', geoField: true },
+      { key: 'downlinkFreePFDResult', label: '到达地面功率通量密度（自由空间）', labelEn: 'Free-Space PFD at Ground', unit: 'dBW/m²', geoSide: 'both', geoField: true },
+      { key: 'downlinkClearPFDResult', label: '到达地面功率通量密度（晴天）', labelEn: 'PFD at Ground (Clear Sky)', unit: 'dBW/m²', geoSide: 'both', geoField: true },
       { key: 'arrivalPFDAtGroundResult', label: '到达地面功率通量密度', labelEn: 'PFD at Ground', unit: 'dBW/m²', geoSide: 'both', geoField: true },
       // RR Art.21 Table 21-4（RR 2024）：自由空间口径、参考带宽内的到达 PFD 与其限值 / 余量（itu/art21.js；RR 在该频段
       // 无限值时为空）。限值只随收信站变（到达角 = 收信站仰角，区域限定按收信站位置）；余量跨 0 即超出 RR 限值——
@@ -111,7 +115,7 @@ const OUTPUT_GROUPS = [
       { key: 'transponderOutputEIRP', label: '转发器输出 EIRP', labelEn: 'Transponder Output EIRP', unit: 'dBW', geoSide: 'both' },
       // 「旁瓣 EIRP」已随邻星离轴口径整组移除（2026-08-07）：它由 deltaTheta 派生，而平台三窗
       // 从来没有那个输入框，引擎只能靠空值回退硬造角度 —— 详见 linkCalculator.js 同日注释。
-      { key: 'satellitePSDResult', label: '下行 EIRP 谱密度', labelEn: 'Satellite PSD', unit: 'dBW/Hz', geoSide: 'both', geoField: true }
+      { key: 'satellitePSDResult', label: '下行 EIRP 谱密度', labelEn: 'Downlink EIRP Spectral Density', unit: 'dBW/Hz', geoSide: 'both', geoField: true }
     ]
   },
   {

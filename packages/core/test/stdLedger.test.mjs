@@ -61,12 +61,11 @@ ok('年度气体统计、云液态水和折射率湿项', (() => {
     /年均值和分位值/.test(u('ITU-R P.2145-0')) && /§3\.2/.test(u('ITU-R P.840-9')) &&
     /Nwet/.test(u('ITU-R P.453-14'))
 })())
-ok('GSO 列无线电规则组（RR Art.21 Table 21-4（RR 2024）+ 区域划分），不列轨道组',
-  ids(grp(geo, '无线电规则').items ? [grp(geo, '无线电规则')] : []).join(',') === 'RR Art.21 Table 21-4（RR 2024）,RR No.5.3–5.9（RR 2024）' && !grp(geo, '轨道与时空基准'))
+ok('GSO 不列下行校核专用引用或轨道组', !grp(geo, '无线电规则') && !grp(geo, '轨道与时空基准'))
 ok('GSO + DVB-S2X 载波：体制组只列 EN 302 307-1 V1.4.1 与 -2 V1.4.1',
   grp(geo, '体制与通信标准').items.map((i) => i.id).join(',') === 'ETSI EN 302 307-1 V1.4.1 (2014-11),ETSI EN 302 307-2 V1.4.1 (2024-08)')
 const ngso = reportRefGroups({ orbitType: 'NGSO', used: DVB_S2X }, 'zh')
-ok('NGSO：P.618-14 用途带 §8，列轨道组与无线电规则组', /§8 非地球静止卫星轨道链路的超越概率加权统计/.test(p618(ngso)) && !!grp(ngso, '轨道与时空基准') && !!grp(ngso, '无线电规则'))
+ok('NGSO：P.618-14 用途带 §8，列轨道组，不列无线电规则组', /§8 非地球静止卫星轨道链路的超越概率加权统计/.test(p618(ngso)) && !!grp(ngso, '轨道与时空基准') && !grp(ngso, '无线电规则'))
 const e2e = reportRefGroups({ orbitType: 'E2E', used: DVB_S2X }, 'zh')
 ok('端到端：有传播组但 P.618 不带 §8，不列无线电规则（级联台账不出 PFD 限值），列轨道组',
   !!grp(e2e, '传播与衰减') && !/§8/.test(p618(e2e)) && !grp(e2e, '无线电规则') && !!grp(e2e, '轨道与时空基准'))
@@ -74,10 +73,10 @@ ok('再生式只装星间 / 激光：传播组与无线电规则组都不出', (
   const g = reportRefGroups({ orbitType: 'REGEN', regenModes: ['isl', 'laser'], used: DVB_S2X }, 'zh')
   return !grp(g, '传播与衰减') && !grp(g, '无线电规则') && !!grp(g, '轨道与时空基准')
 })())
-ok('再生式上行：有传播（带 §8）、无 PFD 限值；装了下行才列无线电规则', (() => {
+ok('再生式上下行：保留传播组及 §8，均不列无线电规则', (() => {
   const up = reportRefGroups({ orbitType: 'REGEN', regenModes: ['uplink'], used: DVB_S2X }, 'zh')
   const dn = reportRefGroups({ orbitType: 'REGEN', regenModes: ['uplink', 'downlink'], used: DVB_S2X }, 'zh')
-  return /§8/.test(p618(up)) && !grp(up, '无线电规则') && !!grp(dn, '无线电规则')
+  return /§8/.test(p618(up)) && !grp(up, '无线电规则') && !grp(dn, '无线电规则')
 })())
 ok('有机载终端才列 P.2041-1', (() => {
   const g = reportRefGroups({ orbitType: 'GEO', used: Object.assign({}, DVB_S2X, { airborne: true }) }, 'zh')
@@ -97,10 +96,10 @@ ok('载波未知（链路没带标准键）：按改前口径列 DVB-S2/S2X 与 
   const a = ids(reportRefGroups({ orbitType: 'GEO', used: null }, 'zh'))
   return a.includes('ETSI EN 302 307-2 V1.4.1 (2024-08)') && a.includes('3GPP TS 38.214') && a.includes('3GPP TS 36.211') && !a.some((x) => /301 545/.test(x))
 })())
-ok('英文版：组名 / 名称 / 用途换成英文，RR 编号用英文写法', (() => {
+ok('英文版：组名 / 名称 / 用途换成英文，不引用下行校核规则', (() => {
   const g = reportRefGroups({ orbitType: 'GEO', used: DVB_S2X }, 'en')
   const all = g.flatMap((x) => [x.group, ...x.items.flatMap((i) => [i.id, i.title, i.use])]).join(' ')
-  return !/[一-鿿]/.test(all) && ids(g).includes('RR Art.21 Table 21-4 (RR 2024)') && g[0].group === 'Propagation and attenuation'
+  return !/[一-鿿]/.test(all) && !ids(g).includes('RR Art.21 Table 21-4 (RR 2024)') && g[0].group === 'Propagation and attenuation'
 })())
 
 /* ---- ③ 版本串 ---- */
@@ -147,9 +146,13 @@ ok('SLA 引用表与改前同形 { id, title, use }，英文版无中文', slaRe
   ok('methodology 不传 used 时与 buildReportModel 不带载波键同口径', JSON.stringify(methodology(schemeOf('GEO', 'uplink'), 'zh').refGroups) ===
     JSON.stringify(buildReportModel({ lang: 'zh', orbitType: 'GEO', links: [{ data: {} }] }).method.refGroups))
 }
-ok('lbConditions 的 pfd 与 lbReport 方法学「落地功率通量密度」那段同一判据（GSO / NGSO / 再生式装下行）',
-  lbConditions({ orbitType: 'GEO' }).pfd && lbConditions({ orbitType: 'NGSO' }).pfd && !lbConditions({ orbitType: 'E2E' }).pfd &&
-  !lbConditions({ orbitType: 'REGEN', regenModes: ['uplink'] }).pfd && lbConditions({ orbitType: 'REGEN', regenModes: ['downlink'] }).pfd)
+for (const ot of ['GEO', 'NGSO', 'REGEN', 'E2E']) {
+  const used = { ...DVB_S2X, groundPfd: true }
+  ok(ot + ' 中英文报告均不引用已删除的下行 PFD 校核',
+    !lbConditions({ orbitType: ot, regenModes: ['downlink'], used }).pfd &&
+    ['zh', 'en'].every(lang => !/下行限值校核|21-4|21\.16|PFD 余量|PFD Margin/.test(
+      JSON.stringify(methodology(schemeOf(ot, 'downlink'), lang, used)))))
+}
 ok('useText：条款上的 only 生效、英文首字母大写', /^§2\.2\.1\.1 slant-path rain attenuation/.test(useText(STANDARDS[0], 'GEO', 'en')) && !/§8/.test(useText(STANDARDS[0], 'GEO', 'zh')))
 ok('台账声明的更新日期', J.updated === '2026-12-14')
 

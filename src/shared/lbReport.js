@@ -559,27 +559,15 @@ export function methodology(scheme, lang, used, rainTail = false) {
       + 'with the specified receiver sensitivity (required received power); the coherent Doppler shift follows from the range rate and the optical frequency.'])
   }
 
-  // RR Art.21 落地 PFD：三窗下行（GSO / NGSO 弯管、再生式下行）才有这组出参（packages/core/utils/itu/art21.js）
-  const art21 = !e2e && (!regen || rmodes.includes('downlink'))
-  if (art21) {
-    put(['落地功率通量密度',
-      '下行到达地面的功率通量密度给两种口径：「到达端通量密度」为工作点实际值（整载波，含总大气衰减与其他路径损耗，'
-      + '与下行功率链逐行自洽）；「自由空间到达 PFD（参考带宽内）」按 RR No.21.16 取假定自由空间传播条件，只计扩散 10·lg(4πd²)，'
-      + '载波按均匀谱折算到 RR Art.21 Table 21-4 该行的参考带宽内（占用带宽窄于参考带宽时整个载波计入），与同一参考带宽内的限值相减得余量。'
-      + '限值按下行中心频率、到达角（收信站仰角）、轨道类别与收信站所在 ITU 区域（RR No.5.3–5.9）查 RR 2024 版 Table 21-4；'
-      + '非静止轨道的 X（No.21.16.6）、Y（No.21.16.15）按星座颗数、可见颗数与同频同时发射颗数取值，缺这些参数时不给限值。'
-      + 'RR 在该频段对该业务与轨道没有限值时不给限值与余量。固定卫星业务另核算单载波落入 18.6–18.8 GHz 的功率，按 No.21.16.2 比较整带限值。放宽 3 dB 仅适用于不足 5% 的时间。评估点只取收信站一点。'],
-    ['Power flux-density at the Earth’s surface',
-      'Two downlink PFD quantities are given. "PFD at Rx Side" is the operating-point value (whole carrier, including gaseous, cloud, '
-      + 'rain and other losses, consistent line by line with the downlink power cascade). "Free-Space PFD (Ref. Bandwidth)" follows '
-      + 'RR No. 21.16 — assumed free-space propagation, spreading 10·lg(4πd²) only — with the carrier taken as a uniform spectrum and '
-      + 'referred to the reference bandwidth of the applicable row of RR Article 21 Table 21-4 (the whole carrier when its occupied '
-      + 'bandwidth is narrower than the reference bandwidth); the margin is the limit minus this value in the same reference bandwidth. '
-      + 'The limit is looked up in Table 21-4 of the 2024 edition by downlink frequency, angle of arrival (receive-station elevation), '
-      + 'orbit class and the ITU Region of the receive station (RR Nos. 5.3–5.9); for non-GSO systems X (No. 21.16.6) and Y '
-      + '(No. 21.16.15) depend on the number of satellites, the number visible and the number transmitting co-frequency, and no limit '
-      + 'is given without them. Where the RR sets no limit for the band, service and orbit, neither limit nor margin is given. '
-      + 'For FSS, No. 21.16.2 is checked separately for the carrier power inside 18.6–18.8 GHz. The 3 dB exception applies for less than 5% of the time. The receive station is the only point evaluated.'])
+  if (ground) {
+    put(['功率谱与通量密度',
+      '发射端功率谱密度按载波 EIRP 和载波占用带宽计算。到达端通量密度为接收天线处的功率通量密度（PFD），'
+      + '上行取卫星接收端，下行取地球站接收端。计算时计入本次预算采用的总大气衰减和其他路径损耗。'
+      + '保持载波 EIRP 和斜距不变，自由空间到达 PFD 仅计几何扩散，晴天到达通量密度另计气体吸收中值和其他路径损耗。'],
+    ['Power Spectral Density and Power Flux Density',
+      'Transmit PSD is the carrier EIRP per unit of occupied bandwidth. PFD at the receiver is integrated over that bandwidth. '
+      + 'Free-space PFD includes geometric spreading only. Clear-sky PFD includes median gaseous attenuation and other path losses. '
+      + 'Operating-point PFD uses the total atmospheric attenuation and other path losses applied in the budget.'])
   }
 
   put(['数值口径',
@@ -591,7 +579,7 @@ export function methodology(scheme, lang, used, rainTail = false) {
 
   // ② 引用建议书与标准（分组 + 具体用途）—— 一律从标准台账出（packages/core/data/standards.json，经 shared/stdLedger.js），
   //    这里不再硬编码。只列本次计算实际用到的：传播组只在有星地跳时出，§8 只在 NGSO / 再生式写进 P.618 的用途；
-  //    无线电规则组只在出落地 PFD 限值时（同上面 art21）；轨道组只在 NGSO / 再生式 / 端到端；体制组按各链路载波的标准取
+  //    轨道组只在 NGSO / 再生式 / 端到端；体制组按各链路载波的标准取
   //    （DVB-S2 → EN 302 307-1 V1.4.1、DVB-S2X → -2 V1.4.1、RCS2、NR / NB-IoT 各自那几份）；P.2041-1 只在有机载终端时。
   const G = (zh, e) => (en ? e : zh)
   const refGroups = reportRefGroups({ orbitType: scheme.orbitType, regenModes: rmodes, used: used || null }, lang)

@@ -1,3 +1,4 @@
+const { carrierPfd } = require('./fluxDensity.js');
 // utils/linkChain.js
 // 端到端链路（多跳 / 混合转发）预算引擎。
 //
@@ -463,13 +464,6 @@ function computeLinkChain(chain) {
   // 载波带宽按【本段】的体制取：一颗透明星占多少转发器带宽，取决于穿过它的那条载波，
   // 而那条载波是它所在段的体制（再生节点之后可能已换成另一种调制/速率）。
   const allocBWofSeg = (s) => num((segEcho[s] || carrierEcho || {}).allocBandwidthResult);
-  // 功率谱密度的参考带宽：功率实际铺在哪段频谱上。3GPP 行是占用带宽（信道带宽两侧的保护带上
-  // 没有功率），DVB 行没有 noiseBwResult，自动落回载波带宽 —— 与三个引擎的 psdBandwidth 同一把尺。
-  const psdBWofSeg = (s) => {
-    const e = segEcho[s] || carrierEcho || {};
-    const occ = num(e.noiseBwResult);
-    return occ !== null ? occ : num(e.allocBandwidthResult);
-  };
   // 透明星入账：算出该载波的转发器占用，压台账的回退算式 + 占用两行 + 出发电平那一行，
   // 返回每载波输出 EIRP。
   // 两处调用（星地上行进星 / 星间进星）共用——占用是这颗星的属性，与从哪一跳进来无关。
@@ -604,10 +598,18 @@ function computeLinkChain(chain) {
         ledger.push({ kind: 'loss', seg: s, label: '自由空间损耗', value: rec.fsl, unit: 'dB' });
         ledger.push({ kind: 'loss', seg: s, label: '总大气衰减', value: rec.totalAtten, unit: 'dB' });
         ledger.push({ kind: 'loss', seg: s, label: '其他路径损耗', value: rec.misc, unit: 'dB' });
+        // 透明星的下行必须使用上游递推所得的电平，不能套用探针的占位 EIRP。
+        rec.txEirp = level;
+        rec.flux = carrierPfd(level, rec.distanceKm, rec.clearGas, rec.totalAtten, rec.misc);
+        rec.arrivalPFD = rec.flux.actual;
         const arrive = level - rec.fsl - rec.totalAtten - rec.misc;
         ledger.push({ kind: 'chk', seg: s, label: '到达载波电平 C', value: arrive, unit: 'dBW' });
         // —— 接收 G/T ——
         const gtRx = (rec.type === 'up') ? rec.gtSat : (rec.gt - rec.gtDeg);
+        if (rec.type === 'down') {
+          rec.appliedGT = gtRx;
+          rec.rxInput = arrive + rec.rxAntennaGain - rec.rxFeederLoss;
+        }
         if (rec.type === 'up') {
           ledger.push({ kind: 'gain', seg: s, label: '卫星 G/T', value: rec.gtSat, unit: 'dB/K' });
         } else {
@@ -630,7 +632,6 @@ function computeLinkChain(chain) {
         let pfd = null;
         if (rec.type === 'up' && rxNode && rxNode.kind === 'txp') {
           pfd = pfdOf(arrive, rec.freq);
-          rec.arrivalPFD = pfd.value;
           curCapacity = capacityOf(rxNode, rec.arrivalPFD);
         }
         // —— 弯管段：本跳干扰按转发器占比折算入账（上行取接收星、下行取发射星，capacity 同一个）——
@@ -692,6 +693,8 @@ function computeLinkChain(chain) {
             }
           }
           // 后续若接透明星：到达载波电平 = 星间 EIRP − FSL − 附加损耗
+          rec.txEirp = rec.islEirp;
+          rec.flux = carrierPfd(rec.txEirp, rec.distanceKm, 0, 0, rec.misc);
           const arriveIsl = rec.islEirp - rec.fsl - rec.misc;
           const pfdIsl = pfdOf(arriveIsl, rec.freq);
           rec.arrivalPFD = pfdIsl.value;
@@ -887,13 +890,7 @@ function computeLinkChain(chain) {
       // stationPsdResult = EIRP − 10lg(B_Hz)，B 取【本段】载波功率所在的带宽（再生节点之后可能换了体制）。
       polarizationResult: (hopsIn[r.index] && hopsIn[r.index].polarization) || '',
       stationEirpResult: r.type === 'up' ? fx(r.txEirp === undefined ? null : r.txEirp, 2) : '',
-      stationPsdResult: (() => {
-        if (r.type !== 'up') return '';
-        const bwKHz = psdBWofSeg(r.seg);
-        const e = r.txEirp;
-        if (e === null || e === undefined || !isFinite(e) || !(bwKHz > 0)) return '';
-        return fx(e - 10 * Math.log10(bwKHz * 1000), 2);
-      })(),
+      ...hopFluxResults(r),
       distanceResult: fx(r.distanceKm, 2),
       delayResult: fx(r.delayMs, 3),
       fslResult: fx(r.fsl, 2),
@@ -914,7 +911,9 @@ function computeLinkChain(chain) {
       gtResult: fx(r.type === 'up' ? r.gtSat : (r.type === 'down' ? r.gt : r.islGT), 2),
       gtDegResult: fx(r.gtDeg, 2),
       capacityResult: fx(r.capacity === undefined ? null : r.capacity, 2),
-      arrivalPFDResult: fx(r.arrivalPFD === undefined ? null : r.arrivalPFD, 2),
+      arrivalPFDResult: fx(r.arrivalPFD, 4),
+      appliedGTResult: fx(r.appliedGT, 4), rxInputPowerResult: fx(r.rxInput, 4),
+      appliedNoiseTempKResult: fx(r.appliedNoiseTemp, 4),
       // —— 收发链设备参数（纯回显，不进任何计算）——
       // 级联列只留算式行之后，这些量由右侧「收发链参数」段承接（waterfallBuilder.buildChain）。
       // 小数位照各自引擎出参的口径（口径/增益/噪温 2 位、效率 0 位、功放瓦数 3 位）。
@@ -973,6 +972,28 @@ function computeLinkChain(chain) {
   // 逐颗的数在 transponders[] 里，各归各位。
 
   return { success: true, data };
+}
+
+// 同一跳的参考带宽、频谱及查表参数不随发射电平变化。按全精度自由空间 PFD 差值
+// 把探针的 Art.21 结果移至递推工作点，缺限值时不产生余量。
+function hopFluxResults(r) {
+  const psd = r.psdBandwidth > 0 && Number.isFinite(r.txEirp)
+    ? r.txEirp - 10 * Math.log10(r.psdBandwidth * 1000) : null;
+  const out = {
+    stationPsdResult: r.type === 'up' ? fx(psd, 2) : '',
+    txEirpResult: fx(r.txEirp, 4), psdBandwidthResult: fx(r.psdBandwidth, 4), txPSDResult: fx(psd, 4),
+    freePFDResult: fx(r.flux?.free, 4), clearPFDResult: fx(r.clearGas == null ? null : r.flux?.clear, 4),
+    clearGasResult: fx(r.clearGas, 4)
+  };
+  const a = r.art21;
+  if (!a || !Number.isFinite(a.free) || !Number.isFinite(r.flux?.free)) return out;
+  const delta = r.flux.free - a.free;
+  const ref = Number.isFinite(a.ref) ? a.ref + delta : null;
+  return { ...out, ituPfdRefBandwidth: a.bw, pfdFreeSpaceRefBwResult: fx(ref, 4),
+    ituPfdLimitResult: fx(a.limit, 4),
+    ituPfdMarginResult: fx(ref != null && Number.isFinite(a.limit) ? a.limit - ref : null, 4),
+    ituPfdBandMarginResult: fx(Number.isFinite(a.bandMargin) ? a.bandMargin - delta : null, 4),
+    ituPfdExceptionMarginResult: fx(Number.isFinite(a.exceptionMargin) ? a.exceptionMargin - delta : null, 4) };
 }
 
 // ============ 单跳物理量探针 ============
@@ -1135,6 +1156,7 @@ function probeUpHop(chain, es, sat, hop, carrier) {
     effXpol: num(d.effectiveXpolUplinkFactorResult),
     rainXPD: num(d.uplinkRainXPDResult), tau:num(d.uplinkTiltResult),
     xpdStatus:d.uplinkRainXpdStatus, xpdBoundP:num(d.uplinkXpdBoundPResult), extrapolated:d.uplinkRainExtrapolated,
+    clearGas: num(d.uplinkClearGasResult), psdBandwidth: num(d.psdBandwidthResult),
     totalAtten: num(d.uplinkTotalAttenuationResult),
     scint: num(d.uplinkScintillationResult),
     availability: num(d.uplinkAvailabilityResult),
@@ -1167,15 +1189,19 @@ function probeDnHop(chain, sat, es, hop, carrier) {
     rxFeederLoss: num(d.rxFeederLossResult),
     rxDiameter: num(d.rxAntennaDiameterResult),
     rxEff: num(d.rxAntennaEfficiencyResult),
+    appliedNoiseTemp: num(d.wetSystemNoiseTempKResult), fade: d.downlinkFadeResult,
     sysNoiseTempK: num(d.systemNoiseTempKResult),
     sysNoiseTempDb: num(d.systemNoiseTempDbResult),
     antennaNoiseTemp: num(d.antennaNoiseTempResult),
     receiverNoiseTemp: num(d.receiverNoiseTempResult),
     rainNoiseTemp: num(d.rainNoiseTempResult),
     cloudNoiseTemp: num(d.cloudNoiseTempResult),
-    effXpol: num(d.effectiveXpolDownlinkFactorResult),
+    effXpol: num(d.wetXpolDownlinkFactorResult),
     rainXPD: num(d.downlinkRainXPDResult), tau:num(d.downlinkTiltResult),
     xpdStatus:d.downlinkRainXpdStatus, xpdBoundP:num(d.downlinkXpdBoundPResult), extrapolated:d.downlinkRainExtrapolated,
+    clearGas: num(d.downlinkClearGasResult), psdBandwidth: num(d.psdBandwidthResult),
+    art21: { free: d.downlinkFreePFDResult, ref: d.pfdFreeSpaceRefBwResult, limit: d.ituPfdLimitResult,
+      bw: d.ituPfdRefBandwidth, bandMargin: d.ituPfdBandMarginResult, exceptionMargin: d.ituPfdExceptionMarginResult },
     totalAtten: num(d.downlinkTotalAttenuationResult),
     scint: num(d.downlinkScintillationResult),
     availability: num(d.downlinkAvailabilityResult),
@@ -1191,15 +1217,16 @@ function probeIslHop(chain, hop, carrier) {
   const { satParams, linkParams } = buildIslHopParams(chain, hop, carrier);
   const r = _regen.computeRegenIslMode(satParams, linkParams, { visibilityPct: null });
   if (!r || !r.success) return { ok: false, message: (r && r.message) || '星间引擎调用失败' };
-  const d = r.data;
+  const d = { ...r.data, ...r.data.exact };
   return {
     ok: true,
-    freq: hop.frequency,
-    islEirp: numOr(hop.islEirp, 45),
-    islGT: numOr(hop.islGT, 12),
+    freq: num(d.islRfFreqResult),
+    psdBandwidth: num(d.psdBandwidthResult),
+    islEirp: num(d.islRfEirpResult),
+    islGT: num(d.islRfGtResult),
     fsl: numOr(d.islRfFslResult, 0),
     atm: 0, rain: 0, cloud: 0,
-    misc: numOr(hop.miscLoss, 1),
+    misc: num(d.islRfMiscLossResult),
     gtDeg: 0,
     availability: numOr(hop.availability, 100), // 星间跳指定可用度；旧链缺省 100%
     noiseBW: num(d.RXnoiseBW),
@@ -1221,11 +1248,12 @@ function probeLaserHop(chain, hop) {
   const p = Object.assign({}, hop.laser || {}, { islHopDistance: num(hop.rangeKm) });
   const r = _regen.computeRegenLaserIslMode(p, { visibilityPct: null, rangeRateKmS: null });
   if (!r || !r.success) return { ok: false, message: (r && r.message) || '激光引擎调用失败' };
-  const d = r.data;
+  const d = { ...r.data, ...r.data.exact };
   const margin = num(d.linkmargin);
   return {
     ok: true,
     freq: null,
+    flux: { free: d.laserFreePFDResult }, arrivalPFD: d.laserArrivalPFDResult,
     prx: num(d.laserPrxResult), preq: num(d.laserPreqResult),
     fsl: num(d.laserFslResult),
     atm: 0, rain: 0, cloud: 0, misc: numOr(d.laserOtherLossResult, 0),

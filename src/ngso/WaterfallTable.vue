@@ -20,7 +20,7 @@ const props = defineProps({
 const t = computed(() => lbDocT(props.lang))
 const isCascade = (seg) => !!seg && seg.role === 'cascade'
 // 多列段的列头：默认「上行 / 下行 / 合计」，段可用 heads 自定义
-//（如工况对照段的「晴空 / 降雨 / 雨致代价」）。长度不符时退回默认，不至于画出空列头。
+//（如工况对照段的「晴空 / 工作点」）。长度不符时退回默认，不至于画出空列头。
 const DEFAULT_HEADS = { 2: ['上行', '下行'], 3: ['上行', '下行', '合计'] }
 const headsOf = (seg) => (Array.isArray(seg.heads) && seg.heads.length === seg.cols)
   ? seg.heads : (DEFAULT_HEADS[seg.cols] || [])
@@ -50,7 +50,7 @@ const shown = computed(() => (
 
       <div v-for="(row, ri) in seg.rows" :key="ri" class="wf-row" :class="['cols' + seg.cols, 'k-' + row.kind]">
         <span class="wf-sign">{{ row.sign }}</span>
-        <span class="wf-l">{{ row.label }}</span>
+        <span class="wf-l" :title="row.title">{{ row.label }}</span>
         <span class="wf-c">{{ row.up }}</span>
         <template v-if="seg.cols >= 2">
           <span class="wf-c">{{ row.down }}</span>

@@ -238,6 +238,13 @@ approx('ln(e)=1', run('ln(e)'), 1, 1e-12)
 {
   const core = await import('../index.js')
   const { RESULT_LABELS, labeledResultPool } = await import('../../../src/shared/lbResultLabels.js')
+  const resolvePfd = makeResolver(labeledResultPool(new Set(Object.keys(RESULT_LABELS))))
+  ok('新旧 PFD 标签指向同一工作点字段', resolvePfd('下行实际到达 PFD（整载波）(dBW/m²)') === 'arrivalPFDAtGroundResult'
+    && resolvePfd('下行入射 PFD（工作点）') === 'arrivalPFDAtGroundResult'
+    && resolvePfd('到达地面功率通量密度') === 'arrivalPFDAtGroundResult'
+    && resolvePfd('到达地面功率通量密度（晴天）') === 'downlinkClearPFDResult')
+  ok('旧带宽和限值标签仍可解析', resolvePfd('谱密度计算带宽') === 'psdBandwidthResult'
+    && resolvePfd('ITU PFD 限值（参考带宽内）') === 'ituPfdLimitResult')
   const numKeys = (d) => Object.keys(d).filter((k) => typeof d[k] !== 'object' && Number.isFinite(parseFloat(d[k])) && k !== 'berResult')
   const engines = [
     ['GEO', core.default.calculateLinkBudget({ frequencyBand: 'Ku', satelliteName: 'D' }, {})],
@@ -253,7 +260,11 @@ approx('ln(e)=1', run('ln(e)'), 1, 1e-12)
     ok(name + ' 出参 100% 有中文名与单位', miss.length === 0, miss.slice(0, 8).join(' '))
   }
   // 词表条目必须真的是引擎出参（防拼错键名：写了却永远匹配不上）
-  const known = new Set(engines.flatMap(([, r]) => (r && r.data ? Object.keys(r.data) : [])))
+  // 光链有独立的终端参数，通量字段也只在这两种光学模式下出现。
+  const optical = core.default.calculateLinkBudgetNGSO({ frequencyBand: 'Ku', islMode: 'optical', islHops: 1 },
+    { orbitAltitude: 1145, rxOrbitAltitude: 1145 })
+  const laser = core.default.computeRegenLaserIslMode({ islHopDistance: 2000 })
+  const known = new Set([...engines, ['光学', optical], ['激光', laser]].flatMap(([, r]) => (r && r.data ? Object.keys(r.data) : [])))
   const ghost = Object.keys(RESULT_LABELS).filter((k) => !known.has(k))
   ok('词表无幽灵键（每条都真出现在引擎结果里）', ghost.length === 0, ghost.join(' '))
   // 词表单位必须可被量纲解析（不能出现解析成原子量纲的写法）

@@ -1,3 +1,4 @@
+const { carrierPfd, freeSpacePfd, writeFluxResults } = require('./fluxDensity.js');
 const physics = require('./itu/propagation.js');
 const { isSpaceTerminal, rangeAtElevation } = require('./stationGeometry.js');
 // linkCalculatorNGSO.js
@@ -903,7 +904,7 @@ function performCalculations(satParams, inputs, captureInputs) {
   // ============ 上/下行 C/N 评估（按主导降雨场景分别计算）============
   // 与链路瀑布功率链一致：先沿功率链得到“热噪声 C/N”，再与干扰 C/I 噪声并联合成实际 C/N，
   // 干扰损失 = 热噪声 C/N − 实际 C/N（反算）。
-  // 主导场景：上行降雨占主导时，下行按晴空（下行雨衰与 G/T 劣化不参与）；
+  // 主导场景：上行降雨占主导时，下行去除雨项，保留云、气体、闪烁及相应噪温变化；
   //          下行降雨占主导时，下行计入雨衰与 G/T 劣化，上行雨衰按实际值参与。
   const uplinkRainDominant = uplinkPowerRatio > downlinkPowerRatio;
   const effectiveXpolDownlinkFactor = uplinkRainDominant ? xpolDownlinkFactor : wetXpolDownlinkFactor;
@@ -915,7 +916,7 @@ function performCalculations(satParams, inputs, captureInputs) {
   results.appliedDownlinkXpdBound = dn.xpdBoundP && !uplinkRainDominant ? downlinkRainXPD : null;
 
   // 下行干扰损失（真实四路 ACI/ASI/XPI/IM 并联代价，按主导场景取口径）：
-  //   上行主导（下行按晴空）= downlinkCT − downlinkTotalCT；
+  //   上行主导（下行无雨）= downlinkCT − downlinkTotalCT；
   //   下行主导（下行计雨衰与 G/T 劣化；干扰项 C/I 同路径同衰减、不随雨变）= 雨口径热噪 C/T − 雨口径总 C/T。
   // 供瀑布行级取数——此前瀑布该行由反解 downlinkCN 取残差，会把上行残余雨衰错计入干扰行（标签失真可达数 dB）。
   const downlinkInterferenceLoss = uplinkRainDominant
@@ -925,7 +926,7 @@ function performCalculations(satParams, inputs, captureInputs) {
   // 上行：到达卫星载波电平 → 热噪声 C/N（始终含上行雨衰）
   const cLevelAtSatellite = stationEIRP - uplinkFSL - uplinkTotalAttenuation - uplinkMiscLoss;
   // 实际到达卫星通量密度：到达卫星载波电平 + 卫星单位面积增益（与级联自洽，含实际上行雨衰）
-  const arrivalPFDAtSatellite = cLevelAtSatellite + antennaGain;
+  const upFlux = carrierPfd(stationEIRP, slantRange, up.clearGas, uplinkTotalAttenuation, uplinkMiscLoss);
   const uplinkThermalCN = cLevelAtSatellite + G_Ts - CONSTANTS.BOLTZMANN - RXnoiseBW;
   // 上行干扰损失（dB）：纯干扰造成的 C/N 退化 = 仅热噪声上行 C/T − 含干扰上行总 C/T
   // EIRP、雨衰、带宽、k 等热噪声项在差值中抵消，结果只反映 ACI/ASI/XPI/IM 干扰，与降雨解耦
@@ -938,13 +939,15 @@ function performCalculations(satParams, inputs, captureInputs) {
     Math.max(Math.pow(10, -uplinkCN / 10) - Math.pow(10, -uplinkThermalCN / 10), 1e-30)
   );
 
-  // 下行：到达地面载波电平 → 热噪声 C/N（仅下行降雨占主导时计入下行雨衰与 G/T 劣化）
+  // 下行：到达地面载波电平 → 热噪声 C/N（按主导场景选取总衰减和噪温）
   const appliedDown = uplinkRainDominant ? dn.noRain : downlinkTotalAttenuation;
   const downlinkGtDegEff = uplinkRainDominant ? noRainGtLoss : gOverTdegradation;
   const cLevelAtGround = transponderOutputEIRP - downlinkFSL - appliedDown - downlinkMiscLoss;
   // 实际到达地面通量密度：到达地面载波电平 + 下行单位面积增益（与级联自洽，含实际下行雨衰/其他损耗）
-  const rxAntennaUnitAreaGain = 10 * Math.log10(4 * CONSTANTS.PI / (rxWavelength ** 2));
-  const arrivalPFDAtGround = cLevelAtGround + rxAntennaUnitAreaGain;
+  // 再生下行直接用卫星载波 EIRP 和该跳的完整衰减，避免对已舍入的弯管 PFD、余量做平移。
+  const fluxEirp = inputs.groundSide === 'down' ? EIRPs : transponderOutputEIRP;
+  const fluxAtten = inputs.groundSide === 'down' ? downlinkTotalAttenuation : appliedDown;
+  const downFlux = carrierPfd(fluxEirp, rxSlantRange, dn.clearGas, fluxAtten, downlinkMiscLoss);
   const downlinkThermalCN = cLevelAtGround + gOverTe - downlinkGtDegEff - CONSTANTS.BOLTZMANN - RXnoiseBW;
   // ISL（星间链路）折算到载波噪声带宽的等效 C/N（原始：ISL 链路自身性能，供 ISL 性能段展示）
   // 单跳 C/N = 单跳 C/T − k − 10·lgB（B 为载波噪声带宽 RXnoiseBW）；多跳噪声并联（线性倒数相加）
@@ -986,10 +989,10 @@ function performCalculations(satParams, inputs, captureInputs) {
 
   // 卫星功率谱密度：卫星EIRP - 10*log10(带宽Hz)
   // 使用每载波占用的卫星EIRP
-  const satellitePSD = transponderOutputEIRP - 10 * Math.log10(psdBandwidth * 1000);
+  const satellitePSD = fluxEirp - 10 * Math.log10(psdBandwidth * 1000);
   
   // ============ 卫星到地面 PFD ============
-  // 「实际到达 PFD」arrivalPFDAtGround 由级联段给出（= 到达地面载波电平 C + 10·lg(4π/λ²)，整载波，
+  // 「实际到达 PFD」与级联段等价（= 到达地面载波电平 C + 10·lg(4π/λ²)，整载波，
   // 含大气、雨、云衰减与其他损耗，用下行每载波 EIRP transponderOutputEIRP），只作工作点读数——不拿它去比 RR 限值。
 
   // ============ RR Art.21 Table 21-4 PFD 限值（RR 2024）============
@@ -1019,7 +1022,7 @@ function performCalculations(satParams, inputs, captureInputs) {
       res147: inputs.art21Res147 === true, pre1995: inputs.art21Pre1995 === true,
       N: inputs.art21N, Nv: inputs.art21Nv, NN: inputs.art21NN, NS: inputs.art21NS
     },
-    eirpDbw: transponderOutputEIRP,
+    eirpDbw: fluxEirp,
     slantRangeKm: rxSlantRange,
     occBwHz: psdBandwidth * 1000
   });
@@ -1124,11 +1127,15 @@ function performCalculations(satParams, inputs, captureInputs) {
     results.islTotalCNResult = display('islTotalCNResult', islTotalCN, 2);               // 多跳并联后等效 C/N (dB，ISL 链路自身)
     results.islImpactResult = display('islImpactResult', islImpact, 2);                 // ISL 对合计 C/N 的代价 (dB)
     // 级联折算 C/N（口径同 totalCT）：使 上行C/N ⊕ 该值 = 上行C/N(含ISL)，瀑布逐行算得通
-    results.islCascadeCNResult = (-10 * Math.log10(islCascadeLin)).toFixed(2 + FX);
+    results.islCascadeCNResult = display('islCascadeCNResult', -10 * Math.log10(islCascadeLin), 2);
     // ISL 计算模式 + 各模式链路预算中间量（供瀑布「ISL 性能评估」段按链路类型分别展示）
     results.islModeResult = islMode; // 'manual' | 'rf' | 'optical'
     if (islMode === 'rf' && islBudgetDetail.rf) {
       const b = islBudgetDetail.rf;
+      const flux = carrierPfd(b.eirp, b.dist, 0, 0, b.miscLoss);
+      results.islFreePFDResult = flux.free;
+      results.islArrivalPFDResult = flux.actual;
+      results.islPSDResult = b.eirp - 10 * Math.log10(psdBandwidth * 1000);
       results.islRfEirpResult = display('islRfEirpResult', b.eirp, 2);        // ISL EIRP (dBW)
       results.islRfFreqResult = display('islRfFreqResult', b.freq, 2);        // ISL 频率 (GHz)
       results.islRfDistResult = display('islRfDistResult', b.dist, 0);        // 单跳距离 (km)
@@ -1137,6 +1144,8 @@ function performCalculations(satParams, inputs, captureInputs) {
       results.islRfMiscLossResult = display('islRfMiscLossResult', b.miscLoss, 2); // 其他损耗 (dB)
     } else if (islMode === 'optical' && islBudgetDetail.opt) {
       const b = islBudgetDetail.opt;
+      // 指向及光学损耗是两端合计，只能给出理想轴向值，无法拆出实际入射通量。
+      results.islOptFreePFDResult = freeSpacePfd(b.txPowerDbm - 30 + b.gTx, b.dist);
       results.islOptTxPowerResult = display('islOptTxPowerResult', b.txPowerDbm, 2);   // 发射光功率 (dBm)
       results.islOptTxApertureResult = display('islOptTxApertureResult', b.txAperture, 3); // 发射口径 (m)
       results.islOptRxApertureResult = display('islOptRxApertureResult', b.rxAperture, 3); // 接收口径 (m)
@@ -1160,22 +1169,17 @@ function performCalculations(satParams, inputs, captureInputs) {
   }
   results.actualDownlinkCT = display('actualDownlinkCT', actualDownlinkCT, 2); // 载波下行C/T
   results.actualDownlinkCN0 = display('actualDownlinkCN0', downlinkCN + RXnoiseBW, 2); // 载波下行C/N₀
-  results.arrivalPFDAtGroundResult = display('arrivalPFDAtGroundResult', arrivalPFDAtGround, 2); // 卫星到地面 PFD（实际到达，含衰减，整载波）：到达地面载波电平 + 10·lg(4π/λ²)，与下行功率链自洽
-  // RR Art.21 Table 21-4（RR 2024）：自由空间口径、参考带宽内的到达 PFD 与限值 / 余量。RR 无限值或缺参时为 null（界面显示「—」）
-  const a21 = (v) => (v === null || v === undefined || !isFinite(v)) ? null : v.toFixed(2 + FX);
-  results.pfdFreeSpaceRefBwResult = a21(art21Pfd.pfdRef); // 自由空间到达 PFD（参考带宽内）dB(W/m²)：EIRP − 10·lg(4πd²) + 10·lg(min(B_ref,B_occ)/B_occ)
-  results.ituPfdLimitResult = a21(art21Pfd.limit); // RR 限值（参考带宽内）dB(W/m²)
-  results.ituPfdMarginResult = a21(art21Pfd.margin); // 余量 = 限值 − 自由空间到达 PFD（参考带宽内）
-  results.ituPfdLimitPerM2 = a21(art21Pfd.limitCarrierBw); // 限值折算到载波占用带宽：限值 + 10·lg(max(B_occ,B_ref)/B_ref)
-  results.ituPfdRefBandwidth = art21Pfd.refBwHz ? String(art21Pfd.refBwHz / 1000) : null; // 参考带宽（kHz）：4 / 1000 / 1500
-  results.ituPfdBandMarginResult = a21(art21Pfd.bandMargin);
-  results.ituPfdExceptionMarginResult = a21(art21Pfd.exceptionMargin);
-  results.ituPfdRowResult = art21Pfd.rowId || ''; // 适用的 Table 21-4 行（art21Table214.json 的 id）
-  results.ituPfdMissingResult = art21Pfd.missing.join(', '); // 判定 / 计算所缺参数（N、Nv、NN、NS 等）
+  writeFluxResults(results, display, upFlux, downFlux, art21Pfd, psdBandwidth);
+  results.uplinkClearGasResult = up.clearGas;
+  results.downlinkClearGasResult = dn.clearGas;
+  results.downlinkAppliedPathLossResult = downlinkFSL + fluxAtten + downlinkMiscLoss;
+  results.appliedGTResult = gOverTe - downlinkGtDegEff;
+  results.appliedNoiseTempKResult = uplinkRainDominant ? noRainK : wetK;
+  results.rxInputPowerResult = cLevelAtGround + rxAntennaGain - rxFeederLoss;
   results.ituPfdOrbitResult = art21Orbit; // 查表所用轨道类别（GSO / NGSO，见上方判定）
   // 噪声温度
   // 天线噪温：自动模式回报实际所用值（§3 算得），并附模式标注供瀑布/详情区分
-  results.antennaNoiseTempResult = antennaNoiseTempAuto ? +antennaNoiseTempEff.toFixed(2 + FX) : antennaNoiseTemp;
+  results.antennaNoiseTempResult = antennaNoiseTempAuto ? +display('antennaNoiseTempResult', antennaNoiseTempEff, 2) : antennaNoiseTemp;
   results.antennaNoiseTempModeResult = antennaNoiseTempAuto ? '自动' : '自定义';
   results.receiverNoiseTempResult = receiverNoiseTemp;
   results.rainNoiseTempResult = display('rainNoiseTempResult', rainNoiseTemp, 2);
@@ -1202,8 +1206,8 @@ function performCalculations(satParams, inputs, captureInputs) {
   const linkDelay = (slantRange + islTotalDistance + rxSlantRange) / 299792.458 * 1000; // ms
   results.linkDelayResult = display('linkDelayResult', linkDelay, 1);
   // 上/下行单程传播时延（分列展示，上下行星地斜距不同 → 时延可不同）
-  results.linkDelayUpResult = (slantRange / 299792.458 * 1000).toFixed(1 + FX);     // ms，上行段传播时延
-  results.linkDelayDownResult = (rxSlantRange / 299792.458 * 1000).toFixed(1 + FX); // ms，下行段传播时延
+  results.linkDelayUpResult = display('linkDelayUpResult', slantRange / 299792.458 * 1000, 1);     // ms，上行段传播时延
+  results.linkDelayDownResult = display('linkDelayDownResult', rxSlantRange / 299792.458 * 1000, 1); // ms，下行段传播时延
   // ISL 段总距离（km）。走 ISL 时上行+下行两段时延加不出总时延，SLA 的「单程时延」依据列
   // 靠这一项把三段距离摆齐：(d_up + d_ISL + d_down) / c。0 跳时为 0，依据列会把它跳过。
   results.islDistanceResult = display('islDistanceResult', islTotalDistance, 2);
@@ -1348,9 +1352,8 @@ function performCalculations(satParams, inputs, captureInputs) {
   results.UPCmarginResult = display('UPCmarginResult', upcMargin, 3);
   results.stationEIRPResult = display('stationEIRPResult', stationEIRP, 3);
   results.PFDcResult = display('PFDcResult', PFDc, 3);
-  results.arrivalPFDAtSatelliteResult = display('arrivalPFDAtSatelliteResult', arrivalPFDAtSatellite, 3); // 实际到达卫星通量密度（载波电平+单位面积增益）
   results.stationPSDResult = display('stationPSDResult', stationPSD, 3);
-  results.satellitePSDResult = display('satellitePSDResult', satellitePSD, 3);  results.transponderCapacity = display('transponderCapacity', transponderCapacity, 3);
+  results.transponderCapacity = display('transponderCapacity', transponderCapacity, 3);
   results.eirpPerCarrier = display('eirpPerCarrier', eirpPerCarrier, 3);
   results.uplinkPowerRatioResult = display('uplinkPowerRatioResult', uplinkPowerRatio, 3);
   results.downlinkPowerRatioResult = display('downlinkPowerRatioResult', downlinkPowerRatio, 3);

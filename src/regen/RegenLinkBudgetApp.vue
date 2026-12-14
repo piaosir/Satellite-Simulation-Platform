@@ -826,7 +826,7 @@ const METRIC_OPTIONS_DN = [
   { key: 'modcodResult', label: 'MODCOD', type: 'text', tip: '从 MODCOD 库中所选档位的名称；未从库中选择则按「调制方式 + FEC 码率」拼出' },
   { key: 'allocBandwidthResult', label: '分配带宽 (kHz)' },
   { key: 'satellitePSDResult', label: '下行 EIRP 谱密度 (dBW/Hz)' },
-  { key: 'arrivalPFDAtGroundResult', label: '到达地面 PFD (dBW/m²)' }
+  { key: 'arrivalPFDAtGroundResult', label: '到达地面功率通量密度 (dBW/m²)' }
 ]
 const METRIC_OPTIONS_ISL = [
   { key: 'linkmargin', label: '链路余量 (dB)' },
@@ -867,7 +867,7 @@ const RESULT_DEFS_BY = {
     ...mkResultDefs(METRIC_OPTIONS_UP),
     ...extraResultDefs([
       'slantRangeResult', 'elevationResult', 'linkDelayUpResult',
-      'azimuthResult', 'txAntennaGainResult', 'arrivalPFDAtSatelliteResult',
+      'azimuthResult', 'txAntennaGainResult', 'uplinkFreePFDResult', 'uplinkClearPFDResult', 'arrivalPFDAtSatelliteResult',
       'uplinkRainAttenuation', 'uplinkFSLResult', 'uplinkAtmosphericAttenuationResult',
       'uplinkCloudAttenuation', 'uplinkTotalAttenuationResult',
       'satelliteGTResult', 'thresholdCN', 'symbolRateResult', 'noiseBW'
@@ -878,7 +878,7 @@ const RESULT_DEFS_BY = {
     { key: 'EIRPsResult', label: '下行载波 EIRP', unit: 'dBW' },
     ...extraResultDefs([
       'rxSlantRangeResult', 'rxElevationResult', 'linkDelayDownResult',
-      'rxAzimuthResult', 'rxAntennaGainResult',
+      'rxAzimuthResult', 'rxAntennaGainResult', 'downlinkFreePFDResult', 'downlinkClearPFDResult', 'appliedGTResult',
       'downlinkRainAttenuationResult', 'downlinkFSLResult', 'downlinkAtmosphericAttenuationResult',
       'downlinkCloudAttenuation', 'downlinkTotalAttenuationResult',
       'systemNoiseTempKResult', 'thresholdCN', 'symbolRateResult', 'noiseBW'
@@ -886,10 +886,11 @@ const RESULT_DEFS_BY = {
   ],
   isl: [
     ...mkResultDefs(METRIC_OPTIONS_ISL),
-    ...extraResultDefs(['islRfFslResult', 'islRfGtResult', 'islRfMiscLossResult', 'thresholdCN', 'symbolRateResult', 'noiseBW'])
+    ...extraResultDefs(['islFreePFDResult', 'islArrivalPFDResult', 'islPSDResult', 'islRfFslResult', 'islRfGtResult', 'islRfMiscLossResult', 'thresholdCN', 'symbolRateResult', 'noiseBW'])
   ],
   laser: [
     ...mkResultDefs(METRIC_OPTIONS_LASER),
+    ...extraResultDefs(['laserFreePFDResult', 'laserArrivalPFDResult']),
     { key: 'laserGRxResult', label: '接收增益', unit: 'dBi' },
     { key: 'laserPointLossTxResult', label: '发射指向损耗', unit: 'dB' },
     { key: 'laserPointLossRxResult', label: '接收指向损耗', unit: 'dB' },

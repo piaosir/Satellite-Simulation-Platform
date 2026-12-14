@@ -1164,23 +1164,24 @@ console.log('\n=== 12 方案二：级联精简（传播项折叠 / 手算链完�
   // 2026-11-14：星间跳可用度默认 100%，逐跳回显及纯星间系统可用度随新口径更新四条指纹。
   // 2026-12-14：按下垫面、气体、总大气衰减和未舍入电平更新 8 条含星地段的回归快照。纯激光链不变。
   // 这些哈希仅检测回归。SG3 参考值与独立功率链闭合断言见 ituPropagation.test.mjs。
+  // 逐跳 PFD、接收功率及工作点噪温加入指纹。星间 FSL、C/N、光功率用全精度递推。
   const BASELINE = {
-    '弯管 站→透明星→站': ['b15c8a358e439704', { nodes: [TX_ES, TXP_SAT, RX_ES], hops: [UP_HOP, DN_HOP], carrier: CARRIER }],
-    '弯管·两端有雨·UPC': ['a6294723958c4a60', {
+    '弯管 站→透明星→站': ['a841bfe03115b505', { nodes: [TX_ES, TXP_SAT, RX_ES], hops: [UP_HOP, DN_HOP], carrier: CARRIER }],
+    '弯管·两端有雨·UPC': ['3c911f73828ff4d6', {
       nodes: [Object.assign({}, TX_ES, { rainRate: '60', uplinkPowerControl: '是', upcValue: '4' }),
         TXP_SAT, Object.assign({}, RX_ES, { rainRate: '42' })],
       hops: [UP_HOP, DN_HOP], carrier: CARRIER
     }],
-    '再生 站→再生星→站': ['29fe20b1c0270e43', { nodes: [TX_ES, RGx('再生星'), RX_ES], hops: [UP_HOP, DN_HOP], carrier: CARRIER }],
-    '再生·带解调实现损失': ['89eb5940b6c97f82', {
+    '再生 站→再生星→站': ['fbde928c21529e82', { nodes: [TX_ES, RGx('再生星'), RX_ES], hops: [UP_HOP, DN_HOP], carrier: CARRIER }],
+    '再生·带解调实现损失': ['1b5103d976806065', {
       nodes: [TX_ES, RGx('再生星', { demodLossDb: '0.8' }), Object.assign({}, RX_ES, { demodLossDb: '1.2' })],
       hops: [UP_HOP, DN_HOP], carrier: CARRIER
     }],
-    '双透明星 ISL 链': ['9f2df148568fb968', {
+    '双透明星 ISL 链': ['d4b65a76e081bc61', {
       nodes: [TX_ES, Object.assign({}, TXP_SAT, { name: 'A星' }), Object.assign({}, TXP_SAT, { name: 'B星' }), RX_ES],
       hops: [UP_HOP, ISLx, DN_HOP], carrier: CARRIER
     }],
-    '六节点混合链（4 段）': ['922fe04ec3e39aa9', {
+    '六节点混合链（4 段）': ['02eb3342a3388cdf', {
       nodes: [TX_ES, RGx('再生星A', { procDelayMs: '1.5' }), Object.assign({}, TXP_SAT, { name: '透明星B' }),
         Object.assign({}, RX_ES, { name: '转接站C', powerW: '60' }), RGx('再生星D', { procDelayMs: '2.5' }),
         Object.assign({}, RX_ES, { name: '末端站E' })],
@@ -1189,11 +1190,11 @@ console.log('\n=== 12 方案二：级联精简（传播项折叠 / 手算链完�
         Object.assign({}, DN_HOP, { slantRange: '39000', elevation: '28' })],
       carrier: CARRIER
     }],
-    '全激光链': ['021df6fce7dab09e', { nodes: [RGx('源星'), RGx('宿星')], hops: [LASERx], carrier: CARRIER }],
-    '激光混合链（3 段）': ['5525263313c4aa2b', {
+    '全激光链': ['85291d8f22b407c0', { nodes: [RGx('源星'), RGx('宿星')], hops: [LASERx], carrier: CARRIER }],
+    '激光混合链（3 段）': ['b2186bc7d82c0523', {
       nodes: [TX_ES, RGx('再生星A'), RGx('再生星B'), RX_ES], hops: [UP_HOP, LASERx, DN_HOP], carrier: CARRIER
     }],
-    '逐段体制（QPSK → 8PSK）': ['1be4962ce2956c2e', {
+    '逐段体制（QPSK → 8PSK）': ['8ec2142982c299ac', {
       nodes: [TX_ES, RGx('再生星'), RX_ES], hops: [UP_HOP, DN_HOP],
       carrier: CARRIER, carriers: [CARRIER, Object.assign({}, CARRIER, { modulation: '8PSK' })]
     }]
@@ -1202,6 +1203,29 @@ console.log('\n=== 12 方案二：级联精简（传播项折叠 / 手算链完�
   for (const [name, [want, chain]] of Object.entries(BASELINE)) {
     const rr = computeLinkChain(chain);
     const got = rr.success ? digest(rr.data) : 'ERR';
+    const segments = require('../utils/waterfallBuilder.js').buildWaterfallSegments({ orbitType: 'E2E', results: rr.data });
+    ok(name + ' 详细表不列下行限值校核，保留每跳通量密度',
+      !segments.some(s => s.id === 'pfdLimit' || s.rows.some(r => /ITU PFD|参考带宽内|整带 PFD/.test(r.label)))
+      && segments.flatMap(s => s.rows).filter(r => ['到达端通量密度', '入射光功率通量密度'].includes(r.label)).length === rr.data.hops.length);
+    for (const h of rr.data.hops) {
+      const arrival = N(h.arrivalPFDResult);
+      const free = N(h.freePFDResult);
+      const other = N(h.miscResult);
+      if (h.type !== 'laser') {
+        const expected = N(h.txEirpResult) - 10 * Math.log10(4 * Math.PI * (N(h.distanceResult) * 1000) ** 2);
+        ok(name + ' 第' + (h.index + 1) + '跳自由空间 PFD', near(free, expected, .00011));
+      }
+      ok(name + ' 第' + (h.index + 1) + '跳入射通量', near(arrival, free - (h.propagation?.AT ?? 0) - other, .00011));
+      if (h.propagation) ok(name + ' 晴空只扣气体与其他损耗', near(N(h.clearPFDResult), free - N(h.clearGasResult) - other, .00016));
+      else ok(name + ' 真空段不造气象值', h.clearPFDResult === '');
+      if (h.type === 'down') {
+        const area = Math.PI * (N(h.rxDiameterResult) / 2) ** 2 * N(h.rxEffResult) / 100;
+        ok(name + ' 接收机输入功率与有效孔径闭合',
+          near(N(h.rxInputPowerResult), arrival + 10 * Math.log10(area) - N(h.rxFeederLossResult), .00011));
+        if (h.ituPfdRefBandwidth) ok(name + ' 参考带宽内 PFD 按本跳输出 EIRP',
+          near(N(h.pfdFreeSpaceRefBwResult), free + 10 * Math.log10(Math.min(1, N(h.ituPfdRefBandwidth) / N(h.psdBandwidthResult))), .00012));
+      }
+    }
     if (got === want) same++; else drift.push(`${name}: ${got} ≠ ${want}`);
   }
   ok(`★ 逐段数值与传播内核回归快照一致（${same}/${Object.keys(BASELINE).length} 条链指纹不变）`,

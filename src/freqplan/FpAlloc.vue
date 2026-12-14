@@ -16,7 +16,7 @@
 // 频带条的口径：
 //   · 视域 = 转发器频带 ∪ 所有载波块，两端各留一点 —— 越界的载波必须看得见，不能画到条外面去；
 //   · ★ 不做钳制：载波可以压在保护带里、可以越出频带边沿、可以互相重叠。保护带留多少是工程
-//     口径（现场把它分出去是常事），故保护带只进【吸附】【自动排布】与条上的斜纹留白，不当栏杆
+//     口径（现场把它分出去是常事），故保护带只进吸附、自动排布、试排、核算与斜纹留白，不当栏杆
 //     用；越界与重叠照旧由核算给出条目，但那是提示，不是拦阻。
 //   · 载波块按【所属波束】着色。归属不是一页的显示模式，而是这条转发器自己的事实（见 rowBeam）：
 //       频带被切开的（图上左右分色）—— 按频率认领，载波落在哪一段就是哪个波束，条顶上逐段一道
@@ -34,7 +34,7 @@
 // 单位：内部一律 MHz（同模型），屏上一律走工具栏那一个刻度 —— 这一页的每个带宽/频率读数与录入格
 // 都经 uFrom/uTo，故切到 kHz 时转发器表与这里写的是同一个数（见 freqPlanModel 的「显示单位」段）。
 import { computed, ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { buildAllocation, autoPlace, newCarrier, setCarrierEdge } from '../shared/freqPlanCapacity.js'
+import { buildAllocation, autoPlace, trialCarrier, newCarrier, setCarrierEdge } from '../shared/freqPlanCapacity.js'
 import { resolveAll, upFromDn, cleanFreq, POLS, POL_LABEL } from '../shared/freqPlanModel.js'
 import { num as parseNum } from '../shared/num.js'   // 全角容错：中文输入法下的全角数字也能落值
 import { useFreqUnit, useLateDraft } from './fpUnit.js'
@@ -55,7 +55,7 @@ const { U, numF: fu, dispF, toM, dval, dput, ddone } = useFreqUnit(() => props.u
 // 前缀（3732 的中途是 3、36 MHz 的中途是 3）就把这一行重排到别处，tr 一挪焦点掉到 body，后面的键全丢
 const { lval, lput, lend } = useLateDraft(() => props.unit, dispF, toM)
 const guardMHz = ref(0)
-const gv = () => Number(guardMHz.value) || 0
+const gv = () => Math.max(0, Number(guardMHz.value) || 0)
 
 // 着色只有开与关 —— 一条载波归哪个波束不是这一页的显示模式，是转发器自己的事实（见 rowBeam）
 const colorOn = ref(true)
@@ -63,6 +63,23 @@ const res = computed(() => buildAllocation(props.plan, props.carriers, {
   guardMHz: gv(), unit: props.unit, side: 'dn'
 }))
 const S = computed(() => res.value.summary)
+
+// 需求只留在本窗口，不进入计划、历史或导出。试排表打开时才计算。
+const trialOpen = ref(false)
+const trialBw = ref(null)
+const trialPwr = ref(null)
+const trials = computed(() => trialCarrier(res.value.groups, {
+  occBwMHz: trialBw.value, pwrBwMHz: trialPwr.value, guardMHz: gv()
+}))
+// 窄载波不能用图上 0.01 MHz 的精度，尤其不能把负余量显示成零。
+const trialNum = (mhz) => mhz == null ? '—' : dispF(mhz)
+function useTrial(row) {
+  if (!row.carrier) return
+  trialOpen.value = false
+  addCarrier(row.group, row.carrier)
+  emit('select-channel', row.group.channelId)
+  nextTick(() => bodyEl.value?.querySelector('.tp.open:not(.orph)')?.scrollIntoView({ block: 'nearest' }))
+}
 
 // 「转发器」那一列的下拉：按 id 选，不按编号选 —— 编号可以重（两条 C1 是常事），
 // 重号的在标签上补一个下行中心频率把它们分开
@@ -172,8 +189,8 @@ function nextName(g) {
     if (!used.has(n)) return n
   }
 }
-function addCarrier(g) {
-  const c = newCarrier({ name: nextName(g), channelId: g.channelId, channelNo: g.no || '' })
+function addCarrier(g, fields = {}) {
+  const c = newCarrier({ name: nextName(g), channelId: g.channelId, channelNo: g.no || '', ...fields })
   emit('update:carriers', [...props.carriers, c])
   selectOne(c.id)
   openId.value = g.channelId       // 收起的那一条上加了一条，不摊开等于没加
@@ -686,16 +703,52 @@ function nudge(g, sign, big) {
     <div class="cbar">
       <button class="mini" :disabled="!carriers.length" @click="doAutoPlace" title="将未定中心频率的载波在所属转发器内依次排布（首次适配 + 保护带）">自动排布</button>
       <button class="mini" :disabled="!carriers.length" @click="balanceAll" title="将各载波的功率带宽置为其占用带宽（功带平衡的起点，随后可逐条调整）">功带对齐</button>
-      <label class="fld" title="仅作用于吸附、自动排布与条带上的斜纹留白：条带拖动不受其约束，保护带仍可分出">保护带
+      <label class="fld" title="试排时相邻载波间留一段保护带，转发器两端各留半段。手动拖动不受限。">保护带
         <input class="ci num nar" :value="dval('guard', guardMHz)"
-          @input="dput('guard', $event.target.value, (m) => { guardMHz = m ?? 0 })" @blur="ddone" /> {{ U }}</label>
+          @input="dput('guard', $event.target.value, (m) => { guardMHz = Math.max(0, m ?? 0) })" @blur="ddone" /> {{ U }}</label>
       <span class="sep"></span>
+      <button class="sw" :class="{ on: trialOpen }" :aria-pressed="trialOpen" @click="trialOpen = !trialOpen"
+        title="按上下行连续频段及下行功率带宽试排，各波束分别列出备选频点">载波试排</button>
       <button class="sw" :class="{ on: colorOn }" :aria-pressed="colorOn ? 'true' : 'false'" @click="colorOn = !colorOn"
         title="载波块按所属波束着色。频带划分给多个波束时按频率归属（条带顶部色带即划分点，载波与其上方对应段同色）；多个波束同频叠放时在组头点击色片选择；逐条载波可在明细表「波束」列中锁定">波束着色</button>
       <span class="spacer"></span>
       <span class="sm" v-if="S.issueCount"><b class="bad">{{ S.issueCount }}</b> 处冲突</span>
     </div>
 
+    <template v-if="trialOpen">
+      <div class="cbar demand">
+        <label class="fld">占用带宽
+          <input class="ci num" :value="dval('trialBw', trialBw)" inputmode="decimal"
+            @input="dput('trialBw', $event.target.value, (m) => { trialBw = m })" @blur="ddone" /> {{ U }}</label>
+        <label class="fld">功率带宽
+          <input class="ci num" :value="dval('trialPwr', trialPwr)" inputmode="decimal"
+            @input="dput('trialPwr', $event.target.value, (m) => { trialPwr = m })" @blur="ddone" /> {{ U }}</label>
+        <span class="spacer"></span>
+        <span class="sm"><span>候选频点</span> <b>{{ trials.filter(r => r.carrier).length }}</b></span>
+      </div>
+      <div class="trial-scroll" v-if="trials.length">
+        <table class="trial">
+          <thead><tr>
+            <th>转发器</th><th>下行波束</th>
+            <th title="上下行共同频段内，扣除保护带后的最大连续带宽">最大连续</th>
+            <th title="最大连续带宽减去新增载波占用带宽">连续余量</th>
+            <th title="下行功率带宽余额减去新增载波功率带宽">功带余量</th>
+            <th>下行中心</th><th>{{ U }}</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="r in trials" :key="r.group.channelId + ':' + (r.beam?.id || '')">
+              <td data-i18n-skip>{{ r.group.no || '—' }} {{ r.group.dnPol }}</td>
+              <td data-i18n-skip>{{ r.beam?.name || '—' }}</td>
+              <td :title="r.maxMHz == null ? '频带或载波参数缺失，或已有频率冲突' : ''">{{ trialNum(r.maxMHz) }}</td>
+              <td :class="{ deficit: r.bwMarginMHz < 0 }">{{ trialNum(r.bwMarginMHz) }}</td>
+              <td :class="{ deficit: r.pwrMarginMHz < 0 }" :title="r.pwrFreeMHz == null ? '功率带宽或下行带宽缺失' : ''">{{ trialNum(r.pwrMarginMHz) }}</td>
+              <td><b>{{ trialNum(r.dnFc) }}</b></td>
+              <td><button class="mini" :disabled="!r.carrier" @click="useTrial(r)">加入计划</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
     <div class="body" ref="bodyEl">
       <section v-for="g in groups" :key="g.channelId" class="tp" :data-g="g.channelId"
         :class="{ open: isOpen(g), used: g.count > 0, bad: g.issues.length, orph: g.orphan }">
@@ -928,7 +981,18 @@ function nudge(g, sign, big) {
 
 <style scoped>
 .fpal { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.cbar { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-bottom: 1px solid var(--border); }
+.cbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 5px 8px; border-bottom: 1px solid var(--border); }
+.cbar .fld .ci { width: 7em; background: var(--field-bg); border-color: var(--field-border); }
+.cbar .fld .ci:focus { border-color: var(--accent-ui); }
+.demand { background: var(--surface-2); }
+.trial-scroll { max-height: 40%; overflow: auto; border-bottom: 1px solid var(--border-strong); }
+.trial { width: 100%; border-spacing: 0; font-size: var(--fs-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.trial th, .trial td { text-align: right; padding: 3px 8px; border-bottom: 1px solid var(--border); }
+.trial th { position: sticky; top: 0; background: var(--surface-2); color: var(--text-muted); font-weight: 500; }
+.trial :is(th, td):nth-child(-n+2) { text-align: left; }
+.trial tr:hover { background: var(--wash-hover); }
+.trial .deficit { color: var(--danger); }
+.trial .mini { font-size: inherit; }
 .spacer { flex: 1; }
 .sep { width: 1px; height: 14px; background: var(--border); }
 .fld { font-size: var(--fs-3); color: var(--text-muted); display: inline-flex; align-items: center; gap: 4px; }

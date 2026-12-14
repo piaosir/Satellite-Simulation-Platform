@@ -521,7 +521,9 @@ const RESULT_DEFS = [
   ...[
     'slantRangeResult', 'rxSlantRangeResult', 'linkDelayResult',
     'azimuthResult', 'rxAzimuthResult', 'txAntennaGainResult', 'rxAntennaGainResult',
-    'arrivalPFDAtSatelliteResult',
+    'uplinkFreePFDResult', 'uplinkClearPFDResult', 'arrivalPFDAtSatelliteResult',
+    'downlinkFreePFDResult', 'downlinkClearPFDResult', 'arrivalPFDAtGroundResult',
+    'psdBandwidthResult', 'downlinkAppliedPathLossResult', 'appliedGTResult',
     'uplinkRainAttenuation', 'downlinkRainAttenuationResult',
     'uplinkFSLResult', 'downlinkFSLResult',
     'uplinkAtmosphericAttenuationResult', 'downlinkAtmosphericAttenuationResult',

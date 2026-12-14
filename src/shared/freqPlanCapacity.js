@@ -59,6 +59,7 @@ export function newCarrier(patch = {}) {
 }
 
 const GUARD_DEFAULT = 0.0   // 保护带默认 0（是否留、留多少是工程口径，交由界面给值）
+const guardOf = (v) => Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : GUARD_DEFAULT
 
 // 载波挂在哪条转发器上：先认 id，老载波（只存过编号）退回按编号认第一条同号的。
 function tpFinder(list, idOf, noOf) {
@@ -90,7 +91,7 @@ const xlateOf = (r) => ((r?.up?.fc != null && r?.dn?.fc != null) ? cleanFreq(r.u
  *   下行频带不是上行频带的平移，故不能拿上行的两端减个 Δ 冒充下行。默认 'up'。
  */
 export function computeLoading(plan, carriers, opts = {}) {
-  const guard = Number.isFinite(Number(opts.guardMHz)) ? Number(opts.guardMHz) : GUARD_DEFAULT
+  const guard = guardOf(opts.guardMHz)
   const unit = opts.unit || 'MHz'
   const side = opts.side === 'dn' ? 'dn' : 'up'
   const uu = unitLabel(unit)
@@ -130,6 +131,8 @@ export function computeLoading(plan, carriers, opts = {}) {
       // 这一侧挂着的波束与它们在本转发器频带里各占的段 —— 载波按频率认领波束靠它（见 rowBeam）
       beams,
       segs: (side === 'dn' ? r.segsDn : r.segsUp) || [],
+      segsUp: r.segsUp,
+      segsDn: r.segsDn,
       // 同频叠放时载波默认归哪个波束（见 rowBeam）。留空 = 第一个
       carrierBeamId: r.raw?.carrierBeamId || '',
       carriers: [],
@@ -237,7 +240,8 @@ export function computeLoading(plan, carriers, opts = {}) {
       powerBwMHz: totalPwr,
       bwUtil: totalBw > 0 ? totalOcc / totalBw : null,
       pwrUtil: totalBw > 0 ? totalPwr / totalBw : null,
-      freeBwMHz: totalBw - Math.max(totalOcc, totalPwr),
+      // 一只转发器的空闲频谱不能抵另一只的功率缺口。超配在本组保留负读数。
+      freeBwMHz: withBw.reduce((sum, t) => sum + Math.max(0, t.freeMHz), 0),
       totalRateKbps: totalRate,
       totalRateMbps: totalRate / 1000,
       // 频谱效率按已占用带宽算（不是按总带宽——空着的转发器不该拉低效率读数）
@@ -249,12 +253,88 @@ export function computeLoading(plan, carriers, opts = {}) {
   }
 }
 
+// 先对按起频排序的载波两侧各扩一段保护带，再取并集的补集。重叠区间不能让游标回退。
+function spectrumGaps(f1, f2, fixed, guard) {
+  const gaps = []
+  let cursor = f1
+  for (const f of fixed) {
+    const a = Math.max(f1, f.a - guard), end = Math.min(f2, f.b + guard)
+    if (end <= f1 || a >= f2) continue
+    if (a > cursor) gaps.push({ x: cursor, end: a })
+    if (end > cursor) cursor = end
+  }
+  if (f2 > cursor) gaps.push({ x: cursor, end: f2 })
+  return gaps
+}
+
+/**
+ * 新载波试排。每个下行波束独立给一个备选，不能把同一转发器的多行相加。
+ * 统一在下行域求交，功率带宽按分配表的下行带宽计。功率缺项不按零占用，
+ * 已录但未定频的载波也不能视作空白。只返回数据，写入由用户在分配表触发。
+ */
+export function trialCarrier(groups, { occBwMHz, pwrBwMHz, guardMHz } = {}) {
+  const guard = guardOf(guardMHz)
+  const positive = (v) => Number.isFinite(v) && v > 0
+  const rows = []
+  for (const g of groups) {
+    const dx = g.xlateMHz
+    const dnBw = g.dnF2 - g.dnF1
+    const upBw = g.upF2 - g.upF1
+    const tol = 8 * Number.EPSILON * Math.max(1, Math.abs(g.upFc), Math.abs(g.dnFc), Math.abs(dx))
+    const zero = (n) => Math.abs(n) <= tol ? 0 : n
+    const powerKnown = positive(dnBw) && g.carriers.every((c) => Number.isFinite(c.pwrBwMHz) && c.pwrBwMHz >= 0)
+    const pwrFreeMHz = powerKnown ? zero(dnBw - g.pwrSum) : null
+    const pwrMarginMHz = powerKnown && positive(pwrBwMHz) ? zero(pwrFreeMHz - pwrBwMHz) : null
+    const known = Number.isFinite(dx) && positive(upBw) && positive(dnBw)
+      && g.carriers.every((c) => Number.isFinite(c.fcMHz) && positive(c.occBwMHz))
+    const fixed = known ? g.carriers.map((c) => ({
+      a: c.fcMHz - dx - c.occBwMHz / 2, b: c.fcMHz - dx + c.occBwMHz / 2
+    })).sort((a, b) => a.a - b.a) : []
+    const lo = Math.max(g.upF1 - dx, g.dnF1)
+    const hi = Math.min(g.upF2 - dx, g.dnF2)
+    const conflict = fixed.some((f, i) => f.a < lo - tol || f.b > hi + tol
+      || (i > 0 && f.a - fixed[i - 1].b < guard - tol))
+    // 与装填核算的 n 段保护带一致。已贴边的存量载波保持原位，新载波在转发器两端各留半段。
+    const limit = Math.max(0, hi - lo - g.occSum - guard * (g.count + 1))
+    const gaps = known && !conflict ? spectrumGaps(lo + guard / 2, hi - guard / 2, fixed, guard) : []
+    const ups = g.segsUp.length ? g.segsUp : [{ f1: g.upF1, f2: g.upF2 }]
+    const dns = g.segsDn.length ? g.segsDn : [{ f1: g.dnF1, f2: g.dnF2 }]
+    for (const dn of dns) {
+      let maxMHz = known && !conflict ? 0 : null
+      let best = null
+      for (const gap of gaps) for (const up of ups) {
+        if (![up.f1, up.f2, dn.f1, dn.f2].every(Number.isFinite)) continue
+        const a = Math.max(gap.x, dn.f1, up.f1 - dx)
+        const b = Math.min(gap.end, dn.f2, up.f2 - dx)
+        const width = b - a
+        if (width <= tol) continue
+        maxMHz = Math.max(maxMHz, Math.min(limit, width))
+        // 先用放得下的最窄空档，尽量保留大段连续频谱。等宽时取低频端。
+        if (!positive(occBwMHz) || occBwMHz > Math.min(limit, width) + tol) continue
+        if (!best || width < best.width - tol || (Math.abs(width - best.width) <= tol && a < best.a)) {
+          best = { a, width }
+        }
+      }
+      const dnFc = best && pwrMarginMHz != null && pwrMarginMHz >= 0 ? best.a + occBwMHz / 2 : null
+      rows.push({
+        group: g, beam: dn.beam || null, maxMHz, pwrFreeMHz, pwrMarginMHz, dnFc,
+        bwMarginMHz: maxMHz != null && positive(occBwMHz) ? zero(maxMHz - occBwMHz) : null,
+        carrier: dnFc == null ? null : {
+          channelId: g.channelId, channelNo: g.no, beamId: dn.beam?.id || '',
+          fcMHz: dnFc + dx, occBwMHz, pwrBwMHz
+        }
+      })
+    }
+  }
+  return rows.sort((a, b) => Number(!!b.carrier) - Number(!!a.carrier))
+}
+
 /**
  * 自动排布：把未定中心频率的载波在其所属转发器内依次摆开（首次适配 + 保护带）。
  * 返回新的载波数组（不改原数组——排布是可撤销的动作，原地改会让「撤销」无处可退）。
  */
 export function autoPlace(plan, carriers, opts = {}) {
-  const guard = Number.isFinite(Number(opts.guardMHz)) ? Number(opts.guardMHz) : GUARD_DEFAULT
+  const guard = guardOf(opts.guardMHz)
   const side = opts.side === 'dn' ? 'dn' : 'up'
   const out = (carriers || []).map((c) => ({ ...c }))
   const rs = resolveAll(plan).filter((r) => r.kind === 'transponder')
@@ -285,15 +365,8 @@ export function autoPlace(plan, carriers, opts = {}) {
     //   眼前那截空隙宽的载波会从空隙起点直接横穿到已定频载波身上（一键动作产出即非法），也不会
     //   跳到它后面那段空着的去。保护带在每条已定频载波两侧各让一段，与 computeLoading 的
     //   guardShort 同口径（那边是任意相邻两条之间都要够 guard）。
-    const gaps = []
-    let cursor = b.f1
-    for (const f of fixed) {
-      const a = Math.max(b.f1, f.a - guard), end = Math.min(b.f2, f.b + guard)
-      if (end <= b.f1 || a >= b.f2) continue
-      if (a > cursor) gaps.push({ x: cursor, end: a, used: 0, correction: 0 })
-      if (end > cursor) cursor = end
-    }
-    if (b.f2 > cursor) gaps.push({ x: cursor, end: b.f2, used: 0, correction: 0 })
+    const gaps = spectrumGaps(b.f1, b.f2, fixed, guard)
+      .map((gap) => ({ ...gap, used: 0, correction: 0 }))
     for (const c of list) {
       if (Number.isFinite(c.fcMHz)) continue
       const bw = Number(c.occBwMHz)

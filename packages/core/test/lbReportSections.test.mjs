@@ -9,7 +9,7 @@
 //      （只装一个模块的再生式配置出来的文件与改版前一个字不多）。
 //   ⑤ 两个主进程出口拿两节模型能跑通：Excel 几何表按模块各一张、表名带短名，详情表副标题带模块名；
 //      Word 正文里有模块小节与详情章的模块标题。
-//   ⑥ 瀑布段的列头走段自带的 heads（工况对照「晴空 / 降雨」、端到端逐段汇总「C/(N+I) / 段余量」）：
+//   ⑥ 瀑布段的列头走段自带的 heads（工况对照「晴空 / 工作点」、端到端逐段汇总「C/(N+I) / 段余量」）：
 //      Excel / Word 中英两版都不许印成「上行 / 下行」，英文版不许是中文（体检 #13）。
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
@@ -147,6 +147,8 @@ function makeModel(lang = 'zh', sections = [{ key: 'uplink', regenMode: 'uplink'
   const core = require(ROOT + '/packages/core/utils/waterfallBuilder.js')
   const R = {
     linkmargin: '3.00', thresholdCN: '4.50', RXnoiseBW: '65.00',
+    uplinkThermalCN: 12, downlinkThermalCN: 10, appliedGtLossResult: 2.9,
+    uplinkClearGasResult: .5, downlinkClearGasResult: .4, uplinkTotalAttenuationResult: 4, downlinkAppliedAttenuationResult: 8,
     uplinkCN: '12.00', downlinkCN: '10.00', carrierTotalCN: '7.50',
     uplinkRainAttenuation: '3.50', downlinkRainAttenuationResult: '7.60', gOverTdegradationResult: '2.90',
     uplinkPowerRatioResult: '10', downlinkPowerRatioResult: '20',
@@ -166,7 +168,7 @@ function makeModel(lang = 'zh', sections = [{ key: 'uplink', regenMode: 'uplink'
     })
     model.t = labelBundle(lang)
     report.enrichReportModel(model)
-    const heads = (lang === 'en' ? [['Clear Sky', 'Rain'], ['C/(N+I)', 'Segment Margin']] : [['晴空', '降雨'], ['C/(N+I)', '段余量']])
+    const heads = (lang === 'en' ? [['Clear Sky', 'Operating Point'], ['C/(N+I)', 'Segment Margin']] : [['晴空', '工作点'], ['C/(N+I)', '段余量']])
     const [P, U, UP, DN] = lang === 'en' ? ['Parameter', 'Unit', 'Uplink', 'Downlink'] : ['参数', '单位', '上行', '下行']
     // Excel 详情表：段题注下面那一行就是列头
     const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await report.buildReportWorkbook(model))
@@ -184,7 +186,7 @@ function makeModel(lang = 'zh', sections = [{ key: 'uplink', regenMode: 'uplink'
     // Word：列头文字进了正文，英文版这两张表里没有中文列头
     const xml = await (await JSZip.loadAsync(await buildReportDocx(model))).file('word/document.xml').async('string')
     for (const h of heads.flat()) assert.ok(xml.includes('>' + h + '<'), `${lang} Word 列头「${h}」`)
-    if (lang === 'en') for (const zh of ['晴空', '降雨', '段余量']) assert.ok(!xml.includes('>' + zh + '<'), `en Word 不许有中文列头「${zh}」`)
+    if (lang === 'en') for (const zh of ['晴空', '工作点', '段余量']) assert.ok(!xml.includes('>' + zh + '<'), `en Word 不许有中文列头「${zh}」`)
   }
 }
 

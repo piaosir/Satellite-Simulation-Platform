@@ -34,9 +34,8 @@ export function lbConditions(ctx) {
   return {
     // 有星地跳才有大气传播：再生式只装了星间 / 激光模块时整组传播不出
     ground,
-    // RR Art.21 落地 PFD 限值：GSO / NGSO 引擎的下行出参（详细预算「ITU PFD 限值」那一行）；再生式只在装了下行模块时有；
-    // 端到端的级联台账不出这一行
-    pfd: ot === 'GEO' || ot === 'NGSO' || (ot === 'REGEN' && modes.includes('downlink')),
+    // 链路预算报告不列下行 PFD 限值校核及其专用引用。
+    pfd: false,
     orbit: ot === 'NGSO' || ot === 'REGEN' || ot === 'E2E',
     airborne: ground && u?.airborne === true,
     dvbS2: u ? !!u.dvbS2 : true,

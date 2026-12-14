@@ -25,6 +25,7 @@ function ok(name, cond, extra) {
 }
 const near = (a, b, tol = 1e-9) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= tol
 const lg = Math.log10
+const fsTot = (eirp, dKm) => eirp - 10 * lg(4 * Math.PI * Math.pow(dKm * 1000, 2))
 const T = A.TABLE
 
 // —— ① 表结构 ——
@@ -255,7 +256,6 @@ const T = A.TABLE
 
 // —— assessPfd：自由空间口径 ——
 {
-  const fsTot = (eirp, dKm) => eirp - 10 * lg(4 * Math.PI * Math.pow(dKm * 1000, 2))
   const a = A.assessPfd({ fGHz: 11.2, deltaDeg: 30, ctx: { orbit: 'GSO', latDeg: 39.9, lonDeg: 116.4 }, eirpDbw: 50, slantRangeKm: 38000, occBwHz: 36e6 })
   ok('宽载波：PFD_ref = EIRP − 10lg(4πd²) − 10lg(B_occ/B_ref)', near(a.pfdTotal, fsTot(50, 38000)) && near(a.pfdRef, fsTot(50, 38000) - 10 * lg(36e6 / 4000)), a.pfdRef)
   ok('余量 = 限值 − PFD_ref；限值折算到载波带宽 = 限值 + 10lg(B_occ/B_ref)', near(a.margin, -140 - a.pfdRef) && near(a.limitCarrierBw, -140 + 10 * lg(36e6 / 4000)))
@@ -356,7 +356,7 @@ const rrGso405 = (d) => d <= 5 ? -120 : d <= 15 ? -120 + (d - 5) : d <= 25 ? -11
   ok('Ka 19.95 GHz GSO：「实际到达 PFD（含衰减）」照出', Number.isFinite(num(z.arrivalPFDAtGroundResult)))
   const segs = wf.buildWaterfallSegments({ results: z, lang: 'zh', orbitType: 'GEO' })
   const psd = segs.find((s) => s.id === 'psd')
-  ok('Ka 19.95 GHz 瀑布：不再出 Art.21 限值 / 余量行', psd && !psd.rows.some((r) => /^(ituPfd|pfdFreeSpace)/.test(r.id)) && psd.rows.some((r) => r.id === 'arrivalPFDAtSatelliteResult'))
+  ok('Ka 19.95 GHz 瀑布：不再出 Art.21 限值 / 余量行', psd && !segs.some(s => s.id === 'pfdLimit') && !psd.rows.some((r) => /^(ituPfd|pfdFreeSpace)/.test(r.id)) && psd.rows.some((r) => r.id === 'arrivalPFDAtSatelliteResult'))
   const nz = ngso({ rxCenterFrequency: '20.0', centerFrequency: '30.0' }, { frequencyBand: 'Ka' })
   ok('Ka 20.0 GHz NGSO：同样 null', nz.ituPfdLimitResult === null && nz.ituPfdRowResult === '')
   // Q 37.5-40 GHz GSO
@@ -365,22 +365,24 @@ const rrGso405 = (d) => d <= 5 ? -120 : d <= 15 ? -120 + (d - 5) : d <= 25 ? -11
   ok('Q 38.5 GHz GSO：T21-4.32（−127 起，旧链 −115 起）', q.ituPfdRowResult === 'T21-4.32' && near(num(q.ituPfdLimitResult), rrGsoQ(eq), 0.006), `${q.ituPfdLimitResult} @δ=${eq}`)
 }
 {
-  // 瀑布四行与英文
+  // 校核结果仍供独立分析使用，详细表及其导出只保留载波 PFD。
   const d = geo({ rxCenterFrequency: '12.5', centerFrequency: '14.25' })
-  const zh = wf.buildWaterfallSegments({ results: d, lang: 'zh', orbitType: 'GEO' }).find((s) => s.id === 'psd')
-  const ids = zh.rows.map((r) => r.id)
-  ok('GEO 12.5 GHz 瀑布：参考带宽 / 自由空间 PFD / 限值 / 余量四行齐（下行列）',
-    ['ituPfdRefBandwidth', 'pfdFreeSpaceRefBwResult', 'ituPfdLimitResult', 'ituPfdMarginResult'].every((k) => ids.includes(k)) && !ids.includes('ituPfdLimitPerM2'))
-  const en = wf.buildWaterfallSegments({ results: d, lang: 'en', orbitType: 'GEO' }).find((s) => s.id === 'psd')
-  ok('瀑布英文标签', en.rows.some((r) => r.label === 'ITU PFD Margin') && en.rows.some((r) => r.label === 'Free-Space PFD (Ref. Bandwidth)'))
-  // 2026-10-17 前保存的记录（参考带宽是 '4kHz' 文本、没有新三项）：不冒出孤零零的「4kHz kHz」行
-  const old = Object.assign({}, d, { ituPfdRefBandwidth: '4kHz', ituPfdLimit4kHz: '-138.00' })
-  for (const k of ['pfdFreeSpaceRefBwResult', 'ituPfdLimitResult', 'ituPfdMarginResult']) delete old[k]
-  const op = wf.buildWaterfallSegments({ results: old, lang: 'zh', orbitType: 'GEO' }).find((s) => s.id === 'psd')
-  ok('旧记录：瀑布不出 Art.21 行（旧文本参考带宽不冒充新口径）', !op.rows.some((r) => /ituPfd|pfdFreeSpace/.test(r.id)))
+  const segs = wf.buildWaterfallSegments({ results: d, lang: 'zh', orbitType: 'GEO' })
+  const carrier = segs.find(s => s.id === 'psd')
+  ok('功率谱与通量密度保留原表端点和晴天名称', carrier.title === '功率谱与通量密度（上行 / 下行）' && carrier.cols === 2 && carrier.rows.map(r => r.label).join('|') ===
+    '载波 EIRP|载波占用带宽|发射端功率谱密度|到达端通量密度|到达通量密度（晴天）|自由空间到达 PFD')
+  const old = { ...d, ituPfdRefBandwidth: '4kHz', ituPfdLimit4kHz: '-138.00' }
   const n = ngso({ rxCenterFrequency: '18.5', centerFrequency: '28.5' }, { frequencyBand: 'Ka' })
-  const np = wf.buildWaterfallSegments({ results: n, lang: 'zh', orbitType: 'NGSO' }).find((s) => s.id === 'psd')
-  ok('NGSO 缺参：瀑布有自由空间 PFD 行、无限值 / 余量行', np.rows.some((r) => r.id === 'pfdFreeSpaceRefBwResult') && !np.rows.some((r) => r.id === 'ituPfdLimitResult' || r.id === 'ituPfdMarginResult'))
+  const band = { ...d, ituPfdBandMarginResult: 3, ituPfdExceptionMarginResult: 6 }
+  ok('测试样本覆盖有下行限值和余量的记录', d.ituPfdLimitResult != null && d.ituPfdMarginResult != null)
+  for (const lang of ['zh', 'en']) {
+    for (const [name, results] of [['GEO', d], ['旧记录', old], ['整带限值', band], ['NGSO', n]]) {
+      const details = wf.buildWaterfallSegments({ results, lang, orbitType: results === n ? 'NGSO' : 'GEO' })
+      ok(name + ' ' + lang + ' 无下行校核段及参考带宽、限值和余量行',
+        !details.some(s => s.id === 'pfdLimit' || s.rows.some(r => /^(ituPfd|pfdFreeSpace)/.test(r.id)))
+        && details.every((s, i) => s.no === i + 1))
+    }
+  }
 }
 {
   // NGSO 窗里的 GEO 星：按 GSO 查（轨道高度 35 786 km、倾角 0°）
@@ -393,6 +395,90 @@ const rrGso405 = (d) => d <= 5 ? -120 : d <= 15 ? -120 + (d - 5) : d <= 25 ? -11
   ok('再生下行：余量 = 限值 − 自由空间 PFD', near(num(dn.ituPfdMarginResult), num(dn.ituPfdLimitResult) - num(dn.pfdFreeSpaceRefBwResult), 0.011))
   const up = regen.computeRegenUplinkMode({ frequencyBand: 'Ku' }, P).data
   ok('再生上行：没有星地下行，Art.21 一组清空', up.ituPfdLimitResult === null && up.pfdFreeSpaceRefBwResult === null && up.ituPfdMarginResult === null && up.ituPfdRowResult === '')
+}
+
+// 整载波通量分别用几何扩散和各向同性有效孔径独立复核，全部读 exact，避免舍入遮蔽。
+{
+  const link = { centerFrequency: 14.25, rxCenterFrequency: 11.2, orbitAltitude: 1145, rxOrbitAltitude: 1145,
+    uplinkOtherLoss: .37, downlinkOtherLoss: .49, rxEIRP: 41.234567, uplinkAvailability: 99.99, rxDownlinkAvailability: 99.9 }
+  const bothClear = { ...link, uplinkAvailability: 100, rxDownlinkAvailability: 100 }
+  const cases = [
+    ['GEO', geo(link)], ['GEO', geo({ ...link, uplinkAvailability: 100 })], ['GEO', geo(bothClear)],
+    ['NGSO', ngso(link, { islHops: 2, islMode: 'rf' })],
+    ['REGEN', regen.computeRegenUplinkMode(SAT, link, { mode: 'power', powerW: 20 }).data],
+    ['REGEN', regen.computeRegenDownlinkMode(SAT, link).data]
+  ]
+  ok('覆盖弯管两个主导分支', cases[0][1].uplinkRainDominant && !cases[1][1].uplinkRainDominant)
+  for (const [orbitType, data] of cases) {
+    const x = data.exact
+    const title = orbitType + (data.linkType || '')
+    const segs = wf.buildWaterfallSegments({ orbitType, results: data })
+    const rows = segs.find(s => s.id === 'psd').rows
+    ok(title + ' 无下行校核段及校核读数', !segs.some(s => s.id === 'pfdLimit' || s.rows.some(r => /^(ituPfd|pfdFreeSpace)/.test(r.id))))
+    ok(title + ' 三行载波入射 PFD 均有数值及悬停说明', rows.filter(r => r.unitKey === 'dBW/m²' && ['到达端通量密度', '到达通量密度（晴天）', '自由空间到达 PFD'].includes(r.label) && r.title
+      && r.num != null && (orbitType === 'REGEN' || r.numDown != null)).length === 3)
+    const clearRow = rows.find(r => r.label === '到达通量密度（晴天）')
+    if (orbitType !== 'REGEN') ok(title + ' 晴天行上、下行分别取各自的晴空值',
+      near(clearRow.num, x.uplinkClearPFDResult, .000051) && near(clearRow.numDown, x.downlinkClearPFDResult, .000051))
+    for (const side of ['uplink', 'downlink']) {
+      const up = side === 'uplink'
+      if (data.linkType && data.linkType !== side) {
+        ok(title + ' 不返回镜像侧通量', data[side + 'ClearPFDResult'] == null && x[side + 'FreePFDResult'] == null)
+        continue
+      }
+      const free = x[side + 'FreePFDResult'], clear = x[side + 'ClearPFDResult']
+      const eirp = up ? x.stationEIRPResult : data.linkType ? x.EIRPsResult : x.transponderOutputEIRP
+      const arrival = up ? x.arrivalPFDAtSatelliteResult : x.arrivalPFDAtGroundResult
+      const wl = up ? x.wavelengthResult : x.rxWavelengthResult
+      const attenuation = up ? x.uplinkTotalAttenuationResult : x.downlinkAppliedAttenuationResult
+      const misc = x[side + 'MiscLossResult']
+      ok(title + side + ' 自由空间扩散', near(free, fsTot(eirp, up ? x.slantRangeResult : x.rxSlantRangeResult)))
+      ok(title + side + ' 晴空含气体和其他损耗', near(clear, free - x[side + 'ClearGasResult'] - misc))
+      ok(title + side + ' 工作点实际衰减', near(arrival, free - attenuation - misc))
+      ok(title + side + ' 由接收载波电平复算', near(arrival, x[side + 'CarrierLevel'] - 10 * lg(wl ** 2 / (4 * Math.PI))))
+      if (!up) {
+        ok(title + ' 接收系统热噪声链闭合', near(x.downlinkThermalCN,
+          x.rxInputPowerResult - 10 * lg(x.appliedNoiseTempKResult) + 228.6 - x.RXnoiseBW))
+        if (data.ituPfdRefBandwidth) ok(title + ' 参考带宽折算无舍入', near(x.pfdFreeSpaceRefBwResult,
+          free + 10 * lg(Math.min(1, +data.ituPfdRefBandwidth / x.psdBandwidthResult))))
+      }
+    }
+  }
+  const dry = cases[2][1].exact
+  ok('晴空场景实际和晴空 PFD 相等', near(dry.uplinkClearPFDResult, dry.arrivalPFDAtSatelliteResult)
+    && near(dry.downlinkClearPFDResult, dry.arrivalPFDAtGroundResult))
+  const wet = cases[0][1].exact
+  ok('上行主导时无雨下行仍保留云及闪烁', wet.downlinkAppliedAttenuationResult > wet.downlinkClearGasResult
+    && wet.downlinkAppliedAttenuationResult < wet.downlinkTotalAttenuationResult)
+  ok('再生上行不显示镜像地面站噪温', !wf.buildWaterfallSegments({ orbitType: 'REGEN', results: cases[4][1] })
+    .some(s => s.rows.some(r => r.id === 'systemNoiseTempKResult')))
+  const isl = regen.computeRegenIslMode({ ...SAT, islCI: 12.345, islEirp: 45, islHopDistance: 2000, islMiscLoss: 1 }, link).data
+  const x = isl.exact
+  ok('微波星间计入干扰且未被旧 exact 覆盖', near(x.carrierTotalCN,
+    -10 * lg(10 ** (-x.islPerHopThermalCNResult / 10) + 10 ** (-12.345 / 10))) && near(x.islPerHopCNResult, x.carrierTotalCN))
+  ok('星间单跳无弯管级联及镜像地面干扰', near(x.islTotalCNResult, x.carrierTotalCN)
+    && near(x.islTotalCTResult, x.carrierTotalCT) && isl.islImpactResult == null && isl.islCascadeCNResult == null
+    && isl.downlinkInterferenceCN == null && isl.aciUplinkCN0Result == null)
+  const sat = { ...SAT, aciUplinkFactor: 18, adjUplinkFactor: 22, hpaIntermodFactor: 25,
+    aciDownlinkFactor: 16, adjDownlinkFactor: 23, xpdrIntermodFactor: 21 }
+  for (const side of ['Uplink', 'Downlink']) {
+    const up = side === 'Uplink'
+    const d = regen['computeRegen' + side + 'Mode'](sat, link, { mode: 'power', powerW: 20 }).data
+    const e = d.exact
+    const terms = [e['aci' + side + 'CIResult'], e['adj' + side + 'CIResult'], e['effectiveXpol' + side + 'FactorResult'],
+      up ? e.hpaIntermodCIResult : e.xpdrIntermodCIResult]
+    const ci = -10 * lg(terms.reduce((sum, v) => sum + 10 ** (-v / 10), 0))
+    ok(side + ' 再生干扰四项线性相加与预算相符', near(ci, e[side.toLowerCase() + 'InterferenceCN'])
+      && near(terms[0] + e.RXnoiseBW, e['aci' + side + 'CN0Result']))
+    const rows = wf.buildWaterfallSegments({ orbitType: 'REGEN', results: d }).flatMap(s => s.rows)
+    ok(side + ' 显示本跳干扰项，无镜像占位', rows.some(r => r.id === 'aci' + side + 'CIResult' && r.num === terms[0])
+      && !rows.some(r => r.id === (up ? 'aciDownlinkCIResult' : 'aciUplinkCIResult')))
+  }
+  ok('微波星间 PFD 扣除其他损耗', near(x.islArrivalPFDResult, fsTot(45, 2000) - 1))
+  const laser = rxOpticsEff => regen.computeRegenLaserIslMode({ islHopDistance: 2000, rxOpticsEff, otherLossDb: .75 }).data.exact
+  const a = laser(.8), b = laser(.4)
+  ok('接收光学效率减半只改变接收光功率', near(a.laserArrivalPFDResult, b.laserArrivalPFDResult)
+    && near(a.laserPrxResult - b.laserPrxResult, 10 * lg(2)) && near(a.laserFreePFDResult - a.laserArrivalPFDResult, .75))
 }
 
 console.log(`
