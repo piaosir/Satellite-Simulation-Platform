@@ -28,6 +28,7 @@
 //   对外的 rows / win / winInfo … 仍是「当前 activeKey 那张表」的视图（旧调用点与单测不用改），
 //   宿主按窗口逐 key 读 session(key)。
 import { ref, reactive, computed } from 'vue'
+import { groundTrackOffset } from '../../shared/groundTrackBore.js'
 import { sourceSatellite, antennaName, satelliteAngles, performanceMetrics, visiblePerfColumns } from './perfColumns.js'
 import sat from '../constellation/satellite.js'
 import { posAt } from '../constellation/satPos.js'
@@ -112,9 +113,9 @@ export const SAT_WIN_DEFAULT = { on: false, startMs: null, durH: 24, cursorMs: n
 // 时段扫描的【指向】指纹：扫描按开扫那一刻的 ctx.settings / ctx.meta 定基底（boreSettingsAtPos 再按各时刻星位推），
 // 指向一改，扫出来的窗口就不是现在这副天线的了 ——「输入已变」要认它。{ k: 离散部分, v: 连续量, a: v 里哪几项是角度（按 360° 取模比）, tol }。
 // 何时比（winPtStale）：用户动过指向（coverage.pointRevOf 计数变了）才拿它比 —— 改了又改回来不算变；
-// tickLive / moveCoverage 的程序性改写不动计数，根本不比（不锁定 geo 逐拍 toFixed(4) 的舍入漂移不会误报）。att 档另外恒比（绑定在工作台改，不经面板）。
+// tickLive / moveCoverage 的程序性改写不动计数。att 档另外恒比（绑定在工作台改，不经面板）。
 // 拼法按「改写下不变的量」：
-//   · 不锁定 geo：拼相对星下点的偏置（容差 0.01°：用户动过之后还要容得下这段时间的舍入漂移）；
+//   · 不锁定 geo：拼未限幅的相对偏置，极区和跨日界线时也不随星位改变；
 //   · 锁定 azel：星一动就钉成 geo（落点按钉的那一刻星位、toFixed(4)）→ 有地面落点就按同一个落点拼成 geo 锁定串，钉前钉后同一个指纹；
 //     越地平（没落点）保持 azel 不钉，照 azel 拼；
 //   · att：轴随时刻转，拼挂点 + Rot + 来源签名（attEquiv.sig：挂点 / 生效律 / 绑定内容），律退过的 '!' 不拼（逐时刻可能来回，扫描自己逐刻按律解）；
@@ -148,9 +149,8 @@ export function pointingSig(st, meta) {
     const nl = st.boreLon == null
     return { k: 'geoL|' + (nl ? 'n' : ''), v: [nl ? 0 : num(st.boreLon), num(st.boreLat), yaw], a: [true, false, true], tol: 1e-3 }
   }
-  const bl = st.boreLon == null ? num(m.satLon) : num(st.boreLon)
-  let dLon = bl - num(m.satLon); dLon = ((dLon % 360) + 540) % 360 - 180
-  return { k: 'geoU', v: [dLon, num(st.boreLat) - num(m.satLat), yaw], a: [true, false, true], tol: 1e-2 }
+  const { boreDeltaLon, boreDeltaLat } = groundTrackOffset(st, m)
+  return { k: 'geoU', v: [boreDeltaLon, boreDeltaLat, yaw], a: [true, false, true], tol: T6 }
 }
 // 上下文里 beams 对应的方向图修订号（grd.getPerfContext 给 ctx.anRev；老调用方 / 单测手搓的 ctx 没有 → 退活 meta，再退 0）
 const anRevOfCtx = (ctx) => (ctx && Number.isFinite(ctx.anRev) ? ctx.anRev : ((ctx && ctx.meta && ctx.meta.anRev) || 0))

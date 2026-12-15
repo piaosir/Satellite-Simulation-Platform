@@ -4,6 +4,7 @@
 import { ref, reactive, watch, nextTick } from 'vue'
 import { reportError } from '../../shared/reportError.js'
 import { errText } from '../../shared/errText.js'
+import { groundTrackAt, groundTrackOffset, isGroundTrack } from '../../shared/groundTrackBore.js'
 import { useContourSchemes } from './useContourSchemes.js'
 import { createCoverageCapture } from './captureAntennas.js'
 import { generatorOf, defaultGenerator } from './contourScheme.js'
@@ -579,6 +580,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
   // 把存档 cfg 合到该天线一份完整 settings（缺省字段以 meta 默认补齐）
   function mergeCfg(meta, cfg) {
     return { ...defaultSettings(meta.satLon, meta.satLat || 0, meta.peakDb), ...cfg,
+      ...(isGroundTrack(cfg) && groundTrackAt(cfg, meta, { lon: meta.satLon, lat: meta.satLat })),
       levels: cfg.levels ? copyLevels(cfg.levels) : defaultLevels(meta.peakDb),
       beamsToPlot: (cfg.beamsToPlot || []).slice(), beamNames: { ...(cfg.beamNames || {}) },
       keptSets: Array.isArray(cfg.keptSets) ? cfg.keptSets.slice() : null }
@@ -622,10 +624,22 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     pendingCfgs.delete(key)
   }
   let _muteSync = false
+  function copyPanelSettings(cfg, meta) {
+    // 仅用户改动的轴需要重建偏置。逐帧同步先更新 cfg，面板回写时值相同。
+    if (isGroundTrack(s)) {
+      const offset = groundTrackOffset(s, meta)
+      if (!isGroundTrack(cfg) || !Number.isFinite(cfg.boreDeltaLon) || s.boreLon !== cfg.boreLon) cfg.boreDeltaLon = offset.boreDeltaLon
+      if (!isGroundTrack(cfg) || !Number.isFinite(cfg.boreDeltaLat) || s.boreLat !== cfg.boreLat) cfg.boreDeltaLat = offset.boreDeltaLat
+    } else {
+      delete cfg.boreDeltaLon
+      delete cfg.boreDeltaLat
+    }
+    for (const k of PA) cfg[k] = s[k]
+  }
   function activeSettings(key, cfg) {
     if (key !== active.value) return cfg
     const value = { ...cfg }
-    for (const k of PA) value[k] = s[k]
+    copyPanelSettings(value, antMeta())
     return serializeCfg({ ...value, generator: s.generator, levels: s.levels, beamsToPlot: s.beamsToPlot, beamNames: s.beamNames })
   }
   // 全部天线（含未加载）：[{ key, sat, ant }]，供「应用到其它天线」的勾选列表
@@ -648,7 +662,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     // 指向字段真的变了（面板改值 / 切档 / 拖拽）→ 该天线的「用户改指向」计数 +1（程序性同步回存时值相同，不计；见 coverage.bumpPointRev）
     let ptMoved = false
     for (const k of POINT_KEYS) if (!Object.is(c.settings[k], s[k])) { ptMoved = true; break }
-    for (const k of PA) c.settings[k] = s[k]
+    copyPanelSettings(c.settings, c.meta)
     if (ptMoved) bumpPointRev(c.settings)
     c.settings.generator = generatorOf(s, c.meta.peakDb)
     c.settings.levels = copyLevels(s.levels)
@@ -797,11 +811,33 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
   // 且依赖它的波束合成组会成孤儿。存 localStorage：只存节点基本信息（不含天线——天线走磁盘 .grd + index() 重建）。
   // preset 星（loadIndex 从磁盘 index 重建）不存，避免与 index 重复；恢复时用户星与 index 星按 folder 去重合并（index 优先）。
   const SATS_KEY = 'globe3d/grdSats'
-  const SAT_FIELDS = ['folder', 'satName', 'kind', 'lon', 'lat', 'altKm', 'noradId', 'elements', 'els',
+  const SAT_FIELDS = ['folder', 'satName', 'kind', 'lon', 'lat', 'altKm', 'noradId', 'ccRef', 'elements', 'els',
     'elevLabelMode', 'elevLabelPositions', 'elevColor', 'elevShow', 'elevWidth', 'elevLabelSize', 'iconSize', 'labelSize', 'iconShow', 'labelShow', 'labelBold', 'elevLabelBold']
   const bareSat = (s) => { const o = {}; for (const k of SAT_FIELDS) o[k] = s[k]; return o }
   function persistSats() {
     try { localStorage.setItem(SATS_KEY, JSON.stringify(sats.value.filter((s) => s && s.kind && s.kind !== 'preset').map(bareSat))) } catch { /* ignore */ }
+  }
+  // 包括未载入、未绘制的天线。目标星按 satIdOf 的 n:<NORAD> 记录。
+  function *linkedNorads() {
+    for (const n of sats.value) yield n.noradId
+    const target = st => typeof st?.boreSat === 'string' && st.boreSat.startsWith('n:') ? st.boreSat.slice(2) : null
+    yield target(s)
+    for (const c of cache.values()) yield target(c.settings)
+    for (const cfg of pendingCfgs.values()) yield target(cfg)
+  }
+  // 在星座、场景或天线树恢复后同步合成号。失效的身份保留，用于缺星历告警及用户重新绑定。
+  function syncCustomLinks(resolve) {
+    let changed = false
+    for (const node of sats.value) {
+      if (!node.noradId) continue
+      const entry = resolve(node)
+      if (!entry?.ccRef || (entry.ccRef === node.ccRef && entry.noradId === node.noradId)) continue
+      node.ccRef = entry.ccRef
+      node.noradId = entry.noradId
+      changed = true
+    }
+    if (changed && loaded) persistSats()
+    return changed
   }
   // 轨道根数星的历元跟着节点存（elements.epoch，ISO UTC 带 Z；口径见 shared/treeOrbitEpoch.js）。
   // 旧存档的根数没有历元 → 补上：自己带了能解的历元就规范成带 Z 的串；没带就沿用 prev（同一节点上已有的根数 ——
@@ -834,7 +870,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
       add.push({
         folder: s.folder, satName: s.satName || '卫星', kind: s.kind || 'custom',
         lon: Number(s.lon) || 0, lat: Number(s.lat) || 0, altKm: Number(s.altKm) || GEO_ALT,
-        noradId: s.noradId || null, elements, els: s.els != null ? s.els : '5,10',
+        noradId: s.noradId || null, ccRef: s.ccRef || null, elements, els: s.els != null ? s.els : '5,10',
         elevLabelMode: s.elevLabelMode || 'cardinal', elevLabelPositions: s.elevLabelPositions,
         elevColor: s.elevColor || (s.kind === 'elevline' ? '#000000' : '#ffffff'), elevShow: !!s.elevShow, elevWidth: Number(s.elevWidth) || 0.7,
         elevLabelSize: Number(s.elevLabelSize) || 18, iconSize: Number(s.iconSize) || 10, labelSize: Number(s.labelSize) || 4,
@@ -890,7 +926,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
       folder, satName: (draft.name || '卫星').trim() || '卫星',
       kind: draft.noradId ? 'linked' : (draft.elements ? 'orbit' : 'custom'),
       lon: Number(draft.lon) || 0, lat: Number(draft.lat) || 0, altKm: Number(draft.altKm) || GEO_ALT,
-      noradId: draft.noradId || null,
+      noradId: draft.noradId || null, ccRef: draft.ccRef || null,
       elements: withEpoch(draft.elements),   // 页面草稿恒带历元（新建 = 时间轴当前时刻）；兜底补齐
       els: draft.els != null ? draft.els : '5,10',
       elevColor: draft.color || '#ffffff', elevShow: false, elevWidth: Number(draft.elevWidth) || 0.7,
@@ -927,7 +963,9 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
   function updateSatellite(folder, patch) {
     const n = sats.value.find((x) => x.folder === folder); if (!n) return
     // 位置（经纬度/高度 或 轨道根数）变化 → 编辑后让该星天线覆盖图跟随重投影（仰角线由页面 redrawSats 处理）
-    const moved = ('lon' in patch && Number(patch.lon) !== n.lon) || ('lat' in patch && Number(patch.lat) !== n.lat) || ('altKm' in patch && Number(patch.altKm) !== n.altKm) || ('elements' in patch)
+    const rebound = 'noradId' in patch && String(patch.noradId) !== String(n.noradId)
+    if (rebound && !('ccRef' in patch)) patch = { ...patch, ccRef: null }
+    const moved = rebound || ('ccRef' in patch && patch.ccRef !== n.ccRef) || ('lon' in patch && Number(patch.lon) !== n.lon) || ('lat' in patch && Number(patch.lat) !== n.lat) || ('altKm' in patch && Number(patch.altKm) !== n.altKm) || ('elements' in patch)
     if ('elements' in patch) patch = { ...patch, elements: withEpoch(patch.elements, n.elements) }   // 补丁里的根数没带历元：沿用节点自己的（兜底）
     Object.assign(n, patch)
     if (moved) reprojectSat(folder)
@@ -1688,7 +1726,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
   // 高度变化则足迹随之缩放。返回是否有变化。供实时跟踪与手改卫星信息共用。
   function moveCoverage(c, key, p) {
     const oLon = c.meta.satLon, oLat = c.meta.satLat || 0, oAlt = c.meta.satAlt || 0
-    if (Math.abs(p.lon - oLon) < 1e-6 && Math.abs((p.lat || 0) - oLat) < 1e-6 && Math.abs((p.altKm || 0) - oAlt) < 1e-3) return false
+    if (p.lon === oLon && (p.lat || 0) === oLat && (p.altKm || 0) === oAlt) return false
     const b = c.settings
     const locked = b.boreLock !== false   // 默认锁定：boresight 钉在地面目标，卫星动→天线重新指向，足迹中心不动
     if (locked) {
@@ -1701,10 +1739,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     } else if (b.boreType === 'geo') {
       // 不锁定（跟随卫星）：geo 指向随星下点平移，保留地面目标的相对偏置。azel 相对天底，星动自动跟随，无需平移。
       // 【对星指向】三型（sat/satoff/point）一律不在此平移：目标星有自己的星历，空间点是钉死的定点。
-      let dLon = p.lon - oLon; while (dLon > 180) dLon -= 360; while (dLon < -180) dLon += 360
-      const bl = (b.boreLon == null ? oLon : b.boreLon) + dLon
-      b.boreLon = +(((bl % 360) + 540) % 360 - 180).toFixed(4)
-      b.boreLat = +Math.max(-89.9, Math.min(89.9, (b.boreLat || 0) + (p.lat || 0) - oLat)).toFixed(4)
+      Object.assign(b, groundTrackAt(b, c.meta, p))
     }
     c.meta.satLon = p.lon; c.meta.satLat = p.lat || 0; c.meta.satAlt = p.altKm
     for (const bm of c.beams) bm._projKey = null   // 标记投影过期 → 下次按热区盒重投影（只重算绘制中的波束）
@@ -2214,7 +2249,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     // 导入天线（已存盘的原始 GRD）随卫星一并保存：重载时据 file 从盘上重建（预置天线由 index 复现，不存）
     const satsState = sats.value.map((s) => ({
       folder: s.folder, kind: s.kind, satName: s.satName,
-      lon: s.lon, lat: s.lat, altKm: s.altKm, noradId: s.noradId, elements: s.elements || null,
+      lon: s.lon, lat: s.lat, altKm: s.altKm, noradId: s.noradId, ...(s.ccRef && { ccRef: s.ccRef }), elements: s.elements || null,
       elevLabelMode: s.elevLabelMode, elevLabelPositions: s.elevLabelPositions,
       els: s.els, elevColor: s.elevColor, elevShow: s.elevShow, elevWidth: s.elevWidth, elevLabelSize: s.elevLabelSize, iconSize: s.iconSize, labelSize: s.labelSize, labelShow: s.labelShow !== false, iconShow: s.iconShow !== false, labelBold: !!s.labelBold, elevLabelBold: !!s.elevLabelBold,
       // src（来源格式 grasp/acp4/eutelsat）必须一起存：它是文件管理里那行「ACP4 / Eutelsat」标注与
@@ -2266,6 +2301,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
         if (Number.isFinite(ss.lat)) node.lat = ss.lat
         if (Number.isFinite(ss.altKm)) node.altKm = ss.altKm
         node.noradId = ss.noradId || null
+        node.ccRef = ss.ccRef || null
         if ('elements' in ss) {
           // 存档那份没带历元：沿用节点上已有的（restoreSats 刚补上的 / 本会话改过的），不冲掉
           const elements = withEpoch(ss.elements, node.elements)
@@ -2537,7 +2573,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     deleteBeam, deleteCheckedBeams, beamsRev,
     loadIndex, setActive, toggleAnt, toggleSatAll, toggleExpand, addLevel, removeLevel, moveLevel, insertLevel, levelsText, pasteLevels, generateLevels, applyLineToAll, schemeOf, readScheme, applyScheme, applySchemeTo, undoScheme, canUndoScheme, schemeRev, schemePhysicsRev, schemeFlushing: schemes.flushing, captureAntennas, antList, importGrd, importSynthGrd,
     createAnalyticAntenna, updateAnalyticAntenna, analyticRecordOf, anRev,
-    addSatellite, addElevLine, updateSatellite, removeSatellite, removeAntenna, renameAntenna, setElev, onTreeKeys, takeEpochMigrated,
+    addSatellite, addElevLine, updateSatellite, removeSatellite, removeAntenna, renameAntenna, setElev, onTreeKeys, takeEpochMigrated, linkedNorads, syncCustomLinks,
     setDragBore, beamDrag, getState, restoreState, recompute, onZoomEnd, clearAll, clearDrawing, setActiveKey, pathLossSpanDb, satelliteHidden,
     setLivePos, setEphReady, invalidateLive, tickLive, getPerfContext, analysisContext, ensureAntLoaded, exportContours,
     livePeak, setLivePeak, bestPeakOf, beamAtDensity

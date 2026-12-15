@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
-// 链路表（链路表/发信站群/收信站群/星间链路群）分区脚注，三窗共用（GSO / NGSO / 再生式）：「核心计算结果」按选中行顺序叠加。
+// 链路表（链路表/发信站群/收信站群/星间链路群）分区脚注，四窗共用：「核心计算结果」按选中行顺序叠加。
 // 存在意义：结果列多了要横滚才看得全，而用户看的往往就是刚点的那一行——
 // 于是把该行的结果（口径/列序同「结果列」勾选）就地摊平在表脚，点哪行看哪行，不动表也不横滚。
 // ★ 原先这里还有上一行「容量汇总」，2026-10-16 起搬进独立弹窗（功能区「导出 › 容量」，见 LbCapDialog）：
@@ -12,31 +12,29 @@ const props = defineProps({
   readouts: { type: Array, default: null }
 })
 
-// 指标格的列宽按内容量出来：最宽的一格（标签 + 数值 + 引导线最短 8px + 两道 5px 间距）定整张网格的列宽，
-// 挂成 --lbx-rr-w 喂给 grid 的 minmax（见 .lbx-rr-grid）——标签一律不裁、不缩。字号 / 语言 / 单位档一变，
-// 标签或数值元素自己的尺寸就变，ResizeObserver 盯着它们重量；格宽变化不会反过来改这两个元素的尺寸
-//（都是 flex:none，伸缩全在引导线上），故不成环。
+// 标签与数值分别取最大宽度，让同一列的数值起点一致。被测元素保留内容宽度，
+// 字号、语言或单位变化时由 ResizeObserver 重新测量。
 const rows = computed(() => props.readouts || (props.readout ? [props.readout] : []))
 const gridEl = ref(null)
-let ro = null, _lastW = '', _lastHeadW = ''
+let ro = null
 function measure() {
   const g = gridEl.value
   if (!g) return
-  let w = 0
+  let labelW = 0, valueW = 0
   const lines = g.querySelectorAll('.lbx-rowline')
   const limit = Math.min(lines.length, 4)
   for (let i = 0; i < limit; i++) {
     for (const it of lines[i].querySelectorAll('.lbx-rr-i')) {
       const l = it.querySelector('.lbx-rr-l'), v = it.querySelector('.lbx-rr-v')
-      const need = (l ? l.offsetWidth : 0) + (v ? v.offsetWidth : 0) + 8 + 10
-      if (need > w) w = need
+      labelW = Math.max(labelW, l?.offsetWidth || 0)
+      valueW = Math.max(valueW, v?.offsetWidth || 0)
     }
   }
-  const nextW = Math.ceil(w + 1) + 'px'
-  if (nextW !== _lastW) { _lastW = nextW; g.style.setProperty('--lbx-rr-w', nextW) }
-  const title = g.querySelector('.lbx-cap-t')
-  const nextHeadW = Math.max(148, Math.ceil(title?.offsetWidth || 0)) + 'px'
-  if (nextHeadW !== _lastHeadW) { _lastHeadW = nextHeadW; g.style.setProperty('--lbx-rr-head-w', nextHeadW) }
+  const headW = Math.max(148, g.querySelector('.lbx-cap-t')?.offsetWidth || 0)
+  // 8px 引导线、两道 5px 间距，另留 1px 给取整误差。
+  g.style.setProperty('--lbx-rr-w', (labelW + valueW + 8 + 10 + 1) + 'px')
+  g.style.setProperty('--lbx-rr-value-w', valueW + 'px')
+  g.style.setProperty('--lbx-rr-head-w', headW + 'px')
 }
 function observe() {
   if (!ro) return
@@ -48,7 +46,7 @@ function observe() {
   const firstLine = g.querySelector('.lbx-rowline')
   if (firstLine) for (const el of firstLine.querySelectorAll('.lbx-rr-l, .lbx-rr-v')) ro.observe(el)
 }
-onMounted(() => { ro = new ResizeObserver(measure); nextTick(() => { _lastW = ''; _lastHeadW = ''; observe(); measure() }) })
+onMounted(() => { ro = new ResizeObserver(measure); nextTick(() => { observe(); measure() }) })
 onBeforeUnmount(() => { if (ro) { ro.disconnect(); ro = null } })
 watch(rows, () => nextTick(() => { observe(); measure() }))
 </script>

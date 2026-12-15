@@ -3,6 +3,8 @@ out/
 dist/
 release/
 /.release-logs/
+/.covverify/
+/.sceneharness/
 /build/audit-2026-11-15/
 *.log
 .DS_Store

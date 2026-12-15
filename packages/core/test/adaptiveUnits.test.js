@@ -73,12 +73,14 @@ console.log('=== 显示单位自适应测试 ===\n');
 // ④ 集成：buildWaterfallSegments 出口已接自适应（GEO 构建器，最小合成结果）
 {
   const segs = buildWaterfallSegments({
-    results: { linkmargin: '3.00', allocBandwidthResult: '36000.00', paRecommendation: '0.50' },
+    results: { linkmargin: '3.00', allocBandwidthResult: '36000.00', symbolRateResult: '1236.71', paRecommendation: '0.50' },
     lang: 'zh', orbitType: 'GEO', adaptUnits: true
   });
   const rows = [];
   for (const s of segs) for (const row of s.rows) rows.push(row);
   const bw = rows.find((row) => row.key === '分配带宽');
+  const sr = rows.find(row => row.id === 'symbolRateResult');
+  ok('自适应符号速率 1236.71 ksps→1.2367 Msps', sr && sr.unit === 'Msps' && sr.up === '1.2367' && sr.num === 1.2367);
   ok('GEO 瀑布分配带宽 36000 kHz→36 MHz', bw && bw.unit === 'MHz' && bw.up === '36', bw && `${bw.up} ${bw.unit}`);
   // v1.4.6 段重整：旧「功率谱·增益与噪声」里的『功放建议功率(W)』与「可用度与资源」里的
   // 『功放建议值(W)』本是同一个字段（paRecommendation）列了两遍，已合并进 §9 资源占用这一处。
@@ -236,12 +238,14 @@ console.log('=== 显示单位自适应测试 ===\n');
   ok('锁定：独立行 dBW 不转 dBm', r[2].unit === 'dBW' && r[2].up === '-3.01');
   // 走一遍真构建器：出口不给 ctx.adaptUnits 时，36000 kHz 就该原样是 36000 kHz
   const wf = buildWaterfallSegments({
-    results: { linkmargin: '3.00', allocBandwidthResult: '36000.00', paRecommendation: '0.50' },
+    results: { linkmargin: '3.00', allocBandwidthResult: '36000.00', symbolRateResult: '1236.71', paRecommendation: '0.50' },
     lang: 'zh', orbitType: 'GEO'
   });
   const rows = [];
   for (const sg of wf) for (const row of sg.rows) rows.push(row);
   const bw = rows.find((row) => row.key === '分配带宽');
+  const sr = rows.find(row => row.id === 'symbolRateResult');
+  ok('锁定符号速率 1236.71 ksps', sr && sr.unit === 'ksps' && sr.up === '1236.71' && sr.num === 1236.71);
   ok('GEO 瀑布缺省锁定：36000 kHz 原样', bw && bw.unit === 'kHz' && bw.up === '36000.00', bw && (bw.up + ' ' + bw.unit));
   const pa = rows.find((row) => row.key === '功放建议值(W)');
   ok('GEO 瀑布缺省锁定：0.5 W 原样、标签不改', pa && pa.unit === 'W' && pa.label === '功放建议值(W)', pa && (pa.up + ' ' + pa.unit));

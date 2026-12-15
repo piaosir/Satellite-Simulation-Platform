@@ -98,6 +98,7 @@ function writeAuto(row, key, value) {
 export async function fillStationGeo(api, row, lonK, latK, rainK, elevK, skip) {
   const keys = []
   for (const key of [rainK, elevK]) {
+    if (!key) continue   // 日凌只取海拔
     const wasAuto = row._geoAuto?.[key] != null && row[key] === row._geoAuto[key]
     manualGeoValue(row, key)
     if (skip?.has(key)) continue

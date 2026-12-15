@@ -62,7 +62,7 @@ onMounted(async () => {
         <ReportDataTable :head="t.head" :rows="t.rows" :widths="t.widths" :align="t.align" :group-rows="t.groupRows" />
       </template>
       <section v-for="(l, li) in links" :key="l.no" class="rp-detail">
-        <h2 class="rp-detail-name">#{{ l.no }} {{ path(l) }}</h2>
+        <h2 class="rp-detail-name">#{{ l.no }} {{ path(l) }}<template v-if="model.sections?.length > 1 && model.sections[l.sec]?.short"> · {{ model.sections[l.sec].short }}</template></h2>
         <p v-if="l.error || !l.data" class="rp-fail">{{ l.error || L.noResult }}</p>
         <ReportBudgetTables v-else :inputs="l.inputs || []" :segments="l.segments || []" :lang="model.lang" :input-title="L.inputs" :result-title="L.results" />
         <div v-if="!l.error && l.data && l.figures?.length" class="rp-figure-grid">

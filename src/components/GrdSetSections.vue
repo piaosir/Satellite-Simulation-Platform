@@ -255,6 +255,11 @@ function lvGenerate() { grd.generateLevels(gen.value.start, gen.value.step, gen.
 
 // ---- 指向 ----
 const boreMode = computed({ get: () => grd.boreModeOf(), set: (m) => grd.setBoreMode(m) })
+const boreCoord = key => computed({
+  get: () => boreMode.value === 'groundtrack' && Number.isFinite(st[key]) ? +st[key].toFixed(4) : st[key],
+  set: value => { st[key] = value }
+})
+const boreLon = boreCoord('boreLon'), boreLat = boreCoord('boreLat')
 const satResolved = computed(() => grd.boreSatResolved(st))
 const focusBoreSat = inject('focusBoreSat', null)
 const isSatMode = computed(() => st.boreType === 'sat' || st.boreType === 'satoff')
@@ -564,8 +569,8 @@ const boreTip = computed(() => {
           </select>
         </div>
         <template v-if="st.boreType === 'geo'">
-          <div class="srow"><label>经度</label><input class="ci" type="number" step="0.5" v-model.number="st.boreLon" /><span class="u">°E</span></div>
-          <div class="srow"><label>纬度</label><input class="ci" type="number" step="0.5" v-model.number="st.boreLat" /><span class="u">°N</span></div>
+          <div class="srow"><label>经度</label><input class="ci" type="number" step="0.5" v-model.number="boreLon" /><span class="u">°E</span></div>
+          <div class="srow"><label>纬度</label><input class="ci" type="number" step="0.5" v-model.number="boreLat" /><span class="u">°N</span></div>
         </template>
         <template v-else-if="st.boreType === 'point'">
           <div class="srow"><label>经度</label><input class="ci" type="number" step="0.5" v-model.number="st.borePtLon" /><span class="u">°E</span></div>

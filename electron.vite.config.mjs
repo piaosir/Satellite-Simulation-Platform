@@ -8,7 +8,7 @@ import { writeIndex, SOURCES as CMD_INDEX_SOURCES } from './scripts/cmd-index.mj
 
 // 计算内核与预算窗口共享不依赖 Node 的概率及几何函数。
 function linkProbabilityPlugin() {
-  const files = new Set(['itu/probability.js', 'stationGeometry.js'].map(name => normalizePath(resolve('packages/core/utils', name))))
+  const files = new Set(['itu/probability.js', 'stationGeometry.js', 'budgetMetrics.js'].map(name => normalizePath(resolve('packages/core/utils', name))))
   return {
     name: 'satsim-link-probability',
     enforce: 'pre',

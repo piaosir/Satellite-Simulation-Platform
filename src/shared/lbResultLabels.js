@@ -19,7 +19,7 @@ const RESULT_LABEL_LIST = [
   ...G('载波与调制', [
     ['infoRateResult', '信息比特率', 'kbit/s'],
     ['carrierRateResult', '编码后比特率', 'kbit/s'],
-    ['symbolRateResult', '符号速率', 'kBd'],
+    ['symbolRateResult', '符号速率', 'ksps'],
     ['ChipRateResult', '码片速率', 'kcps'],
     ['allocBandwidthResult', '分配带宽', 'kHz'],
     ['PowerBWResult', '功率等效带宽', 'kHz'],

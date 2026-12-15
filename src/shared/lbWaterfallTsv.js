@@ -32,7 +32,12 @@ export function waterfallTsv(segments, t = (s) => s) {
     if (!seg) continue
     lines.push((seg.no ? '§' + seg.no + '  ' : '') + cell(seg.title))   // 章节号与屏幕 / Excel 同号同序
     const n = seg.cols >= 3 ? 3 : seg.cols >= 2 ? 2 : 1
-    if (n >= 2) lines.push(['', ''].concat(waterfallHeads(seg).map((h) => cell(t(h))), ['']).join('\t'))
+    if (n >= 2) {
+      // 混合链的激光段只在实收、门限两列用 dBm，差值列始终为 dB。
+      const unitHead = seg.id === 'segments' && seg.rows?.some(r => r.colUnits)
+        ? t('实收与门限单位') : ''
+      lines.push(['', '', ...waterfallHeads(seg).map(h => cell(t(h))), unitHead].join('\t'))
+    }
     for (const r of seg.rows || []) {
       const cells = [r.sign, r.label, r.up]
       if (n >= 2) cells.push(r.down)

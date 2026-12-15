@@ -1,9 +1,9 @@
 // Presentation copy is derived from the exported calculation snapshot. It never
 // solves a budget, makes a compliance judgment, or imports example-report data.
 const present = (v) => v !== null && v !== undefined && String(v).trim() !== ''
-const numeric = (v) => present(v) && Number.isFinite(Number(v)) ? Number(v) : null
 const text = (v) => present(v) ? String(v) : '—'
 const unique = (xs) => [...new Set(xs.filter(present).map(String))]
+const { resultNumber } = require('../../packages/core/utils/budgetMetrics')
 
 // The overview is a selection of the same exported SLA clauses as the detail
 // tables. row.value is the software-resolved effective value; older snapshots
@@ -99,7 +99,7 @@ function buildReportPresentation(model) {
     scopeNote = L('指标为当前配置与假设下的计算值和采用值，实际服务承诺以双方确认的条款为准。', 'Metrics reflect the current configuration, assumptions and adopted values. Service commitments are subject to the terms agreed by the parties.')
   } else {
     const marginKey = scheme.orbitType === 'E2E' ? 'e2eMarginResult' : 'linkmargin'
-    const margins = good.map((l) => ({ no: l.no, value: numeric(l.data[marginKey]) })).filter((r) => r.value !== null)
+    const margins = good.map((l) => ({ no: l.no, value: resultNumber(l.data, marginKey), link: l })).filter((r) => r.value !== null)
     const minimum = margins.length ? margins.reduce((a, b) => a.value <= b.value ? a : b) : null
     cards.push(
       { label: L('链路数', 'Links'), value: String(links.length) },
@@ -107,6 +107,19 @@ function buildReportPresentation(model) {
       { label: L('计算失败或无结果', 'Failed or unavailable'), value: String(failed.length) },
       { label: L('最低链路余量', 'Minimum link margin'), value: minimum ? minimum.value.toFixed(2) : '—', unit: 'dB' }
     )
+    // Highlight a single identifiable link in the overview. The section
+    // matrices retain all readings and distinguish RF and optical references.
+    if (minimum) {
+      const link = minimum.link
+      const section = model.sections?.[link.sec]
+      const summary = section?.summary || model.summary
+      const index = section ? links.filter((l) => l.sec === link.sec).indexOf(link) : links.indexOf(link)
+      const focus = (summary?.metrics || []).filter((metric) => metric.focus && present(metric.values[index]) && metric.values[index] !== '—')
+      if (focus.length) {
+        cards.push({ label: L('最低余量链路', 'Minimum-margin link'), value: '#' + link.no })
+        for (const metric of focus) cards.push({ label: metric.label, value: metric.values[index] })
+      }
+    }
     intro = L(`本方案围绕当前配置的 ${links.length} 条通信链路，汇总技术配置、链路预算与资源安排。其中 ${good.length} 条链路有计算结果，${failed.length} 条计算失败或无结果。总览用于方案评审，后续技术结果与逐链路预算用于工程核对。`,
       `This solution covers ${links.length} communication links in the current configuration, including technical configuration, link budgets and resource allocation. Results are available for ${good.length} links; ${failed.length} links failed or have no result. The overview supports solution review, followed by technical results and individual budgets for engineering verification.`)
     const standards = unique(good.flatMap((l) => l.carrier && l.carrier.stds || []))
@@ -124,7 +137,7 @@ function buildReportPresentation(model) {
     routes = links.map((l) => ({
       no: '#' + l.no, route: [l.txName, l.rxName].map(text).join(' → '),
       carrier: unique((l.carrier && l.carrier.stds) || []).join(' / ') || '—',
-      margin: !l.error && l.data && numeric(l.data[marginKey]) !== null ? Number(l.data[marginKey]).toFixed(2) : '—',
+      margin: !l.error && l.data && resultNumber(l.data, marginKey) !== null ? resultNumber(l.data, marginKey).toFixed(2) : '—',
       error: l.error || (!l.data ? L('无计算结果', 'No calculation result') : '')
     }))
     scopeNote = L('报告对应本次导出的软件计算快照。余量仅为数值读数；未填写的业务要求、验收门限及采购承诺不作推定。',

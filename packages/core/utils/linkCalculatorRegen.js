@@ -92,6 +92,36 @@ function _regenIntfLinear(d, sat, side = 'Uplink') {
   return lin;
 }
 
+// 在有限功放或 G/T 下热噪声功率严格大于零，故余量只能趋近、不能达到 C/I − 门限。
+// 反解 N/C = 10^(-目标CN/10) · (1 − 10^((目标余量 − 上限)/10))；
+// 用 expm1 保留接近上限时两项相减的小差值。
+function _requiredThermalCN(d, sat, side, targetMargin) {
+  const thresholdCN = _num(d.thresholdCN);
+  const intf = _regenIntfLinear(d, sat, side);
+  if (![thresholdCN, targetMargin, intf].every(Number.isFinite)) return _inverseFailure();
+  const targetCN = thresholdCN + targetMargin;
+  if (intf === 0) return { success: true, thermalCN: targetCN };
+  const interferenceCN = -10 * Math.log10(intf);
+  const maxMargin = interferenceCN - thresholdCN;
+  if (targetMargin >= maxMargin) {
+    const label = side === 'Uplink' ? '上行' : '下行';
+    return {
+      success: false, code: 'INTERFERENCE_LIMIT', targetMargin, maxMargin, thresholdCN, interferenceCN,
+      message: `${label}目标余量无解（上限 ${maxMargin.toFixed(3)} dB）`
+    };
+  }
+  const fraction = -Math.expm1((targetMargin - maxMargin) * Math.LN10 / 10);
+  return { success: true, thermalCN: targetCN - 10 * Math.log10(fraction) };
+}
+
+function _inverseFailure() {
+  return { success: false, code: 'INVALID_OPERATING_POINT', message: '再生式工作点反算失败' };
+}
+
+function _matchesTarget(d, targetMargin) {
+  return Number.isFinite(d.exact.linkmargin) && Math.abs(d.exact.linkmargin - targetMargin) <= 1e-9;
+}
+
 // 再生式上行 C/(N+I)（dB）：到达卫星热噪声 C/N 与直接合并干扰并联。热噪声缺失时返回 null。
 function _regenUplinkCN(d, sat) {
   const thermal = _num(d.uplinkThermalCN);
@@ -167,11 +197,15 @@ function _finishHop(d, side, sat) {
     }
   }
   const exact = {};
+  // 轨高仅服务于详细预算；镜像占位方向和星间探针不能沿用地面站高度。
+  if (side !== 'Uplink') delete d.inputOrbitAltitudeUp;
+  if (side !== 'Downlink') delete d.inputOrbitAltitudeDown;
   for (const [key, x] of Object.entries(d)) {
     if (typeof x !== 'number') continue;
     if (!Number.isFinite(x)) { d[key] = null; continue; }
     exact[key] = x;
-    if (d.original.exact?.[key] === x) d[key] = d.original[key];
+    if (key === 'targetMargin' || key === 'inputOrbitAltitudeUp' || key === 'inputOrbitAltitudeDown') delete d[key];
+    else if (d.original.exact?.[key] === x) d[key] = d.original[key];
     else if (side === 'Isl') d[key] = key === 'linkmargin' ? x : x.toFixed(2 + FX);
     else if (key === 'linkDelayResult') d[key] = x.toFixed(1 + FX);
     else if ((key === 'interruptionHours' || key === 'interruptionMinutes') && x > 0 && x < 1)
@@ -179,6 +213,12 @@ function _finishHop(d, side, sat) {
     else d[key] = x.toFixed(3 + FX);
   }
   Object.defineProperty(d, 'exact', { value: exact, enumerable: true });
+  // 单向可用度和互视率原先仅有显示串，独立保留本跳的原值。
+  if (side !== 'Isl') {
+    const leg = side.toLowerCase();
+    const annual = d[leg + 'S8'] ? d[leg + 'S8'].systemAvailability : exact[leg + 'AvailabilityResult'];
+    exact.systemAvailabilityResult = annual != null && annual < 100 ? annual : null;
+  }
   return d;
 }
 
@@ -256,33 +296,20 @@ function computeRegenUplinkMode(satParams, inputs, opt) {
   const base = modeSolver.computeLinkModeNGSO(sp, inp, { mode: 'margin', captureInputs: opt.captureInputs });
   if (!base || !base.success) return base;
   const d0 = _hopResult(base.data);
-  const thermal0 = _num(d0.uplinkThermalCN);         // 基准热噪声 C/N（随功放 1:1 平移）
-  const thr0 = _num(d0.thresholdCN);
-  const paDb0 = _num(d0.paRecommendationdBResult);   // 基准功放建议功率(dBW)
-  if (thermal0 == null || thr0 == null || paDb0 == null) {
-    // 兜底：基准量无法解析 → 直接把基准结果按再生口径重标（几何/参数异常时不致崩）
-    const dd = _reframeUplinkOnly(d0, sp);
-    return { success: true, data: dd, mode: 'margin', resolvedMargin: _num(dd.exact?.linkmargin ?? dd.linkmargin), ..._capturedInputs(base, sp, targetMargin) };
-  }
-  // 直接合并反解：目标 C/(N+I) = 门限 + 余量 → 所需热噪声线性份额 = 目标线性 − 干扰线性
-  const intfLin = _regenIntfLinear(d0, sp);
-  const targetCN = thr0 + targetMargin;
-  const thermalLinNeeded = Math.pow(10, -targetCN / 10) - intfLin;
-  if (!(thermalLinNeeded > 0)) {
-    // 目标 C/(N+I) 高于干扰底噪 C/I（增益再大也够不到）——回退到基准并如实反标可达余量
-    const dd = _reframeUplinkOnly(d0, sp);
-    return { success: true, data: dd, mode: 'margin', resolvedMargin: _num(dd.exact?.linkmargin ?? dd.linkmargin), ..._capturedInputs(base, sp, targetMargin) };
-  }
-  const thermalCNNeeded = -10 * Math.log10(thermalLinNeeded);
-  const deltaDb = thermalCNNeeded - thermal0;        // 热噪声需平移量 = 功放需平移量(dB，1:1)
-  const reqW = Math.pow(10, (paDb0 + deltaDb) / 10);
-  if (!(reqW > 0) || !isFinite(reqW)) {
-    const dd = _reframeUplinkOnly(d0, sp);
-    return { success: true, data: dd, mode: 'margin', resolvedMargin: _num(dd.exact?.linkmargin ?? dd.linkmargin), ..._capturedInputs(base, sp, targetMargin) };
-  }
+  const required = _requiredThermalCN(d0, sp, 'Uplink', targetMargin);
+  if (!required.success) return required;
+  const thermal0 = _num(d0.uplinkThermalCN);
+  const paDb0 = _num(d0.paRecommendationdBResult);
+  if (![thermal0, paDb0, required.thermalCN].every(Number.isFinite)) return _inverseFailure();
+  const deltaDb = required.thermalCN - thermal0;  // 热噪声 C/N 与功放 dBW 同量平移
+  const reqW = 10 ** ((paDb0 + deltaDb) / 10);
+  if (!(reqW > 0 && Number.isFinite(reqW))) return _inverseFailure();
   const r = modeSolver.computeLinkModeNGSO(sp, inp, { mode: 'power', powerW: reqW, captureInputs: opt.captureInputs });
   if (!r || !r.success) return r;
   const d = _reframeUplinkOnly(_hopResult(r.data), sp);
+  if (!_matchesTarget(d, targetMargin)) return _inverseFailure();
+  d.solveMode = 'margin'; // 内部反解使用 power，外部给定的仍是余量。
+  d.exact.targetMargin = targetMargin;
   return { success: true, data: d, mode: 'margin', resolvedMargin: _num(d.exact?.linkmargin ?? d.linkmargin), ..._capturedInputs(r, sp, targetMargin) };
 }
 
@@ -396,6 +423,7 @@ function computeRegenDownlinkMode(satParams, inputs, opt) {
   const gtEff = _num(d0.gOverTeResult);          // 噪温模式：引擎 gOverTe（天线/噪温/馈线算得）
 
   const mode = opt.mode === 'margin' ? 'margin' : 'power';
+  d0.solveMode = mode;
   if (mode === 'power') {
     // opt.gtDb：把工作点钉在给定的有效 G/T（晴空口径）上。扫描器恒定钉住工作点时走这里
     // （见 linkSweep._pinnedOpt）——扫收信站站址时该钉住当前这条链路解出的 G/T，逐格只重算
@@ -412,24 +440,15 @@ function computeRegenDownlinkMode(satParams, inputs, opt) {
   // margin：目标下行余量 M → 反解所需有效 G/T
   const M = parseFloat(inp.margin);
   const targetMargin = isNaN(M) ? 3 : M;
-  const thr0 = _num(d0.thresholdCN);
+  d0.targetMargin = targetMargin;
+  const required = _requiredThermalCN(d0, sp, 'Downlink', targetMargin);
+  if (!required.success) return required;
   const thermal0 = _regenDownlinkThermalCN(d0, gtEff);
-  if (thr0 == null || thermal0 == null || gtEff == null) {
-    const dd = _reframeDownlinkOnly(d0, sp, gtEff);
-    return { success: true, data: dd, mode: 'margin', resolvedMargin: _num(dd.exact?.linkmargin ?? dd.linkmargin), resolvedGT: gtEff, ..._capturedInputs(base, sp, targetMargin) };
-  }
-  // 直接合并反解：目标 C/(N+I) = 门限 + 余量 → 所需热噪声线性份额 = 目标线性 − 干扰线性
-  const intfLin = _regenIntfLinear(d0, sp, 'Downlink');
-  const targetCN = thr0 + targetMargin;
-  const thermalLinNeeded = Math.pow(10, -targetCN / 10) - intfLin;
-  if (!(thermalLinNeeded > 0)) {
-    // 目标高于干扰底噪 C/I（G/T 再大也够不到）——回退基准并如实反标可达余量
-    const dd = _reframeDownlinkOnly(d0, sp, gtEff);
-    return { success: true, data: dd, mode: 'margin', resolvedMargin: _num(dd.exact?.linkmargin ?? dd.linkmargin), resolvedGT: gtEff, ..._capturedInputs(base, sp, targetMargin) };
-  }
-  const thermalNeeded = -10 * Math.log10(thermalLinNeeded);
-  const gtNeeded = gtEff + (thermalNeeded - thermal0);   // 热噪声需平移量 = G/T 需平移量（dB，1:1）
+  if (![thermal0, gtEff, required.thermalCN].every(Number.isFinite)) return _inverseFailure();
+  const gtNeeded = gtEff + (required.thermalCN - thermal0);
+  if (!Number.isFinite(gtNeeded)) return _inverseFailure();
   const d = _reframeDownlinkOnly(d0, sp, gtNeeded);
+  if (!_matchesTarget(d, targetMargin)) return _inverseFailure();
   return { success: true, data: d, mode: 'margin', resolvedMargin: _num(d.exact?.linkmargin ?? d.linkmargin), resolvedGT: gtNeeded, ..._capturedInputs(base, sp, targetMargin) };
 }
 
@@ -494,6 +513,7 @@ function _reframeIslOnly(d, availPct) {
   // 系统可用度 = 互视可见度（ISL 无雨衰，唯一中断来自 LOS 丢失/被地球遮挡）。
   // 没给可见度（手动几何：星间距离由用户直接给定，不解算轨道 ⇒ 无互视统计）就必须清空——
   // 否则漏出来的是上/下行占位入参算出的雨衰可用度（实测 99.8%），与这条星间链路毫无关系。
+  let annual;
   if (availPct == null || !isFinite(availPct)) {
     d.systemAvailabilityResult = '';
     d.uplinkAvailabilityResult = '';
@@ -507,6 +527,7 @@ function _reframeIslOnly(d, availPct) {
     d.downlinkAvailabilityResult = a.toFixed(5 + FX);
     const unavail = (100 - a) / 100;
     const interruptionMinutes = unavail * 365.25 * 24 * 60;
+    annual = { systemAvailabilityResult: a, interruptionMinutes, interruptionHours: interruptionMinutes / 60 };
     d.interruptionMinutes = interruptionMinutes.toFixed(2 + FX);
     d.interruptionHours = (interruptionMinutes / 60).toFixed(2 + FX);
   }
@@ -514,7 +535,9 @@ function _reframeIslOnly(d, availPct) {
   d.linkType = 'isl';
   d.linkDelayResult = d.islRfDistResult / 299792.458 * 1000;
   d.linkDelayUpResult = d.linkDelayDownResult = '';
-  return _finishHop(d, 'Isl');
+  const hop = _finishHop(d, 'Isl');
+  if (annual) Object.assign(hop.exact, annual);
+  return hop;
 }
 
 // 再生式星间计算。satParams 需含 islEirp/islGT/islFreq/islMiscLoss/islHopDistance(几何最差距离)；
@@ -621,7 +644,15 @@ function computeRegenLaserIslMode(params, opt) {
     laserFreePFDResult: flux.free.toFixed(4 + FX), laserArrivalPFDResult: flux.actual.toFixed(4 + FX),
     exact: { linkDelayResult: dKm / 299792.458 * 1000, laserFreePFDResult: flux.free, laserArrivalPFDResult: flux.actual,
       laserPrxResult: pRxDbm, laserPreqResult: pReqDbm, laserFslResult: lfs, laserOtherLossResult: otherLoss,
-      linkmargin: margin, marginResult: margin, carrierTotalCN: pRxDbm, thresholdCN: pReqDbm },
+      linkmargin: margin, marginResult: margin, carrierTotalCN: pRxDbm, thresholdCN: pReqDbm,
+      laserTxEfficiency: etaTx * 100, laserRxEfficiency: etaRx * 100,
+      laserTxPowerResult: pTxDbm, laserOpticsLossTxResult: -oeTx, laserOpticsLossRxResult: -oeRx,
+      laserGTxResult: gTx, laserGRxResult: gRx,
+      laserPointLossTxResult: lpTx, laserPointLossRxResult: lpRx,
+      laserPointErrTxResult: thTxUrad, laserPointErrRxResult: thRxUrad,
+      laserDistResult: dKm, laserWavelengthResult: lambdaNm,
+      laserTxApertureResult: dTxMm, laserRxApertureResult: dRxMm,
+      ...(hasVis ? { systemAvailabilityResult: sysAvailPct, interruptionMinutes, interruptionHours: interruptionMinutes / 60 } : {}) },
     regenerative: true, linkType: 'laser',
     // 通用字段（供逐条汇总/结果卡 danger 判定复用）
     thresholdCN: pReqDbm.toFixed(2 + FX),          // 所需接收功率 P_req(dBm)

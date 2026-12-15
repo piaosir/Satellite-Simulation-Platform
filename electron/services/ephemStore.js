@@ -52,6 +52,7 @@ function save(groupId, sats) {
       v: s.v ? Array.from(s.v) : null,
       spans: s.spans && s.spans.length > 1 ? s.spans.map((x) => [x[0], x[1]]) : null
     }
+    if (s.boundaries?.length) o.boundaries = Array.from(s.boundaries)
     if (s.src && s.src.p && s.src.frame) o.src = { frame: String(s.src.frame), p: Array.from(s.src.p), v: s.src.v ? Array.from(s.src.v) : null }
     if (s.fmt && typeof s.fmt === 'object') o.fmt = s.fmt
     return o

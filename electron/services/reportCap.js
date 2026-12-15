@@ -3,7 +3,7 @@
 // 版式与链路预算报告 / SLA 报告同一套（表格件都取自 report.js，见 reportSla.js 头注）：三线表、表头随数据列对齐、
 // 题注整句跨整幅、关键行（小计）黑体不加粗、autofit 之后再贴 logo、最后 applyBookFont 拆中西文。
 //
-// 工作簿：容量汇总（范围 + 逐转发器矩阵）· 逐转发器明细 · 计算口径。
+// 容量与资源分配输出到 Capacity_result。
 // 与 SLA 版的一处不同：数值格写成【数值】并按读数的小数位给 numFmt——容量与带宽是要在 Excel 里接着加减的账，
 // 写成字符串就求不了和；显示仍与读数逐位一致（36000.000 不会变成 36000）。
 // 纯数字：本文件不产出任何「达标 / 合格 / 受限 / 满足」一类文字判定（见仓库根 CLAUDE.md）。
@@ -147,9 +147,9 @@ async function build(model) {
   wb.creator = (model.doc && model.doc.org) || (model.lang === 'en' ? 'Satellite Link Budget Workbench' : '卫星链路预算工作台')
   wb.title = (model.doc && model.doc.title) || L.capReport
   wb.created = new Date()
-  addCompactReferenceSheet(wb, { ...model, kind: 'cap' })
+  const ws = addCompactReferenceSheet(wb, { ...model, kind: 'cap' })
   finishEngineeringWorkbook(wb, model)
-  wb.worksheets.forEach((ws) => placeLogo(wb, ws, (model.doc || {}).logo, Math.max(1, ws.actualColumnCount || ws.columnCount || 1)))
+  placeLogo(wb, ws, model.doc?.logo, ws.columnCount)
   return wb.xlsx.writeBuffer()
 }
 

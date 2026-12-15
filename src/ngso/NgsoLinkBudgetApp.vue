@@ -1,5 +1,6 @@
 <script setup>
 import WallTimeInput from '../components/WallTimeInput.vue'
+import { computeWorstCandidate } from './ngsoWorst.js'
 import { stateInKm } from '../shared/altitudeUnits.js'
 import { ref, shallowRef, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { askConfirm, confirmState } from '../shared/ui/useConfirm.js'   // 确认框（全平台一份）
@@ -52,13 +53,15 @@ import WaterfallTable from './WaterfallTable.vue'
 import LbVizPane from '../components/LbVizPane.vue'
 import LbSlaDialog from '../components/LbSlaDialog.vue'
 import LbCapDialog from '../components/LbCapDialog.vue'
-import { CAP_PBW, capKeySat, buildCapModel, normCapParams, applyRowCap, setCapIncluded, setCapCount, setCapTpParam, remapCapParams, capReportBlock } from '../shared/lbCapacity.js'   // 容量汇总（三窗共用纯逻辑）
+import { capacityKbpsOf, CAP_PBW, capKeySat, buildCapModel, normCapParams, applyRowCap, setCapIncluded, setCapCount, setCapTpParam, remapCapParams, capReportBlock } from '../shared/lbCapacity.js'   // 容量汇总（三窗共用纯逻辑）
 import { deriveSla, normSlaParams, applyRowSla, setAdopt, setInclude, setAllInclude, clearAdopt, slaIncludeCount, slaSamplesFor, slaLoopback, slaReportBlock, slaParamRows, DEFAULT_SLA_PARAMS , slaScanReportRows, slaComposition} from '../shared/lbSla.js'   // SLA 建议（四窗共用纯逻辑）
 import LbReportDialog from '../components/LbReportDialog.vue'
 import { useLbReport } from '../shared/useLbReport.js'
 import LbDispCtl from '../components/LbDispCtl.vue'
 import WinStatusBar from '../components/WinStatusBar.vue'
 import LbCapFoot from '../components/LbCapFoot.vue'
+import LbBudgetDetails from '../components/LbBudgetDetails.vue'
+import { requestBudgetDocument } from '../shared/budgetWaterfallLoader.js'
 import LbMultiBudget from '../components/LbMultiBudget.vue'
 import { resultRowIndices } from '../shared/lbResultSelection.js'
 import LbCustomColsDialog from '../components/LbCustomColsDialog.vue'
@@ -247,16 +250,20 @@ function removeSatConfig(cfg) { removeLibEntry(satConfigs, cfg, 'sat') }
 // —— 库条目删除守卫：被链路行 / 已保存场景引用时先提示引用数 ——
 function refCount(kind, id) {
   let n = 0
-  // 卫星：配置级看场景单选，链路级看各行「卫星」列（按该场景自己的归属判，另一种归属下的残留值不算引用）
-  const rowHit = (r, link) => (kind === 'es' ? (r.stationId === id || r.rxStationId === id) : kind === 'bb' ? r.basebandId === id : kind === 'sat' ? (link && r.satelliteId === id) : false)
+  // 空值、旧名称和悬空引用都按实际组参解析。每条链路只计一次，卫星只计当前归属下的引用。
+  const rowHit = (r, link) => {
+    if (kind === 'es') return resolveEs(r.stationId)?.id === id || resolveEs(r.rxStationId)?.id === id
+    if (kind === 'bb') return resolveBaseband(r.basebandId)?.id === id
+    return kind === 'sat' && link && resolveSat(r.satelliteId)?.id === id
+  }
   for (const r of linkRows) if (rowHit(r, satLink.value)) n++
-  if (kind === 'sat' && !satLink.value && (satId.value === id || (!satId.value && satConfigs[0] && satConfigs[0].id === id))) n++
+  if (kind === 'sat' && !satLink.value && resolveSat(satId.value)?.id === id) n++
   for (const c of configs.value) {
     const st = c && c.state
-    if (!st) continue
+    if (!Array.isArray(st?.rows)) continue   // v1 双表自带内嵌库
     const link = st.satScope === 'link'
-    if (Array.isArray(st.rows)) for (const r of st.rows) if (r && rowHit(r, link)) n++
-    if (kind === 'sat' && !link && st.satId === id) n++
+    for (const r of st.rows) if (r && rowHit(r, link)) n++
+    if (kind === 'sat' && !link && resolveSat(st.satId)?.id === id) n++
   }
   return n
 }
@@ -265,7 +272,8 @@ async function removeLibEntry(arr, cfg, kind) {
   const n = refCount(kind, cfg.id)
   if (n > 0 && !(await askConfirm(`「${cfg.name}」正被 ${n} 处链路/场景引用，删除后相关引用将回退到库中第一份配置。确定删除？`))) return
   const idx = arr.findIndex((c) => c.id === cfg.id)
-  if (idx >= 0) arr.splice(idx, 1)
+  if (idx < 0 || arr.length <= 1) return   // 等待确认时库可能已更新
+  arr.splice(idx, 1)
   _libGone.add(cfg.id)   // 获焦并库（mergeLibFromDisk）不许把它从盘上的旧副本里捡回来
 }
 // 本会话删掉的库条目 id（见 mergeLibFromDisk）
@@ -386,8 +394,7 @@ const siteNameOf = (row, key, fields, i, pre) => {
   return (f && (ghostOf(row, f) || f.def)) || (pre + (i + 1))
 }
 function newLinkRow() {
-  const r = seedDefaultSite({ ...defaultsFor(TX_FIELDS), ...defaultsFor(RX_FIELDS) }, defSite.value)
-  r.rxStationId = (esConfigs[1] && esConfigs[1].id) || ''   // 默认收端引用第二份站型（经典 6.2m 发 / 3.7m 收基线）
+  const r = blankState().rows[0]
   r._id = 's' + (_sid++)
   return r
 }
@@ -694,6 +701,9 @@ function cellTagFn(f, row) {
 // 否则传给 waterfall IPC 时结构化克隆会报 “could not be cloned”。
 const links = shallowRef([])  // [{ i, rowId, txName, rxName, data, geom, ok, error }]（瀑布/导出/汇总数据源）
 const selected = ref(0)       // 当前查看的链路下标（与链路表聚焦行联动）
+const detailView = ref({ tab: 'common', query: '' })
+let documentVersion = 0
+const chartSegments = ref([])
 const segments = ref([])      // 当前链路瀑布
 const computing = ref(false)
 const error = ref('')
@@ -872,6 +882,7 @@ const preview = createPreviewJob({
     for (const { id, r } of list) {
       if (_resFp[id] != null && _resFp[id] === _pvFp[id]) continue   // 挂起前发出、算完才回来的块：本行已有同一份输入的计算结果
       if (r && r.success) m[id] = { _eirp: fix2(r.data.stationEIRPResult), _gt: fix2(r.data.gOverTeResult), _paW: r.data.paRecommendation }
+      else m[id] = { _eirp: '', _gt: '', _paW: '' }
     }
     patchVals(m)
   }
@@ -911,7 +922,7 @@ async function treeNodeOrbit(node) {
   if (!node) return null
   const kind = node.kind || ''
   if (node.noradId != null) {
-    const rec = await findPoolByNorad(node.noradId)
+    const rec = await findPoolByNorad(node.noradId, node.ccRef)
     if (rec) {
       // 池记录 → spec 走取星的唯一出口 orbitSpecOf（目录星 OMM / 自定义星座六根数 / 导入的星历点序列引用；历元照旧取 rec.epoch）。
       // 早先这里只分「六根数 / 其余」两支，点序列星（800000 段）被拼成全空 OMM，几何报「SGP4 初始化失败（error=2）」
@@ -1273,7 +1284,7 @@ const geoLink = computed(() => {
 })
 // 图表区显示开关（功能区「视图 → 图表」）。关掉时详细预算只剩表：图表整块不渲染，
 // 里头的扫描自然也不会跑——不出图还占着 CPU 逐格重算引擎是说不过去的。
-const showViz = ref((() => { try { return localStorage.getItem('ngso/viz/show') !== '0' } catch (e) { return true } })())
+const showViz = ref((() => { try { return localStorage.getItem('ngso/viz/show') === '1' } catch (e) { return false } })())
 watch(showViz, (v) => { try { localStorage.setItem('ngso/viz/show', v ? '1' : '0') } catch (e) { /* ignore */ } })
 // 链路视图的场景：卫星摆在本行「余量最差」那一候选几何的星下点上——与详细预算、与上面
 // 那张几何卡取的是同一个瞬间 t*（见 shared/lbLinkScene.js）
@@ -1330,15 +1341,6 @@ const g2 = (n, p = 2) => (n == null || !isFinite(n)) ? '—' : Number(n).toFixed
 // 过境时长（几何卡）：GEO/常驻可见 → ∞（与瀑布 fmtPass、Excel 几何表同口径）
 const gPass = (m) => (m == null || !isFinite(m)) ? '∞' : Number(m).toFixed(2)
 
-// 单链路容量 = 频谱效率 η(bit/s/Hz) × 载波带宽 B(kHz) = 容量(kbit/s)；各链路载波信号配置可不同（η 各异），
-// 故逐链路相乘再求和，而非用单一 η 乘总带宽。engine 已按链路输出 allocBandwidthResult / spectralEfficiencyResult。
-// capacityKbpsOf 是单链路口径的唯一出处：列表/矩阵「容量」指标、容量汇总都从这里换算。
-function capacityKbpsOf(d) {
-  if (!d) return NaN
-  const bw = parseFloat(d.allocBandwidthResult)       // 载波带宽 kHz
-  const eta = parseFloat(d.spectralEfficiencyResult)  // 频谱效率 bit/s/Hz
-  return (isFinite(bw) && isFinite(eta)) ? eta * bw : NaN   // 容量 kbit/s
-}
 
 // —— 容量汇总（功能区「导出 › 容量」→ LbCapDialog，纯逻辑在 shared/lbCapacity.js）——
 // 一组＝一份卫星配置。★ NGSO 的功率带宽只逐行列、组内不求和（pbw: 'list'）：每行取的是各自的最差时刻，
@@ -1358,7 +1360,7 @@ const capItems = computed(() => { const byRow = new Map(links.value.map((x) => [
     carrier: resolveBaseband(row.basebandId).name || '',
     gkey: capKeySat(sat && sat.id), gname: sat ? (sat.name || satNameOf(sat) || sat.id) : '',
     tpBwMHz: parseFloat(d ? d.transponderBandwidthResult : satForm.transponderBandwidth),
-    ok: !!(d && !l.error), error: l ? (l.error || '') : '',
+    data: d, ok: !!(d && !l.error), error: l ? (l.error || '') : '',
     capKbps: capacityKbpsOf(d),
     bwKHz: d ? parseFloat(d.allocBandwidthResult) : NaN,
     pbwKHz: d ? parseFloat(d.PowerBWResult) : NaN,
@@ -1484,7 +1486,7 @@ const rowReadouts = computed(() => {
 })
 const selectedBudgetRows = computed(() => rowReadouts.value.map((r) => {
   const link = readoutLinksById.value.get(r.rowId)
-  return { ...r, data: link?.data, txName: link?.txName, rxName: link?.rxName }
+  return { ...r, data: link?.data, effectiveInputs: link?.effectiveInputs, txName: link?.txName, rxName: link?.rxName }
 }))
 
 // 「详细预算」节头那枚行号：由 sel 反算，与该节自己的摘要（站对名）同源。
@@ -1610,13 +1612,6 @@ async function compute() {
         candList = geom.candidates?.length ? geom.candidates : [geom]
       }
 
-      // 逐候选选“链路最差”几何。要点：本 NGSO 引擎是“给定余量→反解功放”的模型，达成余量被钉在目标值、
-      //   对几何不敏感；几何只体现为【所需资源】，且上下行是两套口径——上行受限=所需功放(paDb)随上行 FSL 增，
-      //   下行受限=转发器功率占用(pUse)随下行 FSL 增，二者在互视窗两端各自达峰。故：
-      //   ① 排序统一用 margin 口径（最差几何=需资源最多者，与显示口径无关）跑各候选，顺带取达成上/下行 C/N；
-      //   ② 瓶颈侧 = 全窗口【平均达成 C/N 更低】的一侧（弱侧主导总 C/N；取均值稳，不受 t* 落哪端影响）；
-      //   ③ 越大越差：下行瓶颈看 pUse、上行瓶颈看 paDb（各自单调于该侧 FSL＋星下点增益，已 Node 双向验证）；
-      //   ④ 最差候选再按用户当前计算方式出最终结果。单候选（手动圆轨道/快照星）直接算，跳过排序。
       // §8 统计口径参数（ITU-R P.618-14 §8，适用性门控见 s8Params.js：快照星/偏心轨道/同步周期
       // 自动回退单仰角口径）。最低仰角取【站点门限字段】原始值——候选回喂给引擎的 minElevation
       // 是瞬时几何仰角，不能作 §8 仰角分布的下界。候选间轨道相同 → s8 片段整批复用（引擎侧带缓存，
@@ -1626,58 +1621,16 @@ async function compute() {
       const s8Frag = geom ? s8LinkParams(geom, { minElevUp: tx.minElevation, minElevDn: rx.rxMinElevation }) : {}
       // resolvedMargin＝求解器最终喂给引擎的余量（功带平衡等方式下由它解出）。留全精度原值：
       // SLA / 小程序配置要它全精度，data.marginResult 已按显示精度截成 2 位小数。
-      let worstCand = null, worstLp = null, worstData = null, resolvedMargin = null, effectiveInputs = null
-      if (!candList) {
-        worstLp = manualLp(linkParams, tx)   // 手动几何：仰角/斜距直接注入（入算行：仰角留空即灰字那个值），无候选可比
-      } else if (candList.length === 1) {
-        worstCand = candList[0]
-        worstLp = Object.assign({}, linkParams, s8Frag)
-        worstLp.pathAzimuth = worstCand.worst.up.azDeg
-        worstLp.rxPathAzimuth = worstCand.worst.dn.azDeg
-        worstLp.distanceMode = 'slantRange'; worstLp.slantRange = worstCand.worst.up.slantKm; worstLp.minElevation = worstCand.worst.up.elevDeg
-        worstLp.rxDistanceMode = 'slantRange'; worstLp.rxSlantRange = worstCand.worst.dn.slantKm; worstLp.rxMinElevation = worstCand.worst.dn.elevDeg
+      let worstLp, result
+      if (candList) {
+        result = await computeWorstCandidate(api.linkBudget, candList, satParams, { ...linkParams, ...s8Frag }, opt)
+        worstLp = result.lp
       } else {
-        const rankOpt = { mode: 'margin', captureInputs: true }
-        const rows = []
-        // 先把各候选的入参组齐（含按各自星下点重采天线），再一次 IPC 连算完：
-        // 逐条口径与单条调用完全一致，只是把「候选数」次往返压成一次。
-        const lps = []
-        for (const cand of candList) {
-          const lp = Object.assign({}, linkParams, s8Frag)
-          lp.pathAzimuth = cand.worst.up.azDeg
-          lp.rxPathAzimuth = cand.worst.dn.azDeg
-          lp.distanceMode = 'slantRange'; lp.slantRange = cand.worst.up.slantKm; lp.minElevation = cand.worst.up.elevDeg
-          lp.rxDistanceMode = 'slantRange'; lp.rxSlantRange = cand.worst.dn.slantKm; lp.rxMinElevation = cand.worst.dn.elevDeg
-          lps.push(lp)
-        }
-        const rrList = api.linkBudget.computeModeNGSOBatch
-          ? await api.linkBudget.computeModeNGSOBatch(satParams, lps, rankOpt)
-          : await Promise.all(lps.map((lp) => api.linkBudget.computeModeNGSO(satParams, lp, rankOpt)))
-        for (let ci = 0; ci < candList.length; ci++) {
-          const rr = rrList && rrList[ci]
-          if (!(rr && rr.success)) continue
-          const dd = rr.data
-          rows.push({ cand: candList[ci], lp: lps[ci], data: dd, effectiveInputs: rr.effectiveInputs, paDb: parseFloat(dd.paRecommendationdBResult), pUse: parseFloat(dd.powerUsageRatio), upCN: parseFloat(dd.uplinkCN), dnCN: parseFloat(dd.downlinkCN) })
-        }
-        if (!rows.length) { out.push({ ...base, data: null, error: '链路预算计算失败', geom }); continue }
-        const meanOf = (f) => rows.reduce((s, x) => s + (isFinite(f(x)) ? f(x) : 0), 0) / rows.length
-        const bottleneck = meanOf((x) => x.dnCN) < meanOf((x) => x.upCN) ? 'down' : 'up'
-        const badnessOf = (x) => bottleneck === 'down' ? (isFinite(x.pUse) ? x.pUse : Infinity) : (isFinite(x.paDb) ? x.paDb : Infinity)
-        let wr = rows[0]
-        for (const x of rows) if (badnessOf(x) > badnessOf(wr)) wr = x
-        worstCand = wr.cand; worstLp = wr.lp
-        if (mode === 'margin') { worstData = wr.data; resolvedMargin = parseFloat(worstLp.margin); effectiveInputs = wr.effectiveInputs }   // 用户口径即 margin → 直接复用排序结果，省一次计算
+        worstLp = manualLp(linkParams, tx)
+        result = await api.linkBudget.computeModeNGSO(satParams, worstLp, { ...opt, captureInputs: true })
       }
-      if (!worstData) {
-        const r = await api.linkBudget.computeModeNGSO(satParams, worstLp, { ...opt, captureInputs: true })
-        if (!(r && r.success)) { out.push({ ...base, data: null, error: (r && r.message) || '失败', geom }); continue }
-        worstData = r.data
-        resolvedMargin = r.resolvedMargin
-        effectiveInputs = r.effectiveInputs
-      }
-
-      const d = worstData
-      const worstGeom = worstCand
+      if (!result?.success) { out.push({ ...base, data: null, error: result?.message || '失败', geom }); continue }
+      const { data: d, cand: worstGeom = null, resolvedMargin, effectiveInputs } = result
       // 留底本行真正送进引擎的那份入参，供图表区参数扫描原地重跑（见 selParams）。
       // 必须留 worstLp 而非重新 buildParams：最差几何（斜距/最低仰角/重采样后的天线量）
       // 是解算后注入进去的，重组一份就丢了几何，扫出来的曲线不再经过详细预算这一点。
@@ -1817,15 +1770,18 @@ onMounted(() => { _offUnitMode = onUnitModeChange((v) => { unitAdaptive.value = 
 onBeforeUnmount(() => { if (_offUnitMode) _offUnitMode() })
 
 async function loadWaterfall() {
+  const version = ++documentVersion
   const l = sel.value
-  if (!l || !l.data) { segments.value = []; return }
-  const segs = await api.linkBudget.waterfall({
-    results: JSON.parse(JSON.stringify(l.data)), lang: reportLang.value, orbitType: 'NGSO',
-    adaptUnits: isUnitAdaptive(),
-    txLocation: String(l.txName || ''), rxLocation: String(l.rxName || '')
-  })
-  // 等回包期间换了链路 / 换了配置（结果已清）：这份是上一条的，不往上贴
-  if (sel.value === l) segments.value = segs
+  segments.value = []
+  chartSegments.value = []
+  if (!l?.data) return
+  try {
+    const { details: segs, original } = await requestBudgetDocument(api, l, 'NGSO', reportLang.value, isUnitAdaptive())
+    // 同一结果也可能在等待期间切换语言或单位。
+    if (version !== documentVersion || sel.value !== l) return
+    chartSegments.value = original
+    segments.value = segs
+  } catch (e) { if (version === documentVersion) toast(e.message || String(e)) }
 }
 // 「详细预算」节头上一条 / 下一条、序号格右键「查看详细预算」：切到第 i 条链路的详细预算，聚焦行一并跟过去
 function showDetailAt(i) {
@@ -2091,7 +2047,8 @@ function isFactoryRow(r) {
   return [...TX_FIELDS, ...RX_FIELDS].every((f) => {
     const v = r[f.key] == null ? '' : String(r[f.key]).trim()
     if (v === '' || v === String(f.def) || isDefaultSiteSeed(f.key, v, defSite.value)) return true
-    if (f.key === 'rxStationId') return v === ((esConfigs[1] && esConfigs[1].id) || '')
+    if (f.key === 'stationId') return v === esConfigs[0]?.id
+    if (f.key === 'rxStationId') return v === (esConfigs[1] || esConfigs[0])?.id
     if (f.key === 'satelliteId') return satLink.value && !!curSat.value && v === curSat.value.id
     const side = MANUAL_SIDES.find((s) => s.dKey === f.key)
     if (!side) return false
@@ -2135,8 +2092,8 @@ async function importChains(chains, newConfig) {
     Object.assign(r, IMP_ELEV)
     const tRef = esRefForSite(tx, esConfigs[0], e, true)
     const xRef = esRefForSite(rx, esConfigs[1] || esConfigs[0], e)
-    r.stationId = tRef ? tRef.id : ''
-    r.rxStationId = xRef ? xRef.id : ((esConfigs[1] && esConfigs[1].id) || '')
+    r.stationId = (tRef || esConfigs[0])?.id || ''
+    r.rxStationId = (xRef || esConfigs[1] || esConfigs[0])?.id || ''
     linkRows.push(r)
     const row = linkRows[linkRows.length - 1]   // 取回响应式代理：autoGeo 异步回填才触发重绘
     autoGeoRow(row, Number.isFinite(tx.altM) ? new Set([TX_SITE.alt]) : undefined, 'tx')
@@ -2349,7 +2306,10 @@ function cfgLabelOf(st) {
 function blankState() {
   return {
     v: 3, altitudeUnit: 'km', orbitType: 'NGSO',
-    rows: [seedDefaultSite({ ...defaultsFor(TX_FIELDS), ...defaultsFor(RX_FIELDS), rxStationId: (esConfigs[1] && esConfigs[1].id) || '' }, defSite.value)],
+    rows: [seedDefaultSite({
+      ...defaultsFor(TX_FIELDS), ...defaultsFor(RX_FIELDS),
+      stationId: esConfigs[0]?.id || '', rxStationId: (esConfigs[1] || esConfigs[0])?.id || ''
+    }, defSite.value)],
     satScope: 'config', satId: '', geoMode: 'manual', geoHorizonHours: 24,
     slaParams: { ...DEFAULT_SLA_PARAMS },
     capParams: { tp: {} }
@@ -2887,7 +2847,7 @@ onMounted(async () => {
               <button class="lb-mini lb-mini-ico" :disabled="!links.length || selected <= 0" title="上一条" @click="stepDetail(-1)"><Icon name="chevron-up" :size="12" /></button>
               <button class="lb-mini lb-mini-ico" :disabled="!links.length || selected >= links.length - 1" title="下一条" @click="stepDetail(1)"><Icon name="chevron-down" :size="12" /></button>
             </template>
-            <LbMultiBudget v-if="selectedBudgetRows.length > 1 && !reportFigureCapture" :rows="selectedBudgetRows" :lang="reportLang" orbit-type="NGSO" :adaptive="unitAdaptive" />
+            <LbMultiBudget v-if="selectedBudgetRows.length > 1 && !reportFigureCapture" :rows="selectedBudgetRows" :show-viz="showViz" :lang="reportLang" orbit-type="NGSO" :adaptive="unitAdaptive" />
             <div v-else-if="error" class="lb-err">{{ error }}</div>
             <div v-else-if="!links.length" class="lb-placeholder">尚无预算结果。</div>
             <div v-else-if="sel && sel.error" class="lb-err">链路 {{ sel.txName }} → {{ sel.rxName }} 计算失败：{{ sel.error }}</div>
@@ -2986,7 +2946,7 @@ onMounted(async () => {
               <div v-if="showViz" class="lbx-doc-side"><LbVizPane ref="vizRef" engine="ngso" :params="selParams" :sweep2D="api ? api.linkBudget.sweep2D : null"
                 :output-defs="api ? api.linkBudget.outputDefs : null" :link-scene="linkScene" :geo-link="geoLink"
                 store-key="ngso" :lang="reportLang" @exported="toastFile" /></div>
-              <div class="lbx-doc-ref"><WaterfallTable :segments="segments" pick="rest" :lang="reportLang" /></div>
+              <div class="lbx-doc-ref"><WaterfallTable v-if="showViz" :segments="chartSegments" pick="rest" :lang="reportLang" /><LbBudgetDetails v-else :segments="segments" :lang="reportLang" orbit-type="NGSO" v-model:view="detailView" /></div>
             </div>
           </LbSection>
         </div>
@@ -3102,10 +3062,10 @@ html[data-theme='dark'] .lb-shell { --up: #4a8fc9; --dn: #d2792f; }
 .geo-sec:first-child { border-top: none; padding-top: 0; margin-top: 3px; }
 .geo-sec-x { font-weight: 400; font-size: var(--fs-1); color: var(--text-faint); letter-spacing: var(--ls-tight); }
 
-.geo-row, .geo-trow { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 1.5px 0; }
+.geo-row, .geo-trow { display: grid; grid-template-columns: minmax(0, min(48%, calc(var(--lb-fs, 11px) * 13))) 1fr; align-items: baseline; gap: 12px; padding: 1.5px 0; }
 .geo-l { font-size: var(--lb-fs, 11px); color: var(--text-muted); min-width: 0; }
 .geo-l i { font-style: normal; font-size: var(--fs-1); color: var(--text-faint); margin-left: 4px; letter-spacing: var(--ls-tight); }
-.geo-v, .geo-time { font-size: var(--lb-fs, 11px); font-weight: 700; color: var(--text); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.geo-v, .geo-time { font-size: var(--lb-fs, 11px); font-weight: 700; color: var(--text); text-align: left; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .geo-v i, .geo-time i { font-style: normal; font-weight: 500; color: var(--text-faint); margin-left: 5px; }
 .geo-clip { font-family: var(--font-mono); font-size: var(--fs-1); font-weight: 700; letter-spacing: var(--ls-tight); color: var(--text-faint); margin-left: 7px; padding: 1px 5px; border: 1px solid var(--border); border-radius: var(--r-ctl); vertical-align: 1px; }
 .geo-v-updn { display: inline-flex; gap: 11px; }
@@ -3113,14 +3073,14 @@ html[data-theme='dark'] .lb-shell { --up: #4a8fc9; --dn: #d2792f; }
 .geo-v-updn .dn { color: var(--dn); }
 
 /* 核心几何三行：标签 + 上行 + 下行三列对齐，值取中性色，靠图例色区分方向 */
-.geo-duo { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; column-gap: 16px; row-gap: 3px; margin: 4px 0 2px; }
+.geo-duo { display: grid; grid-template-columns: minmax(0, min(48%, calc(var(--lb-fs, 11px) * 13))) auto auto; align-items: baseline; column-gap: 12px; row-gap: 3px; margin: 4px 0 2px; }
 /* 多普勒行复用双列格与站星几何列对齐，但夹在卫星运动的单列行之间，去掉分节块专用的上下外边距，回归 geo-row 行距 */
 .geo-duo.geo-duo-tight { margin: 2.5px 0; }
 .geo-duo .geo-l { grid-column: 1; }
-.geo-duh { font-size: var(--fs-1); font-weight: 600; letter-spacing: var(--ls-tight); text-align: right; color: var(--text-faint); padding-bottom: 1px; }
+.geo-duh { font-size: var(--fs-1); font-weight: 600; letter-spacing: var(--ls-tight); text-align: left; color: var(--text-faint); padding-bottom: 1px; }
 .geo-duh.geo-up { color: var(--up); }
 .geo-duh.geo-dn { color: var(--dn); }
-.geo-vu, .geo-vd { font-size: var(--lb-fs, 11px); font-weight: 700; color: var(--text); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.geo-vu, .geo-vd { font-size: var(--lb-fs, 11px); font-weight: 700; color: var(--text); text-align: left; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .geo-vu i, .geo-vd i { font-style: normal; font-weight: 500; color: var(--text-faint); margin-left: 4px; }
 /* 常驻可见 ∞：正文字号下符号偏小，单独放大（不加粗，字重同其它数值）*/
 .geo-vu.geo-inf, .geo-vd.geo-inf { font-size: calc(var(--lb-fs, 11px) + 6px); line-height: 1; }

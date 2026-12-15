@@ -99,7 +99,7 @@ async function checkCapture(orbitType, { multi = true, outcome = 'success', show
   const app = renderer.createApp({
     components: {
       LbSection: { inheritAttrs: false, setup: (_p, { slots }) => () => Vue.h('div', slots.default?.()) },
-      Icon: blank, WaterfallTable: blank,
+      Icon: blank, WaterfallTable: blank, LbBudgetDetails: blank,
       LbMultiBudget: { setup() {
         multiMounted = true
         Vue.onUnmounted(() => { multiMounted = false })
@@ -126,7 +126,8 @@ async function checkCapture(orbitType, { multi = true, outcome = 'success', show
     setup: () => ({ selected, selectedBudgetRows, vizRef, links, linkMode,
       reportFigureCapture: flow.reportFigureCapture, focusRowId,
       resultsStale: false, detailNo: 2, sel: Vue.computed(() => links.value[selected.value]),
-      error: '', core: true, segments: [], showViz, reportLang: 'zh', unitAdaptive: false,
+      error: '', core: true, segments: [], chartSegments: [], detailView: Vue.ref({ tab: 'common', query: '' }),
+      showViz, reportLang: 'zh', unitAdaptive: false,
       selParams: {}, api: null, linkScene: {}, geoLink: {}, geom: null, islGeo: null, access: null,
       geoFold: true, geoFoldSum: '', geoT0ISO: '', geoT0Mode: 'scene', geoHorizonHours: 24,
       geoRefMs: 0, tzMode: 'UTC', sceneApi: null, orbit: null, sweepEngine: 'regen',

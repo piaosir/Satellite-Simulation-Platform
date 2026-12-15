@@ -38,6 +38,8 @@
 // （ADV_BASE），下一轮基准取它而不是我们自己写进去的值 —— 见 advBaseMargin。
 // 于是「当前余量」的准确含义是：本功能动手之前你自己定下的那份余量。
 
+import metrics from '../../packages/core/utils/budgetMetrics.js'
+
 // —— 基准余量的取法 ——
 export const ADV_BASES = [
   { key: 'current', label: '当前余量', desc: '以各载波当前系统余量为起点整体平移，保留既定的相对关系；已由本功能配平过的载波，基准取其配平前的原始余量，故重复应用不会累加偏置' },
@@ -158,12 +160,15 @@ export function solveAdv(o) {
     if (!isFinite(c.baseDb)) return fail(`载波「${c.name}」的基准余量无法确定`, carriers.map(carrierRow))
   }
   const rows = () => carriers.map(carrierRow)
+  const badBalance = () => fail('功带平衡无解', rows().map(({ toDb, shiftDb, ...row }) => row))
 
   const warnings = []
   // Σ功率带宽 = 10^(Δ/10)·Σ A·10^((基准+偏置)/10) = 目标
   const pBase = carriers.reduce((s, c) => s + c.A * lin(c.baseDb + c.biasDb), 0)
   if (!(pBase > 0)) return fail('所选链路的功率带宽为 0，无法配平', rows())
+  if (!(targetKHz > 0) || !Number.isFinite(targetKHz) || !Number.isFinite(pBase)) return badBalance()
   const deltaDb = dB(targetKHz / pBase)
+  if (!Number.isFinite(deltaDb)) return badBalance()
   for (const c of carriers) c.toDb = c.baseDb + c.biasDb + deltaDb
 
   // 落值：逐载波终余量、逐链路解后功率带宽（闭式，与引擎重算逐位一致）
@@ -173,6 +178,7 @@ export function solveAdv(o) {
     c.shiftDb = c.toDb - c.currentDb
     for (const p of c.links) {
       const after = normPbw(p.pbwKHz, p.marginDb) * lin(c.toDb)
+      if (!(after > 0 && Number.isFinite(after))) return badBalance()
       afterPbwKHz += after
       // 功放可行性（闭式）：引擎里 UPPOWER 含 −转发器工作区回退、DOWNPOWER 含 +载波总C/T，
       // 两者随余量 1:1 平移且选择支不随余量翻转（两个功率比同乘一个因子），故解后功放功率
@@ -199,6 +205,7 @@ export function solveAdv(o) {
     const mLo = Math.min(...c.margins), mHi = Math.max(...c.margins)
     if (mHi - mLo > 0.005) warnings.push(`载波「${c.name}」各链路当前系统余量 ${mLo.toFixed(2)} ~ ${mHi.toFixed(2)} dB`)
   }
+  if (!(Math.abs(dB(afterPbwKHz / targetKHz)) <= metrics.BALANCE_TOL_DB)) return badBalance()
   // 转发器工作点：整组超过一路载波，而卫星条目上的回退还是单载波那一档 —— 份额整体偏乐观。
   // 阈值取工程常用的多载波下限（OBO ≥ 2 dB / IBO ≥ 4 dB）；卫星条目没给这两个数则不判。
   if (picked.length >= 2) {

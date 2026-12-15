@@ -104,6 +104,7 @@ for (const lang of ['zh', 'en']) for (const kind of ['full', 'sla', 'cap']) {
     const m = model(kind, lang, logo), [xlsx, docx] = exporters[kind]
     assert.equal(m.doc.logo, logo)
     const workbook = new ExcelJS.Workbook(); await workbook.xlsx.load(await xlsx(m))
+    if (kind === 'full') assert.deepEqual(workbook.worksheets.map(sheet => sheet.name), [lang === 'en' ? 'Overview' : '总览', 'Link_result'])
     for (const sheet of workbook.worksheets) {
       const images = sheet.getImages()
       assert.equal(images.length, logo ? 1 : 0, `${kind}/${lang}/${sheet.name}: custom logo only`)
@@ -135,6 +136,46 @@ for (const lang of ['zh', 'en']) for (const kind of ['full', 'sla', 'cap']) {
       assert.ok(pdfOptions.headerTemplate.includes(`width="${fitted.width}" height="${fitted.height}"`))
     }
   }
+}
+// Each matrix has a logo and only the figures belonging to its own link batch.
+for (const lang of ['zh', 'en']) {
+  const plot = png(24, 6, [180, 0, 90])
+  const links = Array.from({ length: 9 }, (_, i) => ({
+    no: i + 1, txName: 'TX' + i, rxName: 'RX' + i, data: {},
+    segments: [{ title: 'Budget', cols: 1, rows: [{ label: 'Reading ' + i, up: '1.00', unit: 'dB' }] }],
+    figures: [0, 1, 8].includes(i) ? [{ dataUrl: plot.dataUrl, title: 'Plot ' + i }] : []
+  }))
+  const workbook = new ExcelJS.Workbook()
+  await workbook.xlsx.load(await report.buildReportWorkbook({ lang, links, doc: { logo: a } }))
+  assert.deepEqual(workbook.worksheets.map(sheet => sheet.name), [lang === 'en' ? 'Overview' : '总览', 'Link_result 1', 'Link_result 2'])
+  assert.equal(workbook.worksheets[0].getImages().length, 1)
+  const prefix = lang === 'en' ? 'Figure ' : '图 '
+  const widths = []
+  for (const [batch, ids] of [[0, 1], [8]].entries()) {
+    const ws = workbook.worksheets[batch + 1]
+    const images = ws.getImages().sort((x, y) => x.range.tl.nativeRow - y.range.tl.nativeRow)
+    assert.equal(images.length, ids.length + 1)
+    widths.push(images[1].range.ext.width)
+    assert.equal(images[0].range.tl.nativeRow, 0)
+    assert.ok(Buffer.from(workbook.getImage(images[0].imageId).buffer).equals(a.buffer))
+    const labels = ws.getColumn(1).values
+    const expected = ids.map(i => prefix + (i + 1) + '-1  Plot ' + i)
+    assert.deepEqual(labels.filter(v => typeof v === 'string' && v.startsWith(prefix)), expected)
+    for (const [k, i] of ids.entries()) {
+      const image = images[k + 1], first = image.range.tl.nativeRow + 1
+      const reading = labels.indexOf('Reading ' + i), caption = labels.indexOf(expected[k])
+      assert.ok(Buffer.from(workbook.getImage(image.imageId).buffer).equals(plot.buffer))
+      assert.ok(reading > 0 && reading < first && first < caption && (!k || first > labels.indexOf(expected[k - 1])),
+        'Figure and caption follow the matrix data for link #' + (i + 1))
+      let reservedPt = 0
+      for (let r = first; r < caption; r++) reservedPt += ws.getRow(r).height || ws.properties.defaultRowHeight
+      assert.ok(reservedPt >= image.range.ext.height * .75 + image.range.tl.nativeRowOff / 12700,
+        'The drawing ends above its caption')
+    }
+    assert.equal(ws.columnCount, batch ? 3 : 10)
+    assert.equal(ws.pageSetup.printArea, (batch ? 'A1:C' : 'A1:J') + ws.rowCount)
+  }
+  assert.ok(widths[0] > widths[1] && widths[1] > 0, 'The last plot scales to a one-link matrix')
 }
 // The four workbenches share the same picker and preserve the logo in every
 // family model. A default/new report intentionally starts with an empty slot.

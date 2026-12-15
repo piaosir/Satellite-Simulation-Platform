@@ -645,11 +645,11 @@ await t('⑫ 时段扫描指纹带指向：tickLive 自动改写（不锁定 geo
   assert.equal(sp.winStaleFor(key), true, '用户改纬度 → 输入已变')
   g.s.boreLat = lat1; await tick0()
   assert.equal(sp.winStaleFor(key), false, '改回 → 不过期')
-  // 慢漂的星（每拍 3e-5°，小于 toFixed(4) 的舍入步长）：moveCoverage 的平移被舍入整段吞掉，相对偏置一直在漂 —— 用户改了又改回来之后（计数已吸收）同样不比，不误报
+  // 每拍 3e-5° 小于屏幕舍入步长，连续移动仍必须保留原偏置。
   const nSlow = 3000, off0 = st().boreLon - live.lon
   walk(nSlow, 3e-5, 0)
   const drift = Math.abs((st().boreLon - live.lon) - off0)
-  assert.ok(drift > 0.02, `舍入吞掉的平移 ${drift}°（夹具该让它超过容差）`)
+  assert.ok(drift < 1e-12, `慢漂后偏置误差 ${drift}°`)
   assert.equal(sp.winStaleFor(key), false, '慢漂不算用户改')
   // B3 att：扫描后宿主定时写回（同签名、角度变）不过期；换挂点过期；Rot 改了过期
   g.setBoreSource('att'); await tick0()
@@ -667,7 +667,7 @@ await t('⑫ 时段扫描指纹带指向：tickLive 自动改写（不锁定 geo
   // B4 没扫过 / 清空目标：只看老的那几项（不因指纹炸）
   const sp2 = SPT.useSatPerfTable()
   assert.equal(sp2.winStaleFor(key), true)
-  console.log(`  ⑫ 慢漂星 ${nSlow} 拍（每拍 3e-5°，toFixed(4) 吞掉的平移累计 ${drift.toFixed(4)}°）不过期；锁定 azel 钉 geo / att 定时写回不过期；改纬度 / 换挂点 / 改 Rot 过期，改回复原`)
+  console.log(`  ⑫ 慢漂星 ${nSlow} 拍（每拍 3e-5°，偏置误差 ${drift}°）不过期；锁定 azel 钉 geo / att 定时写回不过期；改纬度 / 换挂点 / 改 Rot 过期，改回复原`)
 })
 
 // ───────────────────────── ⑬ boreType 换算只认用户切档（换聚焦 / 程序同步不折算）─────────────────────────

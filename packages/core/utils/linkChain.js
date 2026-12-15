@@ -111,6 +111,20 @@ const { strictNum } = require('./strictNum.js');
 function num(v) { const n = strictNum(v); return isFinite(n) ? n : null; }
 function numOr(v, d) { const n = strictNum(v); return isFinite(n) ? n : d; }
 function fx(v, n) { return (v === null || v === undefined || !isFinite(v)) ? '' : v.toFixed(n + FX); }
+
+// 逐跳、逐转发器读数在格式化前按原键留存。避免为报告再抄一张物理量映射表。
+function exactEcho(collect, extra) {
+  const source = Symbol('value');
+  const fields = collect((v, digits) => ({ [source]: v, digits }));
+  const exact = { ...extra };
+  for (const [k, field] of Object.entries(fields)) {
+    if (field == null || !Object.hasOwn(field, source)) continue;
+    const v = field[source];
+    exact[k] = Number.isFinite(v) ? v : null;
+    fields[k] = fx(v, field.digits);
+  }
+  return { ...fields, exact };
+}
 // 噪声并联：C/N = −10·lg( Σ 10^(−C/Nᵢ/10) )。空集返回 null。
 function cascadeCN(list) {
   let lin = 0, any = false;
@@ -829,8 +843,19 @@ function computeLinkChain(chain) {
 
   // ============ 出参（字符串，toFixed 口径与现有引擎一致）============
   const shortOutage = availPct > 99.999 && availPct < 100;
+  const interruptionHours = availPct === null ? null : (100 - availPct) / 100 * 365.25 * 24;
+  const interruptionMinutes = interruptionHours === null ? null : interruptionHours * 60;
   const data = {
     linkType: 'chain',
+    // 精度随快照保存，工作台和导出无需用旧的显示串推算。
+    exact: {
+      thresholdCN: weakest >= 0 ? segments[weakest].threshold : thresholdCN,
+      carrierTotalCN: weakest >= 0 ? segments[weakest].cn : null,
+      e2eMarginResult: weakestMargin, linkmargin: weakestMargin,
+      systemAvailabilityResult: availPct, e2eDelayResult: delayMs, linkDelayResult: delayMs,
+      procDelayResult: procMs, propDelayResult: delayMs - procMs,
+      interruptionMinutes, interruptionHours
+    },
     nodeCount: N,
     hopCount: N - 1,
     segmentCount: segments.length,
@@ -843,19 +868,21 @@ function computeLinkChain(chain) {
     e2eDelayResult: fx(delayMs, 3),
     procDelayResult: fx(procMs, 3),
     propDelayResult: fx(delayMs - procMs, 3),
-    interruptionMinutes: availPct === null ? '' : fx((100 - availPct) / 100 * 365.25 * 24 * 60, shortOutage ? 5 : 2),
-    interruptionHours: availPct === null ? '' : fx((100 - availPct) / 100 * 365.25 * 24, shortOutage ? 7 : 2),
+    interruptionMinutes: fx(interruptionMinutes, shortOutage ? 5 : 2),
+    interruptionHours: fx(interruptionHours, shortOutage ? 7 : 2),
     // 载波体制回显（首段体制，取自其射频 hop 的引擎出参；逐段体制另见 carriers[]）
     RXnoiseBW: fx(noiseBWdB, 2),
     // 端到端 BER（各段设计值之和；比特透传，误码不可恢复）
     e2eBerResult: berAll ? berStr(berSum) : '',
     segmentBerResult: berAll ? segments.map((sg) => berStr(Math.pow(10, -Math.abs(sg.berExp)))).join(' + ') : '',
     // 逐段载波体制（再生节点之后可换调制：段与段的门限 / 带宽 / 速率各不相同）
-    carriers: segments.map((sg) => Object.assign({
+    carriers: segments.map((sg) => ({
       segIndex: sg.index, no: sg.index + 1, fromName: sg.fromName, toName: sg.toName,
       thresholdCN: fx(sg.threshold, 2), thresholdEffResult: fx(sg.thresholdEff, 2),
-      demodLossResult: fx(sg.demodLoss, 2), RXnoiseBW: fx(bwOfSeg(sg.index), 2)
-    }, sg.echo || null)),
+      demodLossResult: fx(sg.demodLoss, 2), RXnoiseBW: fx(bwOfSeg(sg.index), 2),
+      ...sg.echo, exact: { ...sg.echo?.exact, thresholdCN: sg.threshold,
+        thresholdEffResult: sg.thresholdEff, demodLossResult: sg.demodLoss, RXnoiseBW: bwOfSeg(sg.index) }
+    })),
     // 逐颗透明星的转发器占用（nodeIndex 指回链上的节点下标，供链路条画占比条）
     // 端到端要求信息速率全程守恒。DVB 段由链首那份 infoRate 钉住；3GPP 段的速率由本段 phy（TBS ÷ 时长）定，
     // 链首钉不住 —— 不一致时在这里报出（段号从 1 起，kbps），由窗口提示，不静默改数。
@@ -869,7 +896,7 @@ function computeLinkChain(chain) {
       }
       return out;
     })(),
-    transponders: txpUse.map((t) => ({
+    transponders: txpUse.map((t) => exactEcho(fx => ({
       nodeIndex: t.nodeIndex, name: t.name,
       sfdsResult: fx(t.sfds, 2),
       opPFDResult: fx(t.opPFD, 2),
@@ -881,8 +908,8 @@ function computeLinkChain(chain) {
       transponderBandwidthResult: fx(t.bwMHz, 2),
       carrierBandwidthResult: fx(t.allocBWkHz, 3),
       maxCarrierCount: t.maxCarriers === null ? '' : String(t.maxCarriers)
-    })),
-    hops: hops.map((r) => ({
+    }))),
+    hops: hops.map((r) => exactEcho(fx => ({
       index: r.index, type: r.type, fromName: r.fromName, toName: r.toName,
       frequencyResult: r.freq === null || r.freq === undefined ? '' : fx(num(r.freq), 4),
       // —— 纯回显，不进任何计算：SLA 的「发射合规」要拿链首上行跳的极化 / EIRP / PSD ——
@@ -890,7 +917,7 @@ function computeLinkChain(chain) {
       // stationPsdResult = EIRP − 10lg(B_Hz)，B 取【本段】载波功率所在的带宽（再生节点之后可能换了体制）。
       polarizationResult: (hopsIn[r.index] && hopsIn[r.index].polarization) || '',
       stationEirpResult: r.type === 'up' ? fx(r.txEirp === undefined ? null : r.txEirp, 2) : '',
-      ...hopFluxResults(r),
+      ...hopFluxResults(r, fx),
       distanceResult: fx(r.distanceKm, 2),
       delayResult: fx(r.delayMs, 3),
       fslResult: fx(r.fsl, 2),
@@ -938,9 +965,15 @@ function computeLinkChain(chain) {
       preqResult: fx(r.preq === undefined ? null : r.preq, 2),
       laserMarginResult: fx(r.laserMargin === undefined ? null : r.laserMargin, 2),
       cnResult: fx(r.cn, 2)
-    })),
+    }), r.type === 'laser' ? r.optics : { RXnoiseBW: r.noiseBW })),
     segments: segments.map((sg) => ({
       index: sg.index, no: sg.index + 1,
+      exact: {
+        prxResult: sg.prx ?? null, preqResult: sg.preq ?? null, preqEffResult: sg.preqEff ?? null,
+        thermalCNResult: sg.thermalCN, interferenceCNResult: sg.interferenceCN, cnResult: sg.cn,
+        thresholdCN: sg.threshold, demodLossResult: sg.demodLoss,
+        thresholdEffResult: sg.thresholdEff, marginResult: sg.margin
+      },
       fromName: sg.fromName, toName: sg.toName,
       hopIndexes: sg.hopIndexes, bentPipe: sg.bentPipe,
       // 纯激光段：C/N / 门限 / 实际门限一律空串，出的是 P_rx 对 P_req 那一套
@@ -961,7 +994,7 @@ function computeLinkChain(chain) {
     // 端到端级联瀑布的机读行（waterfallBuilder 的 E2E 构建器消费；值为数值，展示格式在那边定）
     ledger
   };
-  if (carrierEcho) Object.assign(data, carrierEcho);
+  if (carrierEcho) Object.assign(data, carrierEcho, { exact: { ...data.exact, ...carrierEcho.exact } });
   // 通用字段别名：结果列/汇总卡与三窗同名取数
   data.linkmargin = data.e2eMarginResult;
   data.marginResult = data.e2eMarginResult;
@@ -976,7 +1009,7 @@ function computeLinkChain(chain) {
 
 // 同一跳的参考带宽、频谱及查表参数不随发射电平变化。按全精度自由空间 PFD 差值
 // 把探针的 Art.21 结果移至递推工作点，缺限值时不产生余量。
-function hopFluxResults(r) {
+function hopFluxResults(r, fx) {
   const psd = r.psdBandwidth > 0 && Number.isFinite(r.txEirp)
     ? r.txEirp - 10 * Math.log10(r.psdBandwidth * 1000) : null;
   const out = {
@@ -1116,8 +1149,11 @@ function carrierEchoOf(d) {
     'phyMcsResult', 'phyMcsEnResult',
     // NTN 频段 / 目标 BLER / NB-IoT 有效码率（载波段的三行，漏了整行不出）
     'phyBandResult', 'phyBlerResult', 'phyCodeRateResult'];
-  const out = {};
-  for (const k of keys) if (d[k] !== undefined) out[k] = d[k];
+  const out = { exact: {} };
+  for (const k of keys) {
+    if (d[k] !== undefined) out[k] = d[k];
+    if (Object.hasOwn(d.exact || {}, k)) out.exact[k] = d.exact[k];
+  }
   return out;
 }
 
@@ -1253,6 +1289,10 @@ function probeLaserHop(chain, hop) {
   return {
     ok: true,
     freq: null,
+    optics: {
+      laserTxEfficiency: d.laserTxEfficiency, laserRxEfficiency: d.laserRxEfficiency,
+      laserPointErrTxResult: d.laserPointErrTxResult, laserPointErrRxResult: d.laserPointErrRxResult
+    },
     flux: { free: d.laserFreePFDResult }, arrivalPFD: d.laserArrivalPFDResult,
     prx: num(d.laserPrxResult), preq: num(d.laserPreqResult),
     fsl: num(d.laserFslResult),

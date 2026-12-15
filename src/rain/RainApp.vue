@@ -567,8 +567,11 @@ async function applyToolContext(c) {
     fresh = true
   }
   if (sites.length) {
-    const rows = sites.map((x) => mkCase({ stationName: x.name || '', longitude: String(x.lon), latitude: String(x.lat),
-      ...(Number.isFinite(x.altM) ? { altitude: String(x.altM / 1000) } : {}) }))
+    const rows = sites.map((x) => {
+      const row = mkCase({ stationName: x.name || '', longitude: String(x.lon), latitude: String(x.lat) })
+      if (Number.isFinite(x.altM)) row._siteAltitude = row.altitude = String(x.altM / 1000)
+      return row
+    })
     const at = fresh ? 0 : cases.length
     cases.splice(at, fresh ? cases.length : 0, ...rows)
     const fills = []
@@ -717,6 +720,7 @@ onMounted(async () => {
                全列随横滚；原先「地球站」列粘性固定，横滚时与其它列错位、和链路表也不一样） -->
           <StationGrid
             ref="caseGridRef" grid-id="rain.cases" :stations="cases" :fields="fields" :groups="GRID_GROUPS" :freeze-keys="false"
+            single-site :focus-id="selectedId"
             @xlsx-done="onGridXlsx"
             :cities="cities" :city-search="citySearch" :auto-geo="autoGeo" :ghost-of="geoPlaceholder"
             :readonly-keys="readonlyKeys" :extra-values="extraValues" :cell-class="cellClassFn" label="算例"

@@ -19,6 +19,16 @@ const RE = 6378.137               // km
 const J2 = 1.08262668e-3
 const W_E = 7.2921158553e-5       // rad/s（与 frames.js 的 OMEGA_E 同值）
 const NUDGE_MS = 1
+// 重复历元仅在插值表的时间索引里错开。换帧和写文件要用原历元，不能仅凭相隔 1 ms 推断段界。
+function stateTimes(s) {
+  const cuts = s.boundaries || s.meta?.boundaries
+  if (!cuts?.length) return s.t
+  const shared = new Set(cuts), t = s.t.slice()
+  for (let i = 1; i < t.length; i++) {
+    if (s.t[i] - s.t[i - 1] === NUDGE_MS && shared.has(s.t[i - 1])) t[i] = s.t[i - 1]
+  }
+  return t
+}
 // 桥接误差上限：带速度（三次 Hermite）1 km；只有位置（Lagrange 跨洞）收紧到 50 m——跨洞的 Lagrange 远比
 // 局部 Hermite 敏感。误差估计取二体运动的 h⁴·n⁴·r/384（Hermite 余项），见 bridgeErrKm。
 const BRIDGE_MAX_KM_VEL = 1.0
@@ -227,5 +237,5 @@ function velocityScale(t, p, vRaw) {
 
 module.exports = {
   MU, RE, J2, W_E, NUDGE_MS, BRIDGE_MAX_KM_VEL, BRIDGE_MAX_KM_POS,
-  bridgeErrKm, normalizeRows, kinematicFrame, velocityScale, gravityJ2
+  bridgeErrKm, normalizeRows, stateTimes, kinematicFrame, velocityScale, gravityJ2
 }

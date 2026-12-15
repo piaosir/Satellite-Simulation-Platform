@@ -98,10 +98,16 @@ function fixPv(f, g) {
 export function posAt(x, t, edgeTolMs) {
   const o = propOf(x)
   if (!o) return null
-  if (o.__fix) return fixPv(o.__fix, sat.gstime(t instanceof Date ? t : new Date(Number(t))))
   const ms = t instanceof Date ? t.getTime() : Number(t)
   const ov = ovPv(o, ms, edgeTolMs)
-  if (ov) return ov
+  return ov || posAtSource(o, t, edgeTolMs)
+}
+
+// 调用方已按连续弧段选好取位源时，段端点必须使用本段的单侧状态，不再按同一时刻重选叠加表。
+export function posAtSource(o, t, edgeTolMs) {
+  if (!o) return null
+  if (o.__fix) return fixPv(o.__fix, sat.gstime(t instanceof Date ? t : new Date(Number(t))))
+  const ms = t instanceof Date ? t.getTime() : Number(t)
   if (o.__ephem) return wrap(evalTable(o, ms, edgeTolMs))
   const d = t instanceof Date ? t : new Date(ms)
   let pv

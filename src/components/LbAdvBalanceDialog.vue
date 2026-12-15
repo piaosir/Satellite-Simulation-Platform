@@ -374,10 +374,10 @@ function apply() {
 .ab-t tbody tr:hover { background: var(--surface); }
 .ab-t tbody tr.on { background: var(--surface-2); }
 .ab-t tbody tr.off { color: var(--text-faint); cursor: not-allowed; }
-.ab-t .ck { width: 26px; text-align: center; }
+.ab-t .ck { width: 26px; text-align: left; }
 .ab-t .ck input { margin: 0; }
 .ab-t .no { width: 26px; color: var(--text-faint); }
-.ab-t .n { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ab-t .n { text-align: left; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ab-t .nm { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ab-t .dim { color: var(--text-faint); }
 .ab-t .st { font-weight: 700; }
@@ -390,7 +390,7 @@ function apply() {
 .ab-to.bad { color: var(--danger); }
 .ab-empty { text-align: center; color: var(--text-faint); padding: 10px; cursor: default; }
 .ab-in {
-  width: 62px; font: inherit; font-size: var(--fs-2); padding: 2px 4px; text-align: right;
+  width: 62px; font: inherit; font-size: var(--fs-2); padding: 2px 4px; text-align: left;
   background: var(--field-bg); color: var(--text); border: 1px solid var(--field-border); border-radius: var(--r-ctl, 2px);
 }
 .ab-in:focus { outline: none; border-color: var(--accent-ui); }

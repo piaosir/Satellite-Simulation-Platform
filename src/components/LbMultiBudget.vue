@@ -1,27 +1,32 @@
 <script setup>
 import { ref, watch, onBeforeUnmount, toRaw, markRaw } from 'vue'
 import WaterfallTable from '../linkbudget/WaterfallTable.vue'
+import LbBudgetDetails from './LbBudgetDetails.vue'
 import { createBudgetWaterfallLoader } from '../shared/budgetWaterfallLoader.js'
 
 const props = defineProps({
   rows: { type: Array, required: true }, // { rowId, no, name, data, err }
   lang: { type: String, default: 'zh' },
   orbitType: { type: String, required: true },
-  adaptive: { type: Boolean, default: false }
+  adaptive: { type: Boolean, default: false },
+  showViz: { type: Boolean, default: false }
 })
 const docs = ref([])
-const loader = createBudgetWaterfallLoader((data, options) => window.api.linkBudget.waterfall({
-  results: JSON.parse(JSON.stringify(data)), ...options
-}))
+const loader = createBudgetWaterfallLoader((data, options) =>
+  window.api.linkBudget.waterfall(JSON.parse(JSON.stringify({ results: data, ...options }))))
 let prevKey = ''
-watch(() => [props.rows, props.lang, props.adaptive, props.orbitType], () => {
+watch(() => [props.rows, props.lang, props.adaptive, props.orbitType, props.showViz], () => {
   const rows = props.rows.map((row) => ({ ...row, data: toRaw(row.data) }))
-  const nextKey = `${props.lang}|${props.adaptive ? 1 : 0}|${props.orbitType}|` + rows.map((r) => `${r.rowId}:${r.no}:${r.name || ''}:${r.err || ''}:${r.txName || ''}:${r.rxName || ''}`).join(';')
-  if (nextKey === prevKey && rows.length === docs.value.length && rows.every((r, i) => r.data === docs.value[i]?.data)) return
+  const nextKey = JSON.stringify([props.lang, props.adaptive, props.orbitType, props.showViz,
+    rows.map(r => [r.rowId, r.no, r.name, r.err, r.txName, r.rxName])])
+  if (nextKey === prevKey && rows.length === docs.value.length && rows.every((r, i) =>
+    r.data === toRaw(docs.value[i]?.data) && r.effectiveInputs === docs.value[i]?.effectiveInputs)) return
   prevKey = nextKey
-  docs.value = rows.map((row) => ({ ...row, segments: [], loading: !!row.data }))
-  loader.update(rows, { lang: props.lang, orbitType: props.orbitType, adaptUnits: props.adaptive },
-    (i, result) => { docs.value[i] = { ...rows[i], ...result, segments: result.segments ? markRaw(result.segments) : [] } })
+  const views = new Map(docs.value.map(d => [d.rowId, d.view]))
+  docs.value = rows.map((row) => ({ ...row, segments: [], loading: !!row.data,
+    view: views.get(row.rowId) || { tab: 'common', query: '' } }))
+  loader.update(rows, { lang: props.lang, orbitType: props.orbitType, adaptUnits: props.adaptive, detail: !props.showViz },
+    (i, result) => { Object.assign(docs.value[i], result, { segments: result.segments ? markRaw(result.segments) : [] }) })
 }, { immediate: true })
 onBeforeUnmount(() => loader.dispose())
 </script>
@@ -35,7 +40,10 @@ onBeforeUnmount(() => loader.dispose())
       <div v-else-if="!doc.segments.length" class="lb-placeholder">该行尚未计算</div>
       <div v-else class="lbx-doc">
         <div class="lbx-doc-main"><WaterfallTable :segments="doc.segments" pick="cascade" :lang="lang" /></div>
-        <div class="lbx-doc-ref"><WaterfallTable :segments="doc.segments" pick="rest" :lang="lang" /></div>
+        <div class="lbx-doc-ref">
+          <WaterfallTable v-if="showViz" :segments="doc.segments" pick="rest" :lang="lang" />
+          <LbBudgetDetails v-else v-model:view="doc.view" :segments="doc.segments" :lang="lang" :orbit-type="orbitType" />
+        </div>
       </div>
     </section>
   </div>

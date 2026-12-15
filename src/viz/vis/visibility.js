@@ -9,7 +9,7 @@
 // 星历点序列星（entry = {eph: 表}，没有 rec）：一律经 satPos.propOf(entry) 取传播体——只认 e.rec 的旧写法会让
 // 这类星 posAtMs(undefined) 恒为 null、仰角恒 −999，在过境里静默缺席（单测 modelVisEph）。
 import sat from '../constellation/satellite.js'
-import { posAt, posAtMs, propOf, periodMinOf, overlaysOf } from '../constellation/satPos.js'   // 取位的唯一入口
+import { posAt, posAtMs, posAtSource, propOf, periodMinOf, overlaysOf } from '../constellation/satPos.js'   // 取位的唯一入口
 // 唯一访问引擎（极值夹逼 + 自适应步长；主进程 solveAccessWindows 用同一份的 CJS 镜像）。相对路径：node 单测直接 import 本文件也解析得到
 import { elevWindows, observerOf, temeToEcef, satSpeedBound, minDetectMs, accessSpans } from '../../../packages/core/utils/access/accessCore.mjs'
 // 球面多边形（建链模块同一份口径：边按经纬度线性、跨日界线展开、面积质心）
@@ -166,9 +166,9 @@ export function accessWindows(entries, targets, times, horizonSec, minElevDeg, o
     const base = (e._cc ? times.ccNow : times.now).getTime(), end = base + horizonSec * 1000
     const rec = propOf(e)   // satrec 或星历点序列表
     const off = e._cc ? ccOff : 0
-    const stateAt = (tMs, s) => {
+    const stateAt = (tMs, s, arc) => {
       const jd = tMs / MS_PER_DAY + JD_UNIX
-      const pv = posAtMs(rec, tMs, jd)
+      const pv = arc ? posAtSource(arc.source, Math.max(tMs, arc.firstMs)) : posAtMs(rec, tMs, jd)
       if (!pv || !pv.position) return false
       temeToEcef(pv.position, pv.velocity, sat.gstime(jd), s)
       return true
@@ -176,7 +176,7 @@ export function accessWindows(entries, targets, times, horizonSec, minElevDeg, o
     const r = elevWindows({
       stateAt, obs, obsAt: obsReal ? (tMs) => obsReal(tMs - off) : null,
       thrDeg: thr, t0: base, t1: end, periodMin: periodMinOf(rec), vSat: speedBoundOf(rec),
-      spans: accessSpans(rec, rec ? overlaysOf(rec) : null, base, end)
+      spans: accessSpans(rec, rec ? overlaysOf(rec) : null, base, end, true)
     })
     const windows = r.windows.map((w) => ({
       startMs: w.startMs, endMs: w.endMs, startMin: (w.startMs - base) / 60000, endMin: (w.endMs - base) / 60000, durMin: (w.endMs - w.startMs) / 60000,

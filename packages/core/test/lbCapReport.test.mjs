@@ -156,7 +156,7 @@ function gsoModel(lang, pbw = CAP_PBW.SUM, opts = {}) {
     if (!xbuf) continue
     const wb = new ExcelJS.Workbook()
     await wb.xlsx.load(xbuf)
-    ok(`⑧ ${lang} 紧凑单表`, wb.worksheets.length === 1, wb.worksheets.map((w) => w.name).join(' / '))
+    ok(`⑧ ${lang} 紧凑单表`, wb.worksheets.length === 1 && wb.worksheets[0].name === 'Capacity_result', wb.worksheets.map((w) => w.name).join(' / '))
     // 明细表里找小计容量「14000」那一格：要是数、且 numFmt 三位小数
     let cell = null
     wb.worksheets[0].eachRow((row) => row.eachCell((c) => { if (!cell && c.value === 14000) cell = c }))

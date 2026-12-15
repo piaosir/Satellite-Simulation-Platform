@@ -1124,6 +1124,9 @@ function performCalculations(satParams, inputs, captureInputs) {
     results[key] = Number.isFinite(value) ? +value.toFixed(places + FX) : null;
   }
   Object.assign(exact, { paRecommendation, selectedPowerWResult: selectedPowerW,
+    infoRateResult: infoRate, carrierRateResult: carrierRate, ChipRateResult: ChipRate,
+    earthAntennaEfficiencyResult: antennaEfficiency * 100, rxAntennaEfficiencyResult: rxAntennaEfficiency * 100,
+    ...(snrChain ? { noiseBwResult: snrChain.symbolRate } : {}),
     uplinkRainXPDResult: up.XPD, downlinkRainXPDResult: dn.XPD });
   return results;
 }

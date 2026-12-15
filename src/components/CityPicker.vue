@@ -1,8 +1,6 @@
 <script setup>
 // 选点对话框 —— 对齐 SATSOFT「Add Cities from Database」：左栏选国家 / 省份，右栏列该组全部条目，勾选后一次加入。
-// 一份组件三处用：性能指标表 / 气象指标表的「典型城市」（GroundPerfWin / MetTableWin），
-// 链路预算三窗 + 雨衰页 StationGrid 的「导入站址」（附加「标记」分区：点标记 / 地球站 / 航迹），
-// 端到端窗口站名旁的「选择站址」（地图分组置顶，单选后关闭）。
+// SitePicker 置顶地图分组，端到端单选，日凌和雨衰按勾选顺序批量导入。
 // 城市库全量分层：中国按省份、国际按国家（core.listCitiesGrouped，经 window.api.linkBudget.cityGroups）。
 // 搜索框走 core.searchCities（城市名 / 省份 / 拼音首字母 / 英文名 / 国家名），结果跨组列出并标出所属组；
 // 宿主附加分区的条目在本地按名字过滤，与城市命中并列。
@@ -20,7 +18,7 @@ const props = defineProps({
   width: { type: Number, default: 720 },
   // 已在表里的坐标（±1e-4 判同）：列表里标「已加」；dup=false 时不参与勾选、双击也不加
   has: { type: Function, default: () => false },
-  // 性能指标表传入已有城市名，勾选先预览，点「完成」后一次写入。
+  // 传数组时勾选后一次提交，空数组只预览本次勾选。
   tableCities: { type: Array, default: null },
   // 允许重复加入（链路表同一站址配不同载波是常事）：「已加」只做标记
   dup: { type: Boolean, default: false },
@@ -173,6 +171,8 @@ const selectedItems = computed(() => {
   const ids = sel.value
   const out = []
   if (!ids.size) return out
+  // 站表的首项写入当前行，跨组和搜索后也保持勾选顺序。
+  if (props.siteMode) return [...ids].map(id => itemById.value.get(id) || searchOnlyItems.get(id)).filter(Boolean)
   for (const it of itemById.value.values()) if (ids.has(it.id)) out.push(it)
   for (const [id, it] of searchOnlyItems) if (ids.has(id) && !itemById.value.has(id)) out.push(it)
   return out
@@ -187,7 +187,11 @@ function addSelected() {
 // 双击一行＝单加这一条（保留「即点即入」的手感）
 function addOne(r) {
   if (r.had && !props.dup) return
-  if (props.tableCities) { sel.value.add(r.id); return }
+  if (props.tableCities) {
+    sel.value.add(r.id)
+    if (props.siteMode) finish()
+    return
+  }
   emit('add', [r.src])
   if (sel.value.has(r.id)) { sel.value.delete(r.id); sel.value = new Set(sel.value) }
 }
@@ -199,6 +203,13 @@ function finish() {
 function onRowDown(e, i) { if (!props.single) L.onRowDown(e, i) }
 function onRowClick(r) { if (props.single) pickRow(r) }
 function onListKey(e) {
+  if (props.siteMode && !props.single && e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault()
+    e.stopPropagation()
+    if (sel.value.size) finish()
+    else if (rows.value[L.cur.value]) addOne(rows.value[L.cur.value])
+    return
+  }
   if (props.single && e.key === 'Enter') { const r = rows.value[L.cur.value]; if (r) pickRow(r); return }
   L.onKey(e)
 }
@@ -206,6 +217,7 @@ function onListKey(e) {
 function onSearchKey(e) {
   if (e.key !== 'Enter' || e.isComposing) return
   e.preventDefault()
+  if (props.siteMode) e.stopPropagation()
   if (props.single) { const r = rows.value[0]; if (r) pickRow(r); return }
   if (sel.value.size) { if (props.tableCities) finish(); else addSelected(); return }
   if (searching.value) { const r = rows.value.find((x) => !x.had || props.dup); if (r) addOne(r) }
@@ -276,7 +288,8 @@ const siteCount = n => byLang(n + ' 个站址', n + (n === 1 ? ' site' : ' sites
           <span v-if="note" class="cpk-cnt cpk-note">{{ note }}</span>
         </span>
         <button v-if="!single && !tableCities" type="button" class="btn" :disabled="!selCount" title="把勾选的城市加入列表（跨组的勾选一并加入）" @click="addSelected">添加所选<template v-if="selCount">（{{ selCount }}）</template></button>
-        <button type="button" class="btn primary" @click="finish">{{ single ? '关闭' : '完成' }}</button>
+        <button v-if="siteMode && !single" type="button" class="btn primary" :disabled="!selCount" @click="finish">{{ byLang('导入', 'Import') }} ({{ selCount }})</button>
+        <button v-else type="button" class="btn primary" @click="finish">{{ single ? '关闭' : '完成' }}</button>
       </template>
   </AppDialog>
 </template>

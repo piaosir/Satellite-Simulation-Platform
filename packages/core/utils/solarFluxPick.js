@@ -11,8 +11,7 @@
 //   } }
 // 四个产品各自带 at（各自成功抓取的时刻）：某一个抓失败只保留旧的那一份，其余照更新（部分刷新）。
 //
-// 取值口径（f107For，见任务书 §5.3）：目标日 = 该季分点日，窗口 ±20 天（日凌事件就落在分点前后
-// 两三周），逐日 → 观测月均 → 预测月均 → 预测末值 → 缺省 120，五级各自标明 source。
+// 历史调用保留 f107For 的 ±20 天均值。日凌用 f107AtDay 按 UTC 当天取数。
 
 var F107_DEFAULT = 120;         // 与引擎 sunOutageCalculator.js 的 F107_DEFAULT 同值
 var MONTHLY_FROM = 1947;        // SWPC 观测月均里 F10.7 自 1947 才有（更早的行是 -1）
@@ -169,7 +168,7 @@ function f107For(data, dateIso, opts) {
   // ① 逐日：30 天观测 + 45 天预报合成一条日序列（同一天两者都有取观测），窗口内 ≥ minDays 天取均值
   var obs = (P.daily30 && P.daily30.data) || {};
   var fc = (P.forecast45 && P.forecast45.data) || {};
-  if (Object.keys(obs).length || Object.keys(fc).length) {
+  if (!o.skipDaily && (Object.keys(obs).length || Object.keys(fc).length)) {
     var sum = 0, n = 0, anyFc = false;
     for (var d = -win; d <= win; d++) {
       var key = isoOf(t0 + d * 86400e3);
@@ -231,6 +230,32 @@ function predOut(rec, ym, fetchedAt, source) {
   };
 }
 
+// 日凌统一用冻结快照，不允许在求根过程中读取刷新中的缓存。SWPC 日值和 DRAO 都是
+// 地球处通量；实测缺日不对耀斑作插值。历史月均优于旧快照残留的同月短报。
+function f107AtDay(snapshot, day) {
+  const data = snapshot?.data || snapshot;
+  const products = data?.products || {};
+  const date = typeof day === 'number' ? isoOf(day) : String(day).slice(0, 10);
+  const year = date.slice(0, 4);
+  const current = products.daily30?.data?.[date];
+  const archive = data?.history;
+  const index = (dayMs(date) - Date.UTC(Number(year), 0, 1)) / 86400e3;
+  const past = archive?.years?.[year]?.[index];
+  const forecast = products.forecast45?.data?.[date];
+  const point = (f107, source, product, at) => ({
+    f107, source, product, at: date, fetchedAt: at || data?.fetchedAt || null,
+    low: null, high: null
+  });
+  if (current > 0 && Number.isFinite(current)) return point(current, 'daily', 'daily30', products.daily30.at);
+  if (past > 0 && Number.isFinite(past)) return point(past, 'daily', 'DRAO', archive.at);
+  if (forecast > 0 && Number.isFinite(forecast) && !(products.monthly?.data?.[date.slice(0, 7)] > 0)) {
+    return point(forecast, 'forecast45', 'forecast45', products.forecast45.at);
+  }
+  const m = f107For(data, date, { skipDaily: true });
+  const product = m.source === 'predicted-tail' ? 'predicted' : m.source;
+  return { ...m, product, fetchedAt: products[product]?.at || m.fetchedAt };
+}
+
 module.exports = {
   parseDaily30: parseDaily30,
   parseForecast45: parseForecast45,
@@ -238,6 +263,7 @@ module.exports = {
   parsePredicted: parsePredicted,
   mergeProducts: mergeProducts,
   f107For: f107For,
+  f107AtDay: f107AtDay,
   PRODUCTS: PRODUCTS,
   F107_DEFAULT: F107_DEFAULT
 };

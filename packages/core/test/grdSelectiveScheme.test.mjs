@@ -328,5 +328,29 @@ await assert.rejects(reader(activeTarget, abort.signal), { name: 'AbortError' })
   await restored.ensureAntLoaded(key)
   restored.tickLive([key])
   assert.deepEqual(await check(restored), expected)
+  // 跨日界线、极区限幅后保存。只编辑经度或改显示样式都不能覆盖未限幅的纬度偏置。
+  Object.assign(p, { lon: 179.5, lat: 89.8 })
+  restored.tickLive([key])
+  assert.deepEqual(await check(restored), [179.5, 89.8, 35000, -179.5, 89.9])
+  await restored.setActiveKey(key)
+  restored.s.boreLon = -178.5
+  restored.s.lineWidth = 2
+  const polar = clone(restored.getState())
+  assert.equal(polar.cfgs[key].boreDeltaLat, 2)
+  assert.equal(polar.cfgs[key].boreDeltaLon, 2)
+  const again = await reopen(polar, live)
+  Object.assign(p, { lon: 0, lat: 0 })
+  again.tickLive([key])
+  assert.deepEqual(await check(again), [0, 0, 35000, 2, 2])
+  Object.assign(p, { lon: 0.0000005, lat: 0 })
+  again.tickLive([key])
+  assert.deepEqual(await check(again), [p.lon, 0, 35000, 2 + p.lon, 2])
+  // 旧场景只有卫星和视轴的绝对位置，首次迁移必须用存档自己的卫星快照。
+  const legacy = clone(saved)
+  delete legacy.cfgs[key].boreDeltaLon
+  delete legacy.cfgs[key].boreDeltaLat
+  again.setLivePos(null)
+  await again.restoreState(legacy)
+  assert.deepEqual(await check(again), [0, 0, 35786, 1, 2])
 }
 console.log('grdSelectiveScheme.test.mjs OK')

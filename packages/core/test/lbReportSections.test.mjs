@@ -127,7 +127,7 @@ function makeModel(lang = 'zh', sections = [{ key: 'uplink', regenMode: 'uplink'
   // 星间那节是手动几何（没有 islGeo）→ 整张表不出（与改版前口径一致）
   assert.ok(!names.some((n) => n.startsWith('几何关系 · 星间')))
   const textOf = (v) => (v && typeof v === 'object' && Array.isArray(v.richText)) ? v.richText.map((t) => t.text).join('') : String(v == null ? '' : v)
-  const master = wb.worksheets[1]
+  assert.deepEqual(wb.worksheets.map(sheet => sheet.columnCount), [4, 4, 3], '总览与各模块只保留实际使用的链路列')
   const cells = []
   wb.eachSheet((sheet) => sheet.eachRow((row) => row.eachCell((c) => cells.push(textOf(c.value)))))
   assert.ok(cells.some((t) => t.includes('上行（地球站 → 卫星）')) && cells.some((t) => t.includes('星间微波链路')), '矩阵元信息保留所属模块')
@@ -169,20 +169,28 @@ function makeModel(lang = 'zh', sections = [{ key: 'uplink', regenMode: 'uplink'
     model.t = labelBundle(lang)
     report.enrichReportModel(model)
     const heads = (lang === 'en' ? [['Clear Sky', 'Operating Point'], ['C/(N+I)', 'Segment Margin']] : [['晴空', '工作点'], ['C/(N+I)', '段余量']])
-    const [P, U, UP, DN] = lang === 'en' ? ['Parameter', 'Unit', 'Uplink', 'Downlink'] : ['参数', '单位', '上行', '下行']
-    // Excel 详情表：段题注下面那一行就是列头
+    // 默认方向写在参数前，工况和逐段汇总保留原来的自定义轴。
     const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await report.buildReportWorkbook(model))
     const ws = wb.worksheets.find((x) => x.name.startsWith('Link_result'))
+    assert.deepEqual(ws.columns.map(c => c.width), [27, 8, 8.75])
     const rows = []; ws.eachRow((row, rn) => { const a = []; row.eachCell({ includeEmpty: true }, (c, cn) => { a[cn - 1] = textOf(c.value) }); rows[rn] = a })
     for (const [id, h] of [['weather', heads[0]], ['segments', heads[1]]]) {
       const seg = segs.find((s) => s.id === id)
       const capAt = rows.findIndex((a) => a && a[0] === '§' + seg.no + '  ' + seg.title)
       assert.ok(capAt > 0, `${lang} Excel：找得到「${seg.title}」的段题注`)
-      const blockRows = rows.slice(capAt + 1).filter(Boolean)
+      const next = rows.findIndex((a, i) => i > capAt && a?.[0]?.startsWith('§'))
+      const blockRows = rows.slice(capAt + 1, next < 0 ? undefined : next).filter(Boolean)
       for (const condition of h) assert.ok(blockRows.some((row) => row[0]?.endsWith(' · ' + condition)), `${lang} Excel保留真实工况「${condition}」`)
     }
-    // 级联主段（三列、不带 heads）照旧「上行 / 下行 / 合计」
-    assert.ok(rows.some((a) => a && a[0]?.endsWith(' · ' + UP)) && rows.some((a) => a && a[0]?.endsWith(' · ' + DN)), `${lang} Excel：无 heads 的段照旧区分上行 / 下行`)
+    const rain = lang === 'en' ? ['Uplink Rain attenuation', 'Downlink Rain attenuation'] : ['上行降雨衰减', '下行降雨衰减']
+    for (const [i, label] of rain.entries()) {
+      const row = rows.findIndex(a => a?.[0] === label)
+      assert.ok(row > 0, label)
+      assert.equal(ws.getCell(row, 2).value, '(dB)')
+      assert.equal(ws.getCell(row, 3).value, [3.5, 7.6][i])
+      assert.equal(ws.getCell(row, 3).numFmt, '0.00')
+    }
+    assert.ok(!rows.some(a => / · (?:上行|下行|合计|Uplink|Downlink|Total)$/.test(a?.[0])), '级联和方向项均不再附带方向尾缀')
     // Word：列头文字进了正文，英文版这两张表里没有中文列头
     const xml = await (await JSZip.loadAsync(await buildReportDocx(model))).file('word/document.xml').async('string')
     for (const h of heads.flat()) assert.ok(xml.includes('>' + h + '<'), `${lang} Word 列头「${h}」`)
@@ -223,15 +231,19 @@ for (const lang of ['zh', 'en']) {
   }
   modes.forEach((mode, index) => {
     const ws = wb.worksheets[index + 1], values = valuesOf(ws)
-    assert.ok(String(ws.getCell('C5').value).startsWith('#' + (index + 1) + ' '), 'Global link number survives for ' + mode)
+    assert.equal(ws.getCell('C5').value, '#' + (index + 1), 'Global link number survives for ' + mode)
+    assert.equal(ws.getCell('C6').value, model.links[index].txName)
+    assert.equal(ws.getCell('C7').value, model.links[index].rxName)
     assert.ok(values.includes('Result ' + mode), 'The ' + mode + ' budget remains in its matrix')
     let reading
     ws.eachRow((row) => { if (row.getCell(1).value === 'Result ' + mode) reading = row.getCell(3).value })
     assert.equal(reading, index + 1, 'The ' + mode + ' budget reading retains its numeric value')
   })
-  const firstValues = valuesOf(wb.worksheets[1])
-  for (const mode of modes.filter((mode) => mode !== 'laser')) assert.ok(firstValues.includes('CAP-' + mode), 'Valid capacity table survives for ' + mode)
-  assert.ok(!valuesOf(wb.worksheets[3]).some((value) => /^CAP-/.test(value)), 'Optical matrix gains no fabricated RF capacity table')
+  modes.forEach((mode, i) => {
+    const groups = valuesOf(wb.worksheets[i + 1]).filter(v => /^CAP-/.test(v))
+    assert.deepEqual([...new Set(groups)], mode === 'laser' ? [] : ['CAP-' + mode],
+      'Only the matching regeneration module carries each capacity table')
+  })
 
   // No included capacity links and an optical-only report are both valid exports.
   for (const selectedModes of [modes, ['laser']]) {

@@ -216,14 +216,13 @@ function requiredStepSec(satrecs, guardDeg, minSamples) {
 // 逐时刻求解
 // ---------------------------------------------------------------------------
 
-let _propCount = 0;
-function ecefAt(rec, date, gmst) {
-  _propCount++;
-  // 取位走 orbitPos（单一入口）：与直接 propagate 逐位相同，另认「对应到这颗星」的叠加星历
-  const pv = orbitPos.positionAt(rec, date);
-  if (!pv || !pv.position) return null;
-  const e = satlib.eciToEcf(pv.position, gmst);
-  return [e.x, e.y, e.z];
+// 同一采样步长的等权样本先累加线性功率，最后统一计算比值。
+function patternStats({ sumActAll, sumActFar, sumBaseAll, sumBaseFar }) {
+  return {
+    farSharePct: sumActAll > 0 ? (sumActFar / sumActAll) * 100 : null,
+    farShareNoPatternPct: sumBaseAll > 0 ? (sumBaseFar / sumBaseAll) * 100 : null,
+    satPatternReductionDb: (sumActAll > 0 && sumBaseAll > 0) ? 10 * LOG10(sumBaseAll / sumActAll) : null
+  };
 }
 
 /**
@@ -243,6 +242,15 @@ function ecefAt(rec, date, gmst) {
  *   patternKind 'average'（默认，S.1428）| 'peak'（AP8，要对比保守口径时用）
  */
 function createNgsoCiRun(o) {
+  // 计数器随扫描实例隔离，多个历元的建表、步进和细化可以交错。
+  let totalPropagations = 0;
+  function ecefAt(rec, date, gmst) {
+    totalPropagations++;
+    const pv = orbitPos.positionAt(rec, date);
+    if (!pv || !pv.position) return null;
+    const e = satlib.eciToEcf(pv.position, gmst);
+    return [e.x, e.y, e.z];
+  }
   const opt = o || {};
   const st = opt.station || {};
   const rx = opt.rx || {};
@@ -555,9 +563,8 @@ function createNgsoCiRun(o) {
   //            act  = 实际口径。两者之比就是本次源模型改动一共改了多少 dB，
   //            这是比任何单一分位数都更直白的「A1 到底影响多大」。
   // ⚠️ 只在**粗扫**里累（CDF 那一遍，时间上等权）；in-line 细化会把同一段时间重采多次，
-  //    混进来就把占比往穿越时刻拉偏了。故 refineInlineEvents 期间置 farAccum=false。
+  //    混进来就把占比往穿越时刻拉偏了。故只有 stepOne 传入 farAccum=true。
   const FAR_DEG = PS.FAR_OFF_AXIS_DEG;
-  let farAccum = true;
   let sumActAll = 0, sumActFar = 0, sumBaseAll = 0, sumBaseFar = 0;
 
   // 逐座的干扰功率累计（P4 的单源分解）：本时刻值 / 全时窗累加 / 单入最坏及其时刻。
@@ -569,7 +576,7 @@ function createNgsoCiRun(o) {
 
   // 任一时刻求解：返回 {ciDb, minThetaDeg, servingElevDeg} 或 null（无服务星）。
   // 粗扫与 in-line 细化共用同一段逻辑，保证两处口径一致。
-  function solveAt(tMs) {
+  function solveAt(tMs, farAccum = false) {
     const date = new Date(tMs);
     const gmst = satlib.gstime(date);
     const slot = visSlot(tMs);
@@ -650,7 +657,7 @@ function createNgsoCiRun(o) {
   }
 
   function stepOne(k) {
-    const r = solveAt(startMs + k * stepSec * 1000);
+    const r = solveAt(startMs + k * stepSec * 1000, true);
     if (!r) { noServing++; return; }
     servingElev[k] = r.servingElevDeg;
     minTheta[k] = r.minThetaDeg;
@@ -681,7 +688,6 @@ function createNgsoCiRun(o) {
 
   function refineInlineEvents() {
     if (!(guardDeg > 0) || !req) return null;
-    farAccum = false;                     // 细化重扫不进「远区占比」的统计（见 farAccum 头注）
     // 每个细化样本的传播量 ≈ 掩码保留下来的星数
     const perSample = Math.max(1, Math.round(
       (wantedUse.length + groups.reduce((a, g) => a + g.sats.length, 0)) * (screenKeptPct / 100)
@@ -698,7 +704,7 @@ function createNgsoCiRun(o) {
       const th = minTheta[k];
       if (Number.isFinite(th) && th <= candThr) cand.push({ k, th });
     }
-    if (!cand.length) return { events: [], fineStepSec: fine, candidateWindows: 0, droppedWindows: 0, requiredStepSec: req.stepSec, crossingSec: req.crossingSec, rateDegPerSec: req.rateDegPerSec, degenerate: false };
+    if (!cand.length) return { events: [], fineStepSec: fine, candidateWindows: 0, droppedWindows: 0, refinedSamples: 0, requiredStepSec: req.stepSec, crossingSec: req.crossingSec, rateDegPerSec: req.rateDegPerSec, degenerate: false };
 
     const perWin = Math.ceil((2 * stepSec) / fine) + 1;             // 每个候选窗口（±1 粗步）的细采样数
     const maxWin = Math.max(1, Math.floor(MAX_REFINE_SAMPLES / Math.max(1, perWin)));
@@ -746,9 +752,8 @@ function createNgsoCiRun(o) {
       requiredStepSec: req.stepSec, crossingSec: req.crossingSec, rateDegPerSec: req.rateDegPerSec
     };
   }
-
-  const _propAfterScreen = _propCount;
-
+  // collect() 后再 finalize() 复用同一进度的细化，避免重复传播与重复告警。
+  let refinedAt = -1, refined;
   return {
     T,
     activeCount: wantedUse.length + groups.reduce((a, g) => a + g.sats.length, 0),
@@ -766,22 +771,25 @@ function createNgsoCiRun(o) {
      * 故把「收料」与「出统计」拆开：单历元 finalize() = collect() + summarize()。
      */
     collect() {
-      const refined = refineInlineEvents();
+      if (refinedAt !== done) {
+        refined = refineInlineEvents();
+        refinedAt = done;
+      }
+      const messages = warnings.slice();
       if (refined && refined.droppedWindows > 0) {
-        warnings.push(`in-line 细化受算力预算限制：${refined.candidateWindows + refined.droppedWindows} 处候选中仅细化了最可能的 ${refined.candidateWindows} 处，其余 ${refined.droppedWindows} 处未查，故事件次数为下界；将步长降至 ${refined.requiredStepSec.toFixed(2)} s 以下可显著减少候选数`);
+        messages.push(`in-line 细化受算力预算限制：${refined.candidateWindows + refined.droppedWindows} 处候选中仅细化了最可能的 ${refined.candidateWindows} 处，其余 ${refined.droppedWindows} 处未查，故事件次数为下界；将步长降至 ${refined.requiredStepSec.toFixed(2)} s 以下可显著减少候选数`);
       }
       if (refined && refined.degenerate) {
-        warnings.push(`步长 ${stepSec} s 相对主瓣 ${bw3.toFixed(3)}° 过粗（单步内干扰星移动 ${(refined.rateDegPerSec * stepSec).toFixed(0)}°），粗扫已无法分辨穿越发生的位置，in-line 事件表仅供参考；建议将步长降至 ${refined.requiredStepSec.toFixed(2)} s 附近重算`);
+        messages.push(`步长 ${stepSec} s 相对主瓣 ${bw3.toFixed(3)}° 过粗（单步内干扰星移动 ${(refined.rateDegPerSec * stepSec).toFixed(0)}°），粗扫已无法分辨穿越发生的位置，in-line 事件表仅供参考；建议将步长降至 ${refined.requiredStepSec.toFixed(2)} s 附近重算`);
       }
+      const patternPower = { sumActAll, sumActFar, sumBaseAll, sumBaseFar };
       return {
-        ci, servingElev, minTheta, T, stepSec, startMs, bw3, guardDeg, noServing, warnings, kind, refined,
+        ci, servingElev, minTheta, T, stepSec, startMs, bw3, guardDeg, noServing, warnings: messages, kind, refined,
         samplingFactorMax, esPattern: esPat.info,
         satPattern: satPatW.info, satPatternActive: anySatPattern,
         farOffAxisDeg: FAR_DEG,
-        farSharePct: sumActAll > 0 ? (sumActFar / sumActAll) * 100 : null,
-        farShareNoPatternPct: sumBaseAll > 0 ? (sumBaseFar / sumBaseAll) * 100 : null,
-        satPatternReductionDb: (sumActAll > 0 && sumBaseAll > 0) ? 10 * LOG10(sumBaseAll / sumActAll) : null,
-        perf: { screenPropagations: screenProp, screenKeptPct, coarseSec, totalPropagations: _propCount - _propAfterScreen + screenProp },
+        patternPower, ...patternStats(patternPower),
+        perf: { screenPropagations: screenProp, screenKeptPct, coarseSec, totalPropagations },
         repeatPeriod: repeatPeriod,
         cDbArr, iDbArr, noise, criteria: opt.criteria || null, rain: opt.rain || null,
         seriesMaxPoints: num(opt.seriesMaxPoints, 2000),
@@ -929,7 +937,7 @@ function splitBlocks(ci, blocks, T) {
  *   epochSpanDays number    历元抽样基线的跨度（只为出参说明，不参与计算）
  *   epochMode     'monte-carlo' | 'repeat'
  *   seed          number    生成历元与 bootstrap 用的种子（可复现的关键）
- *   convergeTolDb number    收敛判据：目标分位连续两次变化小于它即认为收敛（默认 0.2 dB）
+ *   convergeTolDb number    各历元目标分位估计均值的最终 95% 区间宽度上限（默认 0.2 dB）
  *   convergePct   number    收敛判据盯哪一档分位（默认 0.1）
  */
 function createNgsoCiMultiRun(o) {
@@ -938,6 +946,11 @@ function createNgsoCiMultiRun(o) {
   if (epochs.length <= 1) {
     return createNgsoCiRun(epochs.length === 1 ? { ...opt, startMs: epochs[0] } : opt);
   }
+
+  const convergePct = opt.convergePct == null || opt.convergePct === '' ? 0.1 : Number(opt.convergePct);
+  const convergeTolDb = opt.convergeTolDb == null || opt.convergeTolDb === '' ? 0.2 : Number(opt.convergeTolDb);
+  if (!(convergePct > 0 && convergePct <= 100)) throw new Error('收敛分位须大于 0 且不超过 100%');
+  if (!(convergeTolDb > 0 && Number.isFinite(convergeTolDb))) throw new Error('收敛容差须为有限正数');
 
   const runs = epochs.map((ms) => createNgsoCiRun({ ...opt, startMs: ms, _multiEpoch: true }));
   const T = runs.reduce((a, r) => a + r.T, 0);
@@ -959,7 +972,7 @@ function createNgsoCiMultiRun(o) {
     T,
     epochCount: epochs.length,
     activeCount: runs[0].activeCount,
-    perf: runs[0].perf,
+    perf: mergedPerf(runs),
     warnings: runs[0].warnings,
     recommendedStepSec: runs[0].recommendedStepSec,
     stepBatch(n) {
@@ -981,10 +994,23 @@ function createNgsoCiMultiRun(o) {
       return summarizeMerged(parts, {
         mode: opt.epochMode || 'monte-carlo',
         epochs, spanDays: opt.epochSpanDays, seed: opt.seed,
-        convergeTolDb: opt.convergeTolDb, convergePct: opt.convergePct
+        convergeTolDb, convergePct
       });
     }
   };
+}
+
+// 各历元使用同一星表、时窗和采样设置，粗筛网格等大。
+function mergedPerf(parts) {
+  const perf = {
+    coarseSec: parts[0].perf.coarseSec,
+    screenPropagations: parts.reduce((n, p) => n + p.perf.screenPropagations, 0),
+    screenKeptPct: parts.reduce((n, p) => n + p.perf.screenKeptPct, 0) / parts.length
+  };
+  if (parts[0].perf.totalPropagations != null) {
+    perf.totalPropagations = parts.reduce((n, p) => n + p.perf.totalPropagations, 0);
+  }
+  return perf;
 }
 
 /** 把若干历元的 collect() 结果合成一份统计。 */
@@ -997,7 +1023,9 @@ function summarizeMerged(parts, epochOpt) {
   const events = [];
   const warnings = [];
   const seenWarn = new Set();
+  const patternPower = { sumActAll: 0, sumActFar: 0, sumBaseAll: 0, sumBaseFar: 0 };
   for (const p of parts) {
+    for (const k of Object.keys(patternPower)) patternPower[k] += p.patternPower[k];
     ci.set(p.ci, off); off += p.T;
     noServing += p.noServing;
     if (p.refined) for (const e of p.refined.events) events.push(e);
@@ -1009,13 +1037,13 @@ function summarizeMerged(parts, epochOpt) {
   const refined = first.refined ? {
     ...first.refined,
     events,
+    refinedSamples: parts.reduce((a, p) => a + (p.refined?.refinedSamples || 0), 0),
     droppedWindows: parts.reduce((a, p) => a + (p.refined ? p.refined.droppedWindows : 0), 0),
     candidateWindows: parts.reduce((a, p) => a + (p.refined ? p.refined.candidateWindows : 0), 0),
     degenerate: parts.some((p) => p.refined && p.refined.degenerate)
   } : null;
 
-  const pTarget = Number(eo.convergePct) > 0 ? Number(eo.convergePct) : 0.1;
-  const tol = Number(eo.convergeTolDb) > 0 ? Number(eo.convergeTolDb) : 0.2;
+  const { convergePct: pTarget, convergeTolDb: tol } = eo;
 
   // ─── 收敛判据：盯逐历元估计之间的散布，不盯累积池的相邻差 ──────────────────
   //
@@ -1048,13 +1076,13 @@ function summarizeMerged(parts, epochOpt) {
   }
   // ciWidthTrail[k] = 用前 k+1 个历元时，目标分位均值的 95% 区间宽度（dB）
   const ciWidthTrail = [];
-  let converged = false, convergedAt = null;
   {
     const acc = [];
     for (let k = 0; k < perEpoch.length; k++) {
       const v = perEpoch[k];
-      if (v != null && Number.isFinite(v)) acc.push(v);
-      if (acc.length < 2) { ciWidthTrail.push(null); continue; }
+      if (Number.isFinite(v)) acc.push(v);
+      // 样本不足或 C/I = +∞ 都不能估计全体历元的散布。不能丢掉该历元沿用之前的窄区间。
+      if (acc.length < 2 || acc.length !== k + 1) { ciWidthTrail.push(null); continue; }
       let mean = 0;
       for (const x of acc) mean += x;
       mean /= acc.length;
@@ -1062,7 +1090,6 @@ function summarizeMerged(parts, epochOpt) {
       for (const x of acc) ss += (x - mean) * (x - mean);
       const width = 2 * 1.96 * Math.sqrt(ss / (acc.length - 1) / acc.length);
       ciWidthTrail.push(width);
-      if (!converged && width < tol) { converged = true; convergedAt = k + 1; }
     }
   }
 
@@ -1088,7 +1115,8 @@ function summarizeMerged(parts, epochOpt) {
       sum += g._sumLin || 0;
       if ((g._worstLin || 0) > worst) { worst = g._worstLin; worstAt = g._worstAtMs; }
     }
-    return { ...g0, _sumLin: sum, _worstLin: worst, _worstAtMs: worstAt };
+    const keptPct = parts.reduce((n, p) => n + p.groups[gi].keptPct, 0) / parts.length;
+    return { ...g0, keptPct, _sumLin: sum, _worstLin: worst, _worstAtMs: worstAt };
   });
 
   // 样本 i 属于哪个历元、对应哪个绝对时刻——时序曲线要用。
@@ -1096,8 +1124,16 @@ function summarizeMerged(parts, epochOpt) {
   const blocks = [];
   { let k = 0; for (const p of parts) { blocks.push({ i0: k, T: p.T, startMs: p.startMs }); k += p.T; } }
 
+  // 第一次低于容差只记历史。若曾越出又回落，最终收敛起点是最后一次连续低于容差的开头。
+  const belowTol = (width) => Number.isFinite(width) && width < tol;
+  const ciWidthDb = ciWidthTrail[ciWidthTrail.length - 1];
+  const converged = belowTol(ciWidthDb);
+  const firstBelowTolEpoch = ciWidthTrail.findIndex(belowTol) + 1 || null;
+  let convergedAtEpoch = converged ? parts.length : null;
+  while (convergedAtEpoch > 1 && belowTol(ciWidthTrail[convergedAtEpoch - 2])) convergedAtEpoch--;
   const merged = {
     ...first,
+    patternPower, ...patternStats(patternPower), perf: mergedPerf(parts),
     ci, cDbArr, iDbArr, servingElev, minTheta, groups, blocks,
     T: totalT, noServing, warnings, refined,
     epochs: {
@@ -1107,18 +1143,17 @@ function summarizeMerged(parts, epochOpt) {
       spanDays: eo.spanDays == null ? null : Number(eo.spanDays),
       seed: eo.seed == null ? null : Number(eo.seed),
       convergeTolDb: tol, convergePct: pTarget,
-      converged, convergedAtEpoch: convergedAt,
+      converged, convergedAtEpoch, firstBelowTolEpoch,
       trail,
       // 逐历元各自独立估的目标分位，以及据此算出的均值 95% 区间宽度轨迹（收敛判据的依据）
       perEpoch, ciWidthTrail,
-      ciWidthDb: ciWidthTrail.length ? ciWidthTrail[ciWidthTrail.length - 1] : null
+      ciWidthDb
     }
   };
-  if (!converged && parts.length >= 3) {
-    const w = ciWidthTrail[ciWidthTrail.length - 1];
-    warnings.push(`多历元未收敛：${parts.length} 个历元各自估出的 C/I(${pTarget}%) 之间散布过大，`
-      + `其均值的 95% 区间宽 ${w == null ? '无法估计' : w.toFixed(2) + ' dB'}，未达判据 ${tol} dB；`
-      + '需增加历元数或延长各段时窗');
+  if (!converged) {
+    warnings.push(ciWidthDb == null
+      ? `C/I(${pTarget}%) 分位有限的历元数 ${perEpoch.filter(Number.isFinite).length}/${parts.length}，95% 区间宽度无法估计`
+      : `多历元未收敛：C/I(${pTarget}%) 分位均值的 95% 区间宽 ${ciWidthDb.toFixed(2)} dB，容差 ${tol} dB`);
   }
   // 覆盖率按**合计仿真时长**说（各历元加起来），不是按单段
   if (first.repeatPeriod && first.repeatPeriod.sec > 0) {
@@ -1509,14 +1544,14 @@ function summarize(s) {
   let epochStats = null;
   if (s.epochs) {
     const targets = DEFAULT_PCTS.filter((p) => support[p].enough);
-    const ciP = bootstrapPercentiles(splitBlocks(s.ci, s.blocks, s.T), targets,
+    // 无服务样本的历元不参与重采样，只有一块时无法估计块间散布。
+    const blocks = splitBlocks(s.ci, s.blocks, s.T).filter((b) => b.length);
+    const nB = blocks.length;
+    const ciP = nB < 2 ? {} : bootstrapPercentiles(blocks, targets,
       { seed: s.epochs.seed, resamples: s.bootstrapResamples });
-    epochStats = { ...s.epochs, ciP };
-    const nB = (s.blocks || []).length || 1;
-    if (nB < BOOTSTRAP_MIN_BLOCKS) {
-      s.warnings.push(`历元数 ${nB} 少于 ${BOOTSTRAP_MIN_BLOCKS}：置信区间按历元整块重采样得出，`
-        + `块数这么少时区间宽度主要取决于块组合的种数而非真实不确定度（会偏窄），仅供参考；`
-        + `请改看逐历元各自估出的分位值（epochStats.perEpoch）判断散布，或增加历元数`);
+    epochStats = { ...s.epochs, ciP, sampledEpochCount: nB, lowResolution: nB < BOOTSTRAP_MIN_BLOCKS };
+    if (epochStats.lowResolution) {
+      s.warnings.push(`有服务样本的历元数 ${nB}，置信区间${nB < 2 ? '无法估计' : '偏窄'}`);
     }
   }
 
@@ -1537,23 +1572,28 @@ function summarize(s) {
   }
 
   // in-line 事件：取细化重扫的结果（粗步会漏掉窄主瓣的快速穿越，见 refineInlineEvents 的说明）。
-  // 细化不可用时（拿不到干扰星轨道速率）退回粗步逐样本判定，并在 inlineAliasRisk 上标明。
+  // 细化不可用时（拿不到干扰星轨道速率）退回粗步逐样本判定，历元之间不连续。
   let events = [];
   const thr = s.guardDeg || 0;                     // 判定阈值 = 规避角（B4），不是 3 dB 全宽
   if (s.refined) {
     events = s.refined.events;
   } else {
-    let run = null;
-    for (let i = 0; i < s.T; i++) {
-      const th = s.minTheta[i];
-      const inl = Number.isFinite(th) && thr > 0 && th < thr;
-      if (inl && !run) run = { startMs: s.startMs + i * s.stepSec * 1000, _i0: i, minThetaDeg: th, worstCiDb: s.ci[i] };
-      else if (inl && run) {
+    for (const b of s.blocks || [{ i0: 0, T: s.T, startMs: s.startMs }]) {
+      let run = null, startIdx;
+      for (let i = b.i0; i < b.i0 + b.T; i++) {
+        const th = s.minTheta[i];
+        if (!(Number.isFinite(th) && th < thr)) { run = null; continue; }
+        if (!run) {
+          startIdx = i;
+          run = { startMs: b.startMs + (i - b.i0) * s.stepSec * 1000, minThetaDeg: th, worstCiDb: s.ci[i] };
+          events.push(run);
+        }
+        run.durationSec = (i - startIdx + 1) * s.stepSec;
         if (th < run.minThetaDeg) run.minThetaDeg = th;
         if (Number.isFinite(s.ci[i]) && s.ci[i] < run.worstCiDb) run.worstCiDb = s.ci[i];
-      } else if (!inl && run) { run.durationSec = (i - run._i0) * s.stepSec; delete run._i0; events.push(run); run = null; }
+      }
     }
-    if (run) { run.durationSec = (s.T - run._i0) * s.stepSec; delete run._i0; events.push(run); }
+    if (s.blocks) events.sort((a, b) => a.startMs - b.startMs);
   }
 
   const horizonH = (s.T * s.stepSec) / 3600;

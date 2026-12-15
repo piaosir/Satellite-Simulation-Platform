@@ -579,6 +579,10 @@ function performCalculations(satParams, inputs, captureInputs) {
     rxElevation, rxAltitude
   );
 
+  // 只记录实际用来换算斜距的轨高。轨道传播器注入的瞬时高度由平台另行回填。
+  if (distanceMode === 'altitude' && Number(inputs.orbitAltitude) > 0) exact.inputOrbitAltitudeUp = Number(inputs.orbitAltitude);
+  if (rxDistanceMode === 'altitude' && Number(inputs.rxOrbitAltitude) > 0) exact.inputOrbitAltitudeDown = Number(inputs.rxOrbitAltitude);
+
   // 下行自由空间损耗
   const downlinkFSL = physics.freeSpaceLoss(downlinkFrequency, rxSlantRange);
 
@@ -608,6 +612,20 @@ function performCalculations(satParams, inputs, captureInputs) {
     R001: rxRainRate, pol: downlinkPolarization, tau: inputs.downlinkTilt, satLon: inputs.downlinkSatLon, orbit: orbit(s8MinElevDn)
   });
   if (up.reason || dn.reason) throw new RangeError(up.reason || dn.reason);
+  // 实时预览和直接调用也可能没有经过几何预解。单星闭式预算使用同一球冠判据；
+  // 已按真实星历同刻求解的几何不再用 §8 的平均圆轨道近似否决，手填斜距不推断轨道。
+  if (!islHops && !inputs.groundSide && !inputs.coupled && !up.space && !dn.space) {
+    const useStats = up.s8 && dn.s8;
+    const commonHeight = distanceMode === 'altitude' && rxDistanceMode === 'altitude' &&
+      Number(inputs.orbitAltitude) === Number(inputs.rxOrbitAltitude);
+    const h = useStats ? Number(inputs.s8OrbitAltKm) : commonHeight ? Number(inputs.orbitAltitude) : null;
+    const inc = parseFloat(useStats ? inputs.s8InclDeg : satParams.orbitInclination);
+    if (h > 0 && !require('./ngsoGeometry.js').circularCapsOverlap(h, Number.isFinite(inc) ? inc : 90,
+      { latDeg: earthLat, lonDeg: earthLon, altKm: altitude, minElevDeg: useStats ? s8MinElevUp : elevation },
+      { latDeg: rxLatitude, lonDeg: rxLongitude, altKm: rxAltitude, minElevDeg: useStats ? s8MinElevDn : rxElevation })) {
+      throw new RangeError('轨道覆盖带内两站无共同可见区域');
+    }
+  }
   const { AG: uplinkAtmosphericAttenuation, AC: uplinkCloudAttenuation, AR: uplinkRainAttenuation,
     AS: uplinkScintillation, AT: uplinkTotalAttenuation, rain: { hR: uplinkRainHeight }, gas: uplinkGas } = up;
   const { AG: downlinkAtmosphericAttenuation, AC: downlinkCloudAttenuation, AR: downlinkRainAttenuation,
@@ -1421,6 +1439,11 @@ function performCalculations(satParams, inputs, captureInputs) {
     results[key] = Number.isFinite(value) ? +value.toFixed(places + FX) : null;
   }
   Object.assign(exact, { paRecommendation, selectedPowerWResult: selectedPowerW,
+    infoRateResult: infoRate, carrierRateResult: carrierRate, ChipRateResult: ChipRate,
+    earthAntennaEfficiencyResult: antennaEfficiency * 100, rxAntennaEfficiencyResult: rxAntennaEfficiency * 100,
+    ...(snrChain ? { noiseBwResult: snrChain.symbolRate } : {}),
+    ...(up.s8 ? { uplinkS8ElevResult: up.s8.elevEq } : {}),
+    ...(dn.s8 ? { downlinkS8ElevResult: dn.s8.elevEq } : {}),
     uplinkRainXPDResult: up.XPD, downlinkRainXPDResult: dn.XPD });
   return results;
 }

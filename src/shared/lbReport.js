@@ -221,7 +221,7 @@ function digestRows(fields, params, side, t) {
     // buildParams 已把 G/Tref 合入 sfdRef；快照中的值是引擎有效参考值，
     // 明确标注，避免拿报告复算时重复加上 G/Tref。
     const label = params?.effective && f.key === 'sfdRef' ? '有效参考 SFD' : f.label
-    rows.push({ label: t(label), value: s, unit: f.unit === 'kbps' ? 'kbit/s' : f.unit || '' })
+    rows.push({ key: f.key, label: t(label), value: s, unit: f.unit === 'kbps' ? 'kbit/s' : f.unit || '' })
   }
   return rows
 }
@@ -727,7 +727,7 @@ export function buildReportModel(o) {
     //（不分节＝一个元素）；null ＝ 该窗没有这个模块（端到端），主进程照旧出它自己的统计行。
     ...(Array.isArray(capacity) ? { capacity } : {}),
     // 结果显示单位的档位（功能区「单位」，出厂锁定＝false）：报告与屏幕同口径——主进程据此决定
-    // 汇总行要不要整行换档（report.adaptSummaryUnits）、详表瀑布要不要换档（buildWaterfallSegments）。
+    // 跨链路摘要按行统一显示单位，逐链路明细由 buildDetailedSegments 统一换档。
     adaptUnits: !!adaptUnits,
     scheme,
     t: labelBundle(lang),

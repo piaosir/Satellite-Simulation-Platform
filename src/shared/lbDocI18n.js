@@ -18,6 +18,7 @@ export const LB_DOC_EN = {
   '上行': 'Uplink',
   '下行': 'Downlink',
   '合计': 'Total',
+  '实收与门限单位': 'Received / threshold unit',
 
   // —— 图名与题注 ——
   '地理场图': 'Geographic Field',

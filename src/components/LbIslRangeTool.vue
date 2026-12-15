@@ -199,11 +199,11 @@ const plot = computed(() => {
   const segs = []
   let cursp = null
   for (const p of s) {
-    if (!cursp || cursp.vis !== p.visible) { cursp = { vis: p.visible, pts: [] }; segs.push(cursp) }
+    if (!cursp || p.cut || cursp.vis !== p.visible) { cursp = { vis: p.visible, cut: p.cut, pts: [] }; segs.push(cursp) }
     cursp.pts.push(`${x(p).toFixed(1)},${y(p).toFixed(1)}`)
   }
-  // 断点接上：段与段之间不留缝
-  for (let i = 1; i < segs.length; i++) segs[i].pts.unshift(segs[i - 1].pts[segs[i - 1].pts.length - 1])
+  // 只连接状态翻转，星历空档不连线。
+  for (let i = 1; i < segs.length; i++) if (!segs[i].cut) segs[i].pts.unshift(segs[i - 1].pts[segs[i - 1].pts.length - 1])
   return { lo, hi, t0, t1, x, y, segs, cursorX: cur.value ? x(cur.value) : null, cursorY: cur.value ? y(cur.value) : null }
 })
 function pickAt(e) {
@@ -290,7 +290,7 @@ function fill(scope) { if (canFill.value) emit('fill', { rangeKm: cur.value.rang
             <span class="irt-aux mono" :class="{ bad: cur && !cur.visible }">{{ cur && cur.visible ? '互视' : '被遮挡' }}</span>
           </div>
           <div class="irt-out">
-            <span class="irt-aux mono" title="时窗内互视样本占比">互视 {{ fmt(stats && stats.visibleFrac * 100, 1) }}%</span>
+            <span class="irt-aux mono" title="时窗内互视占比">互视 {{ fmt(stats && stats.visibleFrac * 100, 1) }}%</span>
             <span class="irt-aux mono" title="时窗内互视样本中的最大星间距离（＝最差工况，与「几何=自动最差」同口径）">最大 {{ fmt(extremes.max, 1) }} km</span>
             <span class="irt-aux mono" title="时窗内互视样本中的最小星间距离">最小 {{ fmt(extremes.min, 1) }} km</span>
             <span class="irt-aux">{{ res.method }}</span>

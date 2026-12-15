@@ -21,7 +21,7 @@ import { pickedTreeNode, lbOrbitSpec, scenarioEpochPatch, pinCircularEpoch } fro
 // satSearchPool.loadCustomSats 现读 localStorage：node 里垫一个最小实现（只给 ⑧ 用）
 const _ls = new Map()
 globalThis.localStorage = { getItem: (k) => (_ls.has(k) ? _ls.get(k) : null), setItem: (k, v) => { _ls.set(k, String(v)) }, removeItem: (k) => { _ls.delete(k) } }
-const { loadCustomSats, orbitSpecOf: poolOrbitSpecOf } = await import('../../../src/ngso/satSearchPool.js')
+const { loadCustomSats, orbitSpecOf: poolOrbitSpecOf, findPoolByNorad, ensureSearchPool } = await import('../../../src/ngso/satSearchPool.js')
 const { resolveScenarioEpoch } = await import('../../../src/viz/constellation/useCustomConstellations.js')
 const { orbitSpecOf: e2eOrbitSpecOf } = await import('../../../src/e2e/e2eParams.js')
 
@@ -260,6 +260,31 @@ ok(Math.abs(recCc.jdsatepoch + (recCc.jdsatepochF || 0) - (Date.parse(curEp) / 8
   const st = specOf(items[2], 2, 920002), pt = scenarioEpochPatch(st, cs.sats)
   ok(pt && pt.epoch === ep && pt.raan === st.raan, '惯性 RAAN 的星座照旧只换历元')
   ok(/customConstParams\(c, epoch\)/.test(CI), '干扰分析：自定义星座的参数按场景历元重解（customConstParams）')
+}
+
+// 同一窗口连续读取：删后重建的同名同号星绝不能从缓存中读出旧星历。
+{
+  const key = 'constellation3d/customConsts', previous = localStorage.getItem(key)
+  const install = (id, altKm, noradBase = 900000) => localStorage.setItem(key, JSON.stringify({
+    items: id ? [{ id, name: 'X', noradBase, params: { name: 'X', pattern: 'single', T: 1, P: 1, F: 0, incl: 53,
+      shape: 'circ', perigeeKm: altKm, apogeeKm: altKm, argp: 0, raan0: 0, m0: 0 } }] : []
+  }))
+  install('A', 550)
+  const initial = await ensureSearchPool()
+  const old = await findPoolByNorad(900000)
+  ok(old?.ccRef === 'A:0' && old.elements.altKm === 550, '候选池记录携带稳定星座身份')
+  install(null)
+  ok(await findPoolByNorad(900000) === null, '删星后同窗口不再命中旧缓存')
+  install('B', 2000)
+  const next = await ensureSearchPool()
+  ok(next.real === initial.real && (await findPoolByNorad(900000)).elements.altKm === 2000, '同号新星读取新星历，真实目录不重取')
+  ok(await findPoolByNorad(900000, old.ccRef) === null, '旧天线去候选池反解时不串号')
+  const copy = { ...poolOrbitSpecOf(old), epoch: '2026-01-02T00:00:00Z' }
+  install('B', 550)
+  ok(scenarioEpochPatch(copy, loadCustomSats().sats) === null, '同名同轨异星不刷新原配置的历元')
+  install('A', 550, 920000)
+  ok((await findPoolByNorad(900000, old.ccRef))?.noradId === '920000', '星座换段后按原始序号取回')
+  localStorage.setItem(key, previous)
 }
 
 // ⑨ e2eParams.orbitSpecOf(cfg, treeSats)

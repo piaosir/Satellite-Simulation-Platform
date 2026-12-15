@@ -15,6 +15,8 @@ import { defaultsFor } from './params.js'
 import { toHalf, halfStr, numStrict } from '../shared/num.js'   // 数字列输入/粘贴归一全角→半角，避免全角减号令负数经纬度等被吞
 import { cityName, cityNameKeys } from '../shared/cityName.js'   // 城市名是数据、呈现层翻不到：英文界面下导入列表与写进站名的一律取英文名
 import StationImportDialog from '../components/StationImportDialog.vue'
+import SitePicker from '../components/SitePicker.vue'
+import { byLang } from '../shared/i18n/lang.js'
 import CityPicker from '../components/CityPicker.vue'   // 导入站址对话框（与性能指标表「典型城市」同一份）
 import { pointFallbackName, stationFallbackName } from '../shared/markerNames.js'   // 无名标记兜底名（全平台一个口径）
 import { validateValue, invalidTitle } from '../shared/lbValidate.js'   // 数值格校验（与计算前预校验同一口径）：坏格标红 + 悬停范围
@@ -57,6 +59,7 @@ const props = defineProps({
   // 单元格附加 class 钩子 (field, row) => class：结果列按合格/超限着色等
   cellClass: { type: Function, default: null },
   showImport: { type: Boolean, default: true },        // 导入城市库/点标记/地球站/航迹——纯地理点导入；星间链路（星→星，无经纬度）表关掉
+  singleSite: Boolean,                                // 每行一个站址，首项填当前行，其余插入新行
   // 单元格「第二行小字」钩子 (field, row) => string|null：在单元格值下方渲染一行只读小字
   // （链路表用它把实时 EIRP/G·T 挂到「地球站配置」格下方，替代原独立列）；返回空即不加第二行。
   cellSub: { type: Function, default: null },
@@ -83,7 +86,7 @@ const props = defineProps({
   gridId: { type: String, default: '' },
   // 当前行的行 _id（＝表脚「本行读数」/「详细预算」正在讲的那一行），由宿主传入，序号格据此点亮。
   // 不取组件内部的 range.fr：点列头 / 粘贴 / Ctrl+A / 整行选择几条路径会直接改写它且不 emit rowFocus，
-  // 绑它就会出现「表里标这行、读数写那行」。留空即不标（不传的表，如雨衰页，行为与改动前完全一致）。
+  // 绑它就会出现「表里标这行、读数写那行」。留空即不标。
   focusId: { type: String, default: '' },
   // 灰字占位钩子 (row, field) => string|null：留空格「实际入算值」不是静态 f.def 时由宿主给（链路预算：站址经纬度留空时
   // R0.01% / 海拔按默认站址的 ITU 取值，见 shared/lbDefaultSite.js）；返回 null / '' 即回退 f.def。不传＝行为不变。
@@ -523,11 +526,16 @@ const optVal = (o) => (o && typeof o === 'object') ? o.value : o
 const optLabel = (o) => (o && typeof o === 'object') ? o.label : o
 // 该列是否为库引用列 → 返回其资源库子栏 key（'carrier'/'station'/'sat'），否则 null
 const libOf = (f) => (f && f.type === 'select' ? (props.libFields[f.key] || null) : null)
-// 库引用留空时引擎取第一份。显示、勾选和编辑都指向它，不回写旧场景。
-function selectedValue(row, f) {
+// 库引用和组参同序：id、旧名称、第一份。删除后显示、勾选和编辑都跟随实际回退项，不回写旧场景。
+function selectedOption(row, f) {
   const value = row[f.key] ?? ''
-  if (value === '' && libOf(f)) return optVal(fieldOptions(f)[0]) ?? ''
-  return value
+  const opts = fieldOptions(f)
+  if (!libOf(f)) return opts.find((o) => optVal(o) === value)
+  if (value === '') return opts[0]
+  return opts.find((o) => optVal(o) === value) || opts.find((o) => optLabel(o) === value) || opts[0]
+}
+function selectedValue(row, f) {
+  return optVal(selectedOption(row, f)) ?? row[f.key] ?? ''
 }
 // 格内「编辑参数」钮：先把焦点落到本格（详细预算随之切到该行），再让 App 导航到资源库的对应条目。
 function editLibCell(r, c) {
@@ -551,8 +559,7 @@ function editLibOpt(o) {
 function displayValue(s, f) {
   if (f.ro) return roVal(s, f)   // 计算列：显示/复制一律取 extraValues 映射
   if (f.type !== 'select') return s[f.key]
-  const v = selectedValue(s, f)
-  const hit = fieldOptions(f).find((o) => optVal(o) === v)
+  const hit = selectedOption(s, f)
   return hit ? optLabel(hit) : s[f.key]
 }
 // 单元格留空时「浅显示」的默认值（占位提示，对标 Handsontable placeholder + placeholderCellClassName）：
@@ -717,7 +724,7 @@ function setFocus(r, c, extend) {
   rangeActive.value = true
   r = Math.max(0, Math.min(props.stations.length - 1, r))
   if (dp(c) < 0) c = firstVisSelCol()          // 落到隐藏列/越界列上就贴回可见区（显示序下不能再按数值夹）
-  const rowChanged = range.fr !== r
+  const rowChanged = range.fr !== r || (props.singleSite && props.focusId !== props.stations[r]?._id)
   range.fr = r; range.fc = c
   if (!extend) { range.ar = r; range.ac = c }
   // 聚焦行变化通知父组件（链路表：联动下方「详细预算」切到该行链路）
@@ -1445,7 +1452,7 @@ watch(() => [range.fr, range.fc], () => {
 onMounted(() => { window.addEventListener('mouseup', onUp); window.addEventListener('mousemove', onDragMove) })
 onBeforeUnmount(() => { window.removeEventListener('mouseup', onUp); window.removeEventListener('mousemove', onDragMove); stopAutoScroll(); closeDropdown() })
 
-// 链路预算按发 / 收端预览后统一提交。通用单站址表沿用可连续添加的城市选择器。
+// 链路预算按发 / 收端预览后统一提交，雨衰和日凌从当前行批量选址。
 const budgetSites = computed(() => geoGroups.value.some(g => g.kind === 'tx' || g.kind === 'rx'))
 const imp = reactive({ open: false, targetSide: null, side: '', at: null, lastId: null, addedN: 0, filledN: 0 })
 const impExtra = ref([])
@@ -1454,7 +1461,9 @@ const focusGeo = computed(() => {
   return props.stations.length && field && (budgetSites.value || field.city) ? geoOfKey(field.key) : null
 })
 const sideLabel = kind => kind === 'rx' ? '收信站' : kind === 'tx' ? '发信站' : '地球站'
-const importLabel = computed(() => geoGroups.value.length > 1 ? '导入收发站址' : '导入站址')
+const importLabel = computed(() => props.singleSite ? byLang('选址', 'Site') : geoGroups.value.length > 1 ? '导入收发站址' : '导入站址')
+const importIcon = computed(() => props.singleSite ? 'map-pin' : 'plus')
+const importTitle = kind => props.singleSite ? byLang('选择站址', 'Select site') : kind ? '导入站址到' + sideLabel(kind) : importLabel.value
 const impNote = computed(() => [imp.filledN && `本次已填 ${imp.filledN} 行`, imp.addedN && `已添加 ${imp.addedN} 行`].filter(Boolean).join(' · '))
 function readMarkers() { try { return JSON.parse(localStorage.getItem('globe3d/markers') || 'null') || {} } catch (e) { return {} } }
 // 标记分区：点标记 / 地球站各一组，航迹按整条各成一组（每个航点一项，名取「航迹名#序号」）；空组不列
@@ -1482,13 +1491,18 @@ function sitePlaceholder(row, key) {
   return field ? String(ghost(row, field) ?? '') : ''
 }
 function openImport(kind, at = null, targetSide = kind) {
+  if (props.singleSite) {
+    // 右栏下拉也能切换当前算例，两个选址入口都跟随它。
+    const current = props.stations.findIndex(row => row._id === props.focusId)
+    at = current >= 0 ? current : range.fr
+  }
   imp.targetSide = targetSide
   imp.side = kind || geoGroups.value[0]?.kind
   imp.at = at == null || !props.stations.length ? null : Math.min(Math.max(0, at), props.stations.length - 1)
   imp.lastId = null
   imp.addedN = 0
   imp.filledN = 0
-  if (!budgetSites.value) impExtra.value = markerSections()
+  if (!budgetSites.value && !props.singleSite) impExtra.value = markerSections()
   imp.open = true
 }
 function openImportAt() {
@@ -1507,21 +1521,39 @@ function writeSite(row, g, item) {
   if (g.lat && 'lat' in item) row[g.lat] = clampLatLon(item.lat)
   const altKey = g.kind === 'rx' ? 'rxAltitude' : 'altitude'
   const hasHeight = Number.isFinite(item.altM) && props.fields.some(f => f.key === altKey)
-  if (hasHeight) row[altKey] = String(item.altM / 1000)
+  if (props.singleSite && row._siteAltitude != null) {
+    // 同坐标也可能由飞行航点换回地面。只清除上次选址带入的高度，保留手填值。
+    if (row[altKey] === row._siteAltitude) row[altKey] = ''
+    delete row._siteAltitude
+  }
+  if (hasHeight) {
+    row[altKey] = String(item.altM / 1000)
+    if (props.singleSite) row._siteAltitude = row[altKey]
+  }
   if ('lon' in item || 'lat' in item) props.autoGeo?.(row, hasHeight ? new Set([altKey]) : undefined, g.kind)
   if (item.diaM != null || item.radome === true || item.pwrW != null) props.siteType?.(row, g.kind, item)
+}
+function newImportRow() {
+  return geoGroups.value.length > 1 ? makeRow() : { ...defaultsFor(props.fields), _id: 'r' + (_rowSeq++) }
 }
 function writeImportRows(entries) {
   if (!entries.length) return
   pushUndo()
+  // 单站址表一次性插入新行，只复用当前行，避免覆盖下方已有算例。
+  if (props.singleSite) {
+    const first = entries[0].index
+    const keep = first < props.stations.length ? 1 : 0
+    if (entries.length > keep) props.stations.splice(first + keep, 0, ...entries.slice(keep).map(newImportRow))
+    imp.addedN += entries.length - keep
+    imp.filledN += keep
+  }
   for (const entry of entries) {
     const { sites } = entry
     const index = Math.min(entry.index, props.stations.length)
     if (index === props.stations.length) {
-      const row = geoGroups.value.length > 1 ? makeRow() : Object.assign(defaultsFor(props.fields), { _id: 'r' + (_rowSeq++) })
-      props.stations.push(row)
+      props.stations.push(newImportRow())
       imp.addedN++
-    } else imp.filledN++
+    } else if (!props.singleSite) imp.filledN++
     const row = props.stations[index]
     for (const g of geoGroups.value) if (sites[g.kind]) writeSite(row, g, sites[g.kind])
     imp.lastId = row._id
@@ -1685,7 +1717,7 @@ function clearColContents() {
       <span v-if="!barTo || selectedRows.length" class="sg-count"><template v-if="!barTo">{{ stations.length }} 个{{ label }}</template><template v-if="selectedRows.length"><template v-if="!barTo"> · </template>选中 {{ selectedRows.length }} 行</template></span>
       <span class="sg-sp"></span>
       <button class="sg-btn" title="在聚焦行下方插入一行（表为空则新建首行）" @click="addRow()"><Icon name="plus" :size="12" /> 增加行</button>
-      <button v-if="showImport && (budgetSites || focusGeo)" class="sg-btn" :title="importLabel" @click="openImportAt"><Icon name="plus" :size="12" /> {{ importLabel }}</button>
+      <button v-if="showImport && (singleSite || budgetSites || focusGeo)" class="sg-btn" :title="importTitle()" aria-haspopup="dialog" @click="openImportAt"><Icon :name="importIcon" :size="12" /> {{ importLabel }}</button>
       <button class="sg-btn sg-ico" :disabled="!undoStack.length" title="撤销" @click="undo"><Icon name="undo-2" :size="12" /></button>
       <button class="sg-btn sg-ico" :disabled="!redoStack.length" title="重做" @click="redo"><Icon name="redo-2" :size="12" /></button>
       <button class="sg-btn sg-ico" :disabled="!canMoveUp" title="上移一行（Alt+↑）" @click="moveUp"><Icon name="arrow-up" :size="12" /></button>
@@ -1726,8 +1758,8 @@ function clearColContents() {
                 @mousedown.left="onHeaderDown(c, $event)" @mouseenter="onHeaderEnter(c)" @contextmenu.prevent="onHeaderContext(c, $event)">
               <span class="sg-ht"><LbResourceIcon v-if="f.resourceKind || libFields[f.key]" :kind="f.resourceKind || libFields[f.key]" />{{ f.label }}<i v-if="f.unit"> ({{ f.unit }})</i>
               <!-- 站址组锚点列（地球站位置）：列头内联导入钮，点击按该侧（f.city='tx'/'rx'）打开导入 -->
-              <button v-if="showImport && f.city" class="sg-himp" :title="'导入站址到' + sideLabel(f.city)" :aria-label="'导入站址到' + sideLabel(f.city)"
-                      @mousedown.left.stop @click.stop="openImport(f.city, budgetSites && stations.length ? range.fr : null)"><Icon name="plus" :size="12" /></button></span>
+              <button v-if="showImport && f.city" class="sg-himp" :title="importTitle(f.city)" :aria-label="importTitle(f.city)" aria-haspopup="dialog"
+                      @mousedown.left.stop @click.stop="openImport(f.city, budgetSites && stations.length ? range.fr : null)"><Icon :name="importIcon" :size="12" /></button></span>
             </th>
             <th v-if="roLabel" class="sg-ro">{{ roLabel }}<i v-if="roUnit"> ({{ roUnit }})</i></th>
           </tr>
@@ -1794,6 +1826,7 @@ function clearColContents() {
 
     <StationImportDialog v-if="imp.open && budgetSites" :groups="geoGroups" :stations="stations" :initial-side="imp.side" :target-side="imp.targetSide" :start-row="imp.at" :placeholder="sitePlaceholder" :format-coordinate="clampLatLon"
                          :apply-city-by-name="applyCityByName" @apply="applyBudgetSites" @close="closeImport" />
+    <SitePicker v-else-if="imp.open && singleSite" multiple @pick="importItems" @close="closeImport" />
     <CityPicker v-else-if="imp.open" title="导入站址" :has="impHas" dup :extra="impExtra" :note="impNote" @add="importItems" @close="closeImport">
       <template v-if="imp.at != null" #bar><span class="sg-imp-next">下一条 → 第 {{ imp.at + 1 }} 行</span></template>
     </CityPicker>

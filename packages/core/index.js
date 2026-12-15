@@ -127,6 +127,7 @@ module.exports = {
   calculateLinkBudgetNGSO: ngso && ngso.calculateLinkBudget,
   // 链路瀑布表数据构建（GEO/NGSO 共用，供结果区与专业版导出口径一致）
   buildWaterfallSegments: waterfall.buildWaterfallSegments,
+  buildDetailedSegments: waterfall.buildDetailedSegments,
   buildLinkSummary: waterfall.buildLinkSummary,
   // 显示单位自适应（W→mW/kW、kHz→MHz、dBW→dBm 等；报告汇总表按行共选单位用）
   adaptiveUnits,

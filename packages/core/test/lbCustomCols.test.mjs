@@ -239,6 +239,8 @@ approx('ln(e)=1', run('ln(e)'), 1, 1e-12)
   const core = await import('../index.js')
   const { RESULT_LABELS, labeledResultPool } = await import('../../../src/shared/lbResultLabels.js')
   const resolvePfd = makeResolver(labeledResultPool(new Set(Object.keys(RESULT_LABELS))))
+  ok('符号速率使用 ksps，旧公式仍可按单位引用', RESULT_LABELS.symbolRateResult.unit === 'ksps'
+    && ['ksps', 'kBd', 'kBaud'].every(unit => resolvePfd('符号速率(' + unit + ')') === 'symbolRateResult'))
   ok('新旧 PFD 标签指向同一工作点字段', resolvePfd('下行实际到达 PFD（整载波）(dBW/m²)') === 'arrivalPFDAtGroundResult'
     && resolvePfd('下行入射 PFD（工作点）') === 'arrivalPFDAtGroundResult'
     && resolvePfd('到达地面功率通量密度') === 'arrivalPFDAtGroundResult'

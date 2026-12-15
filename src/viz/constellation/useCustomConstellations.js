@@ -79,8 +79,20 @@ function normalize(c) {
   }
 }
 
+// 尚未挂载主地图时也要避开存盘的引用。活地图传入内存集合，包含未落盘编辑及对星天线。
+function *savedReferences() {
+  try {
+    for (const n of JSON.parse(localStorage.getItem('globe3d/grdSats') || '[]')) yield n.noradId
+  } catch { /* 旧存档可能没有此索引 */ }
+  try {
+    for (const g of JSON.parse(localStorage.getItem('constellation3d/satGroups') || '{}').items || []) {
+      for (const s of g.sats || []) yield s.id
+    }
+  } catch { /* 未建组 */ }
+}
+
 // onChange：任何增删改/显隐后回调页面重建渲染集（rebuildRenderSet）
-export function useCustomConstellations(onChange) {
+export function useCustomConstellations(onChange, references = savedReferences) {
   const list = ref([])              // [{ id, name, params, design?, color, colorByPlane, visible, noradBase }]
   const scenarioEpoch = ref(defaultEpoch())   // 场景历元（全自定义星座共用，持久化）；默认=电脑当天 08:00，可在面板设定
   const built = new Map()           // id → { sig, entries }
@@ -90,7 +102,7 @@ export function useCustomConstellations(onChange) {
   const PREVIEW_BASE = SYNTH_NORAD.preview.lo   // 预览专用 NORAD 号段（1800000 起），已建星座发号整段避开
 
   // 签名带 design 与场景历元：合成星由三者共同决定（satrec 历元 = 场景历元；地固 / 日固设计量还按它重解 RAAN）
-  const sigOf = (cfg) => JSON.stringify({ p: cfg.params, d: cfg.design || null, cb: cfg.colorByPlane, c: cfg.color, ep: scenarioEpoch.value })
+  const sigOf = (cfg) => JSON.stringify({ base: cfg.noradBase, name: cfg.name, p: cfg.params, d: cfg.design || null, cb: cfg.colorByPlane, c: cfg.color, ep: scenarioEpoch.value })
   const notify = () => { if (typeof onChange === 'function') onChange() }
 
   // 地固 / 日固设计量的星座：params 换成按当前场景历元重解的那组。合成星本身由 build 现解（customConstSats），这一步只让
@@ -122,7 +134,7 @@ export function useCustomConstellations(onChange) {
       try { rec = elementsToSatrec(s.elements, scenarioEpoch.value) } catch { rec = null }
       if (!rec || rec.error) continue
       const rgb = cfg.colorByPlane ? hexToRgb(PLANE_PALETTE[s.plane % PLANE_PALETTE.length]) : cRgb
-      entries.push({ rec, name: s.name, noradId: String(base + i), group: 'cc_' + cfg.id, groupLabel: cfg.name, color: rgb, plane: s.plane })
+      entries.push({ rec, name: s.name, noradId: String(base + i), ccRef: cfg.id + ':' + i, group: 'cc_' + cfg.id, groupLabel: cfg.name, color: rgb, plane: s.plane })
     }
     built.set(cfg.id, { sig, entries })
     return entries
@@ -168,6 +180,16 @@ export function useCustomConstellations(onChange) {
     const id = String(noradId)
     for (const cfg of list.value) for (const e of build(cfg)) if (String(e.noradId) === id) return e
     return null
+  }
+
+  // 只用原始生成序号（构造 satrec 失败会在数组里留缺号）。同名星座不继承旧身份。
+  // 旧树没有 ccRef 时，仅在编号仍对应存活星的情况下迁移。
+  function treeLink(node) {
+    if (!node.noradId) return null
+    const ref = node.ccRef
+    if (!ref) return +node.noradId >= NORAD_BASE ? findByNorad(node.noradId) : null
+    const id = ref.slice(0, ref.lastIndexOf(':'))
+    return satsOf(id).find(e => e.ccRef === ref) || null
   }
 
   // 设定共享场景历元（面板手动改 / 点「当前」时调用）：作废全部合成 satrec → 重建 → 持久化 → 通知页面重渲染
@@ -222,7 +244,7 @@ export function useCustomConstellations(onChange) {
         manualDay = (blob.manualDay === localDayStr(new Date())) ? blob.manualDay : null
         scenarioEpoch.value = resolveScenarioEpoch(blob)
         syncDesignParams()   // 向导设计量（地固经度 / 地方时）的星座按本次场景历元重解 params
-        if (!manualDay) persist()
+        if (!manualDay || blob.items.some(c => !c.id)) persist()
       }
     } catch { /* 读失败按空处理 */ }
   }
@@ -234,9 +256,18 @@ export function useCustomConstellations(onChange) {
   function takenExcept(exceptId) {
     const out = fixedRanges()
     for (const c of list.value) if (c.id !== exceptId && Number.isFinite(c.noradBase)) out.push([c.noradBase, c.noradBase + blockSpan(satCount(c), NORAD_STEP)])
+    // 卫星组、对星目标和旧版天线树仍按号寻星。被引用的合成号即使所属星座已删、缩小或换段，也不能分给其他星座。
+    const reserved = new Set()
+    for (const v of references()) {
+      const n = Number(v)
+      if (!Number.isSafeInteger(n) || n < NORAD_BASE) continue
+      const start = NORAD_BASE + Math.floor((n - NORAD_BASE) / NORAD_STEP) * NORAD_STEP
+      reserved.add(start)
+    }
+    for (const start of reserved) out.push([start, start + NORAD_STEP])
     return out
   }
-  // n 颗星取最低的、与其余星座和固定段都不相交的空闲段（删掉的星座让出来的段照样复用）
+  // 无引用的空闲段仍按原规则复用。
   function allocBase(n, exceptId) {
     const span = blockSpan(n, NORAD_STEP)
     const b = lowestFree(SYNTH_NORAD.custom, span, takenExcept(exceptId))
@@ -294,7 +325,7 @@ export function useCustomConstellations(onChange) {
     preview.value = { editId: draft.id || null, cfg: normalize({ ...draft, id: '__preview__', noradBase: PREVIEW_BASE }) }
   }
 
-  return { list, scenarioEpoch, setScenarioEpoch, refreshDayEpoch, add, update, remove, toggle, showOnly, setPreview, count, entriesForRender, previewEntries, previewEditId, catalog, satsOf, findByNorad, load, PLANE_PALETTE }
+  return { list, scenarioEpoch, setScenarioEpoch, refreshDayEpoch, add, update, remove, toggle, showOnly, setPreview, count, entriesForRender, previewEntries, previewEditId, catalog, satsOf, findByNorad, treeLink, load, PLANE_PALETTE }
 }
 
 /* ===================== 只读读取（供「文件管理 · 星历」镜像展示 / 导出，无需实例化 composable） ===================== */

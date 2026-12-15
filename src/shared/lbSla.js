@@ -121,7 +121,8 @@ export const SLA_ITEMS = [
   { key: 'txPsd', group: 'tx', label: '最大上行 EIRP 谱密度', labelEn: 'Maximum uplink EIRP spectral density', unit: 'dBW/(4 kHz)', kind: 'num', dec: 2, cmp: 'gt', tip: '发信站晴空 PSD + UPC 余量 + 容差，参考带宽 4 kHz；PSD 按分配带宽计算；容差按运营商入网要求填' },
   { key: 'txPol', group: 'tx', label: '上行极化', labelEn: 'Uplink polarisation', unit: '', kind: 'text', cmp: null, tip: '引擎上行极化；与所引频率计划不一致时依据列给计划极化' },
   { key: 'txXpd', group: 'tx', label: '极化隔离度下限', labelEn: 'Polarisation isolation (min)', unit: 'dB', kind: 'num', dec: 1, cmp: null, tip: '按运营商入网要求填' },
-  { key: 'sunOutage', group: 'excl', label: '日凌预计中断', labelEn: 'Sun outage (predicted)', unit: 'min', kind: 'ro', dec: 1, cmp: null, tip: '春秋分两季合计，判据为收信站 C/N 恶化 ≥ 1 dB（收信站口径与下行频率定窗口）；不参与可用度连乘、不进中断预算' }
+  { key: 'sunOutage', group: 'excl', label: '日凌恶化窗口', labelEn: 'Sun degradation window', unit: 'min', kind: 'ro', dec: 1, cmp: null, tip: '下行 C/N 恶化 ≥ 1 dB' },
+  { key: 'sunService', group: 'excl', label: '日凌业务中断', labelEn: 'Sun service outage', unit: 'min', kind: 'ro', dec: 1, cmp: null, tip: '端到端 C/(N+I) 恶化 ≥ 晴空解调余量' }
 ]
 
 const ITEM_BY_KEY = Object.fromEntries(SLA_ITEMS.map((it) => [it.key, it]))
@@ -700,10 +701,13 @@ function ntnTtiMs(rawPhy) {
 
 // ============ 建议值推导 ============
 
+// 链级、逐跳、转发器和档位试算都有各自的未舍入快照，显式空值也要保留。
+const snapshot = data => data?.exact ? { ...data, ...data.exact } : data
+
 // 取可用度：优先引擎回显（它就是这次计算真正用的那份），退到留底入参
 function availOf(data, params, key, echo) {
   const v = num(data && data[echo])
-  if (v !== null) return v
+  if (v !== null || Object.hasOwn(data?.exact || {}, echo)) return v
   return num(params && params.linkParams && params.linkParams[key])
 }
 
@@ -713,11 +717,11 @@ function availOf(data, params, key, echo) {
 export function chainHopAvails(data) { return chainAvails(data, true) }
 // Fixed inter-satellite availability limits all SLA tiers; changing rain availability cannot improve it.
 export function chainSpaceFactor(data) {
-  return ((data && data.hops) || []).filter((h) => h && (h.type === 'isl' || h.type === 'laser')).reduce((factor, h) => factor * (num(h.availabilityResult) ?? 100) / 100, 1)
+  return ((data && data.hops) || []).filter((h) => h && (h.type === 'isl' || h.type === 'laser')).reduce((factor, h) => factor * (num(snapshot(h).availabilityResult) ?? 100) / 100, 1)
 }
 function chainAvails(data, rainOnly = false) {
   const hops = (data && Array.isArray(data.hops)) ? data.hops : []
-  return hops.filter((h) => h && (!rainOnly || h.type === 'up' || h.type === 'down')).map((h) => num(h.availabilityResult)).filter((v) => v !== null)
+  return hops.filter((h) => h && (!rainOnly || h.type === 'up' || h.type === 'down')).map((h) => num(snapshot(h).availabilityResult)).filter((v) => v !== null)
 }
 
 /**
@@ -739,7 +743,7 @@ function chainAvails(data, rainOnly = false) {
  */
 export function deriveSla(ctx) {
   ctx = ctx || {}
-  const data = ctx.data ? { ...ctx.data, ...ctx.data.exact } : null
+  const data = snapshot(ctx.data)
   const ok = ctx.ok !== false
   const params = ctx.params || null
   const form = ctx.carrierForm || {}
@@ -778,7 +782,7 @@ export function deriveSla(ctx) {
 
   // 扫描里余量 ≥ 0 的最高档（可用度采用值的参照）
   for (const r of out.scanRows) {
-    const m = num(r && r.data && r.data.linkmargin)
+    const m = num(snapshot(r?.data)?.linkmargin)
     const tier = num(r && r.tier)
     if (m !== null && m >= 0 && tier !== null && (out.feasibleTier === null || tier > out.feasibleTier)) out.feasibleTier = tier
   }
@@ -805,16 +809,16 @@ export function deriveSla(ctx) {
   {
     const isVis = rm === 'isl' || rm === 'laser'
     const avKey = isVis ? 'visAvail' : 'propAvail'
-    const avHead = isVis ? AV_LABEL.vis : AV_LABEL.prop
     // ★ 最坏月折算只对【传播】那一份做：P.841 是降雨时间百分比的经验式，星间互视是几何量、
     //   设备可用度本就是长期平均，两者都不折算。
-    const fixedFactor = e2e ? chainSpaceFactor(data) : (num(data.exact?.visibilityFactor ?? data.visibilityFactor) ?? 1)
+    const fixedFactor = e2e ? chainSpaceFactor(data) : (num(data.visibilityFactor) ?? 1)
     const same = !e2e && slaLoopback(sp, data, params)
     const up = availOf(data, params, 'uplinkAvailability', 'uplinkAvailabilityResult')
     const dn = availOf(data, params, 'rxDownlinkAvailability', 'downlinkAvailabilityResult')
     const paths = e2e ? chainHopAvails(data) : rm === 'uplink' ? [up] : rm === 'downlink' ? [dn] : [up, dn]
     const toWm = monthly && !isVis && paths.length > 0
-    let sys = num(data.systemAvailabilityResult)
+    const manual = isVis && (data.islManualGeomResult === '1' || data.islManualGeomResult === 1)
+    let sys = manual ? null : num(data.systemAvailabilityResult)
     if (sys !== null) {
       // 传播可用度（引擎那一份）的依据：上下行两侧怎么乘出来的
       const propBasis = []
@@ -868,7 +872,13 @@ export function deriveSla(ctx) {
       const tier = availTierOf(comp)
       const snapStep = (v) => (tier !== null && availText(tier) !== availText(v) ? [P('→'), P(availText(tier) + ' %')] : [])
       if (out.eqParts.length) {
-        put(avKey, { basis: propBasis.concat(failParts), suggest: sys })
+        const includesVisibility = !isVis && (fixedFactor !== 1 || data.uplinkS8?.applied || data.downlinkS8?.applied)
+        put(avKey, { basis: propBasis.concat(failParts), suggest: sys,
+          ...(includesVisibility ? {
+            label: monthly ? '最坏月估计可用度（含可见率）' : '全年估计可用度（含可见率）',
+            labelEn: monthly ? 'Worst-month availability incl. visibility' : 'Annual availability incl. visibility'
+          } : {}) })
+        const avHead = isVis ? AV_LABEL.vis : includesVisibility ? L('含可见率', 'Incl. visibility') : AV_LABEL.prop
         const cb = [avHead, P(availText(sys) + ' %')]
         for (const f of out.eqParts) {
           cb.push(P('×'))
@@ -908,7 +918,8 @@ export function deriveSla(ctx) {
   if (e2e) {
     // 逐透明星一行，不合成链级数（「链级占比」是编出来的指标）
     const txp = Array.isArray(data.transponders) ? data.transponders : []
-    txp.forEach((t, i) => {
+    txp.forEach((record, i) => {
+      const t = snapshot(record)
       const cbw = num(t.carrierBandwidthResult)
       const pr = num(t.powerRatioResult), tbw = num(t.transponderBandwidthResult)
       const pbw = (pr !== null && tbw !== null) ? pr / 100 * tbw * 1000 : null
@@ -933,7 +944,7 @@ export function deriveSla(ctx) {
     const tti = ntnTtiMs(form.phy)
     const rep = Math.max(1, Math.round(num(data.phyRepResult) || 1))
     if (symRate !== null && symRate > 0) {
-      basis.push(P(symRate.toFixed(2) + ' kBd'), P('×'), P((cir / symRate).toFixed(4)), P('='), P(cir.toFixed(3) + ' kbit/s'))
+      basis.push(P(symRate.toFixed(2) + ' ksps'), P('×'), P((cir / symRate).toFixed(4)), P('='), P(cir.toFixed(3) + ' kbit/s'))
     } else if (tbs !== null && tti !== null && bal(tbs / (tti * rep), cir)) {
       basis.push(P(tbs + ' bit'), P('/'),
         P(rep > 1 ? '(' + fmtScaled(tti) + ' ms × ' + rep + ')' : fmtScaled(tti) + ' ms'),
@@ -951,7 +962,7 @@ export function deriveSla(ctx) {
       dvbStandard: form.dvbStandard,
       form,
       phy: form.phy || null,      // 3GPP NTN：切档时 PRB 数 / 子载波间隔 / 重复次数钉住不动，只换 MCS
-      esnoClear: clear && clear.data ? clear.data.esnoActualResult : null,
+      esnoClear: snapshot(clear?.data)?.esnoActualResult ?? null,
       marginDb: sysMargin,
       symbolRateKsps: symRate,
       cirKbps: cir
@@ -978,7 +989,8 @@ export function deriveSla(ctx) {
   // 这里只认本跳再兜一道：喂进来的是引擎原样出参（没经窗口改写）也不会把两跳之和当单程时延报出去。
   const hopKey = rm === 'uplink' ? 'linkDelayUpResult' : rm === 'downlink' ? 'linkDelayDownResult' : ''
   const owd = num(data.e2eDelayResult) !== null ? num(data.e2eDelayResult)
-    : (rm === 'isl' || rm === 'laser') ? num(data.islDelayResult)
+    : (rm === 'isl' || rm === 'laser') ? (Object.hasOwn(data.exact || {}, 'linkDelayResult')
+        ? num(data.exact.linkDelayResult) : num(data.islDelayResult) ?? num(data.linkDelayResult))
       : (hopKey && num(data[hopKey]) !== null) ? num(data[hopKey])
         : num(data.linkDelayResult)
   if (owd !== null) {
@@ -1011,7 +1023,9 @@ export function deriveSla(ctx) {
       }
     }
     // 拆不出路径 / 两段时依据列留「—」：把建议值原样抄一遍不是依据
-    put('owd', { basis: ob, suggest: owd })
+    put('owd', { basis: ob, suggest: owd, dec: 3,
+      label: e2e ? '端到端单程时延' : '单程传播时延',
+      labelEn: e2e ? 'End-to-end delay (one way)' : 'One-way propagation delay' })
     // 再生式上行/下行只出「本段单程时延」：RTT 由工程师按整条业务链填
     if (rm !== 'uplink' && rm !== 'downlink' && rm !== 'isl' && rm !== 'laser') {
       // ★ 处理时延预留是【单程】口径（发端调制 + 收端解调合计），一次往返穿两趟 → 整体 × 2。
@@ -1026,16 +1040,24 @@ export function deriveSla(ctx) {
     }
   }
 
-  // 设计误码率：载波配置里的那个数原样带出（不是算出来的量，依据列留「—」）
-  const berShown = e2e ? String(data.e2eBerResult || '') : String(data.berResult || '')
-  if (berShown) put('berTarget', { basis: [P('—')], suggest: berShown, text: true })
   // 3GPP NTN 载波：差错性能那一格是【首传 BLER 目标】（TS 38.214，缺省 10 %），引擎经 phyBlerResult 回显 ——
   // 它是 berTarget 在 3GPP 这一侧的对应物，同样原样带出。判 NTN 的三个信号任一成立即算：引擎回显了 BLER 或
   // 传输块（走了 snr 链），或载波表单本身就是 snr 口径（MODCOD 库里带体制的自建标准也在此列）。
-  const blerShown = String(data.phyBlerResult || '')
-  const ntn = blerShown !== '' || num(data.phyTbsResult) !== null
+  const blerShown = String(data.phyBlerResult ?? '')
+  const ntn = blerShown !== '' || data.phyKindResult || num(data.phyTbsResult) !== null
     || (String(form.noiseRatioMode || '') === 'snr' && String(form.dvbStandard || 'custom') !== 'custom')
-  if (blerShown) put('blerTarget', { basis: [P('—')], suggest: blerShown, text: true })
+  // 端到端引擎的默认载波配置可能覆盖激光或 NTN 段，不能据此推断全链 BER / 丢包率。
+  const carriers = e2e && Array.isArray(data.carriers) ? data.carriers : []
+  const optical = rm === 'laser' || (e2e && (
+    (Array.isArray(data.segments) && data.segments.some(s => s?.laser)) ||
+    (Array.isArray(data.hops) && data.hops.some(h => h?.type === 'laser'))))
+  const supportsBer = !optical && !ntn && !carriers.some(c => c?.phyKindResult || c?.phyBlerResult)
+  const berShown = e2e ? String(data.e2eBerResult || '') : String(data.berResult || '')
+  if (supportsBer && berShown) put('berTarget', { basis: [P('—')], suggest: berShown, text: true })
+  if (blerShown && rm !== 'laser') put('blerTarget', {
+    basis: [P('—')], suggest: blerShown, text: true,
+    sub: [carriers[0]?.fromName, carriers[0]?.toName].filter(Boolean).join(' → ')
+  })
 
   // 丢包率上界。分两支：
   //   编码标准（DVB 家族 / 自建）门限按 QEF 定义，译码后的错误是【整帧】丢掉 ——
@@ -1048,7 +1070,7 @@ export function deriveSla(ctx) {
   //   平台也没建 HARQ 重传模型 —— 拿 10⁻⁷ 套传输块算出 0.001 % 是把 DVB 的口径硬安到 3GPP 上；拿 10 % 首传 BLER
   //   直接算又是几十个百分点这种没有 HARQ 的数。两个都不能写进合同，差错性能那一格由上面的 blerTarget 给。
   const pkt = num(sp.pktBytes)
-  if (pkt !== null && !ntn) {
+  if (pkt !== null && supportsBer) {
     const coded = String(form.dvbStandard || 'custom') !== 'custom'
     let raw = null, head = null
     if (coded) {
@@ -1095,7 +1117,7 @@ export function deriveSla(ctx) {
   // ---- 发射合规（只在有客户发射端的体制/模式出）----
   const hasTx = ot === 'GEO' || ot === 'NGSO' || rm === 'uplink' || e2e
   if (hasTx) {
-    const hop0 = e2e ? ((Array.isArray(data.hops) ? data.hops : []).find((h) => h && h.type === 'up') || null) : null
+    const hop0 = e2e && Array.isArray(data.hops) ? snapshot(data.hops.find(h => h?.type === 'up')) : null
     if (!e2e || hop0) {
       const fpNums = fpNumbers(ctx.fp)
       // 频率：引擎出 GHz，界面按 MHz 四位小数
@@ -1121,7 +1143,7 @@ export function deriveSla(ctx) {
         const sr = num(data.symbolRateResult)
         const occ = num(data.noiseBwResult)
         if (sr !== null && sr > 0) {
-          bb.push(P(sr.toFixed(2) + ' kBd'), P('×'), P((bwKHz / sr).toFixed(3)), P('='), P(bwKHz.toFixed(3) + ' kHz'))
+          bb.push(P(sr.toFixed(2) + ' ksps'), P('×'), P((bwKHz / sr).toFixed(3)), P('='), P(bwKHz.toFixed(3) + ' kHz'))
         } else if (occ !== null && occ > 0 && occ < bwKHz - 1e-6) {
           bb.push(P('≥'), P(occ.toFixed(3) + ' kHz'))
         }
@@ -1160,19 +1182,26 @@ export function deriveSla(ctx) {
   }
 
   // ---- 免责事件（只对 GEO 出）----
-  // 日凌每年春秋分各一段，必然发生、无法规避，量级与 99.99 % 的年预算同级（Ku 2.4 m 站
-  // 约 30 min/年，99.99 % 一年才 52.6 min）。专业 SLA 要么把它列为免责事件并给出预计窗口，
-  // 要么计入可用度 —— 这里取前者：单列一行，不参与连乘、不进中断预算。
-  // NGSO 跟踪运动星、再生式与端到端各段几何各异，都不出这一条。
-  if (ot === 'GEO' && ctx.sunOutage) {
-    const v = num(ctx.sunOutage.vernal && ctx.sunOutage.vernal.minutes)
-    const a = num(ctx.sunOutage.autumnal && ctx.sunOutage.autumnal.minutes)
+  // 下行恶化与业务余量是同一噪声事件的不同判据，两者均单列，不相加、不并入雨衰连乘。
+  for (const key of ['sunOutage', 'sunService']) {
+    if (ot !== 'GEO' || !ctx[key]) continue
+    const v = num(ctx[key].vernal?.minutes)
+    const a = num(ctx[key].autumnal?.minutes)
     if (v !== null || a !== null) {
       const tot = (v === null ? 0 : v) + (a === null ? 0 : a)
       const sb = (v !== null && a !== null)
         ? [SO_LABEL.vernal, P(v.toFixed(1)), P('+'), SO_LABEL.autumnal, P(a.toFixed(1)), P('='), P(tot.toFixed(1) + ' min')]
         : [v !== null ? SO_LABEL.vernal : SO_LABEL.autumnal, P(tot.toFixed(1) + ' min')]
-      put('sunOutage', { basis: sb, suggest: tot })
+      // 缺季或缺星历只给已覆盖时段的下界。分子只数完整覆盖的日期。
+      const parts = [ctx[key].vernal, ctx[key].autumnal].filter(Boolean)
+      const gaps = parts.filter(p => p.partial)
+      let sub = ''
+      if (parts.length < 2 || gaps.length) {
+        const coverage = gaps.filter(p => p.scanDays > 0).map(p => (p.coverageDays - p.partialDays) + '/' + p.scanDays + ' d')
+        sub = [parts.length + '/2', ...coverage, '≥'].join(' · ')
+        sb.unshift(P('≥', true))
+      }
+      put(key, { basis: sb, suggest: tot, sub })
     }
   }
 
@@ -1180,22 +1209,80 @@ export function deriveSla(ctx) {
   return out
 }
 
-/**
- * 日凌合计：把 calculateSunOutage 的两季结果收成 deriveSla 认的形状。
- * 每季 { minutes, days, rows }：rows 逐日给日期 / 起止 / 时长（UTC 与北京时两套），
- * 报告的「日凌预计窗口」表直接照抄。
- * @param res { vernal, autumnal } —— 各是 calculateSunOutage 的返回值（error:true 的那季丢掉）
- */
+// 同 waterfallBuilder 的晴空工况，保持工作点 EIRP、等效 C/I 不变。只把热噪声
+// 项的传播损耗和 G/T 退化还原，再在同一噪声带宽内并联合成。不能直接套雨衰设计余量。
+export function slaSunSpecs(data, params, year = new Date().getUTCFullYear()) {
+  if (!data || !params) return null
+  const lp = params.linkParams || {}
+  const n = (key, fallback) => {
+    const raw = data.exact?.[key] ?? data[key]
+    const x = raw == null || raw === '' ? fallback : raw
+    return (typeof x === 'number' || (typeof x === 'string' && x.trim())) && Number.isFinite(+x) ? +x : null
+  }
+  const lat = n('rxLatitudeResult', lp.rxLatitude)
+  const lon = n('rxLongitudeResult', lp.rxLongitude)
+  const diameter = n('rxAntennaDiameterResult', lp.rxAntennaDiameter)
+  const satLon = n('orbitPositionResult', params.satParams?.orbitPosition)
+  const customFreq = n('downlinkFrequencyResult', lp.rxCenterFrequency)
+  const sysTemp = n('systemNoiseTempKResult')
+  const feederLossDb = n('rxFeederLossResult', lp.rxFeederLoss)
+  const altitudeM = 1000 * (n('downlinkStationAltitudeResult') ?? 0)
+  const gas = n('downlinkClearGasResult')
+  if (lat == null || lon == null || satLon == null || !(diameter > 0) || !(customFreq > 0) ||
+      !(sysTemp > 0) || feederLossDb == null || feederLossDb < 0) return null
+  const common = { lat, lon, satLon, diameter, customFreq, sysTemp, feederLossDb, altitudeM, year,
+    noiseReference: 'receiver', propagationLossDb: gas ?? 0 }
+  const specs = { sunOutage: { ...common, criterion: 'degradation', degThreshold: 1 } }
+  const [tu, td, iu, id, au, ad, gu, gt, threshold] = [
+    'uplinkThermalCN', 'downlinkThermalCN', 'uplinkInterferenceCN', 'downlinkInterferenceCN',
+    'uplinkTotalAttenuationResult', 'downlinkAppliedAttenuationResult',
+    'uplinkClearGasResult', 'appliedGtLossResult', 'thresholdCN'
+  ].map(k => n(k))
+  if ([tu, td, iu, id, au, ad, gu, gt, threshold, gas].some(x => x == null)) return specs
+  const inv = db => 10 ** (-db / 10)
+  const down = inv(td + ad - gas + gt)
+  const total = inv(tu + au - gu) + inv(iu) + down + inv(id)
+  const marginDb = -10 * Math.log10(total) - threshold
+  const noiseShare = down / total
+  // 晴空已经无余量时无法把中断单独归因给日凌，不产生业务中断估计。
+  if (Number.isFinite(marginDb) && marginDb > 0 && noiseShare > 0 && noiseShare <= 1) {
+    specs.sunService = { ...common, criterion: 'service', marginDb, noiseShare }
+  }
+  return specs
+}
+
+// 旧快照只有时分秒，仍照原样保留。新快照分别转换起、峰、止三个时刻的 UTC / 北京日期。
+function sunReading(ms, offset, date, time) {
+  if (!Number.isFinite(ms)) return [date, time]
+  const iso = new Date(Math.round(ms / 1000) * 1000 + offset).toISOString()
+  return [iso.slice(0, 10), iso.slice(11, 19)]
+}
+
+function sunSummaryRow(d) {
+  const { startMs, peakMs, endMs } = d
+  const [date, startUTC] = sunReading(startMs, 0, d.date, d.startTimeUTC)
+  const [peakDate, peakUTC] = sunReading(peakMs, 0, d.peakDate || date, d.peakTimeUTC)
+  const [endDate, endUTC] = sunReading(endMs, 0, d.endDate || date, d.endTimeUTC)
+  const [dateBJT, startBJT] = sunReading(startMs, 28800000, d.dateBJT, d.startTimeBJT)
+  const [peakDateBJT, peakBJT] = sunReading(peakMs, 28800000, d.peakDateBJT || dateBJT, d.peakTimeBJT)
+  const [endDateBJT, endBJT] = sunReading(endMs, 28800000, d.endDateBJT || dateBJT, d.endTimeBJT)
+  return { date, peakDate, endDate, dateBJT, peakDateBJT, endDateBJT,
+    startMs, peakMs, endMs, startUTC, peakUTC, endUTC, startBJT, peakBJT, endBJT,
+    durationSec: d.durationSec, durationExactSec: d.durationExactSec ?? d.durationSec,
+    peakCNdeg: d.peakCNdeg, peakServiceDeg: d.peakServiceDeg,
+    f107: d.f107, solarTemp: d.solarTemp, thresholdDeg: d.thresholdDeg }
+}
+
+// 有效空季记 0，失败季保持缺失。按未取整总秒数累计，事件次数独立于触及的 UTC 日期数。
 export function sunOutageSummary(res) {
   const one = (r) => {
-    if (!r || r.error || !Array.isArray(r.dailyResults) || !r.dailyResults.length) return null
-    const rows = r.dailyResults.map((d) => ({
-      date: d.date, dateBJT: d.dateBJT,
-      startUTC: d.startTimeUTC, endUTC: d.endTimeUTC,
-      startBJT: d.startTimeBJT, endBJT: d.endTimeBJT,
-      durationSec: d.durationSec, peakCNdeg: d.peakCNdeg
-    }))
-    return { minutes: rows.reduce((n, d) => n + (num(d.durationSec) || 0), 0) / 60, days: rows.length, rows }
+    if (!r || r.error || !Array.isArray(r.dailyResults)) return null
+    const rows = r.dailyResults.map(sunSummaryRow)
+    const total = r.totalExactSec ?? rows.reduce((sum, row) => sum + Number(row.durationExactSec), 0)
+    const partial = ['partial', 'insufficient-range'].includes(r.status) || r.coverageDays < r.scanDays || r.partialDays > 0
+    return { minutes: total / 60, days: r.dayCount ?? r.totalDays ?? rows.length, eventCount: r.eventCount ?? rows.length,
+      status: r.status, partial, scanDays: r.scanDays, coverageDays: r.coverageDays ?? 0, partialDays: r.partialDays ?? 0,
+      model: r.model, rows }
   }
   const v = one(res && res.vernal), a = one(res && res.autumnal)
   return (v || a) ? { vernal: v, autumnal: a } : null
@@ -1356,14 +1443,24 @@ export function slaReportBlock(derived, rowSla, params, lang, fmt) {
     // label 与 sub 分开带走：sub 是「这一行说的是哪颗透明星」（端到端逐星一行）。
     // 逐链路明细里两者拼起来；总报告矩阵是【多条链共用一行】，只有各链的 sub 一致时才敢拼——
     // 链 1 的 settledBw:0 是中星 6D、链 2 的是另一颗，拼上就是给一行数据挂了个错名字。
+    const valueKind = r.adoptShown != null ? 'adopted'
+      : ['berTarget', 'blerTarget'].includes(r.key) ? 'target'
+        : r.ro || r.key === 'owd' ? 'estimate' : 'proposed'
+    const numeric = Number.isFinite(r.effective)
+    // 手工采纳值可能比建议值的展示位数更精细，打印时也要保留。
+    const adopted = Number.isFinite(r.adoptShown) ? Number(r.adoptShown.toPrecision(15)) : null
+    const value = adopted != null && adopted !== Number(r.effectiveText) ? String(adopted) : r.effectiveText
     out.push({
       key: r.key, group: r.group, groupLabel: group,
       label: en ? r.labelEn : r.label, sub: r.sub || '',
       basis: r.basisText,
       suggest: r.suggestText,
-      adopt: r.adopt === '' ? '' : r.effectiveText,
+      adopt: valueKind === 'adopted' ? value : '',
       // 总报告矩阵用的那一格：采用值优先，留空即建议值
-      value: r.effectiveText,
+      value,
+      valueKind,
+      rawValue: numeric ? r.effective * r.factor : null,
+      ...(r.qty && numeric ? { baseValue: r.effective, baseUnit: derived.items[r.key].unit, factor: r.factor } : {}),
       unit: r.unit
     })
   }

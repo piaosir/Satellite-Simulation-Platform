@@ -64,8 +64,8 @@ const shown = computed(() => (
 
 <style scoped>
 /* 三线表（booktabs）：题注下顶线、列头下栏目线、段末底线；行间无框线无底色填充，
-   小节/结论行（k-sub / k-kpi / k-margin）以细辅助线 + 加粗分层。字体继承工作台衬线栈
-   （TNR 数字字面等宽，右对齐天然成列），字号吃 --lb-fs（功能区「字号」组可调）。
+   小节/结论行（k-sub / k-kpi / k-margin）以细辅助线 + 加粗分层。字体继承工作台，
+   字号吃 --lb-fs（功能区「字号」组可调）。
    ※ 与 linkbudget/WaterfallTable.vue 为镜像文件，改动须手工同步。 */
 .wf { display: flex; flex-direction: column; gap: 12px; font-size: var(--lb-fs, 11px); }
 .wf-seg { border-bottom: 2px solid var(--lb-rule-strong); padding-bottom: 1px; }
@@ -83,14 +83,14 @@ const shown = computed(() => (
    一旦触到 min-content 就逐行不等宽、数值列排成锯齿；minmax 下限是定值，逐行必然对齐。
    标签仍放不下时靠 .wf-l 折行显示全，不再切字（原 1.4fr + 省略号会把长标签截成「Recommended P…」）。
    符号列 / 单位列 / 列距同样用 em（原 13px / 48px / 8px 写死：--lb-fs 调到 16 / 20 时单位列装不下「dBW/Hz」而溢出）。 */
-.wf-row.cols1 { grid-template-columns: 1.2em 1fr auto 4.4em; }
+.wf-row.cols1 { grid-template-columns: 1.2em minmax(0, 3fr) minmax(4.9em, 1fr) 4.4em; }
 .wf-row.cols2 { grid-template-columns: 1.2em minmax(0, 3fr) minmax(4.9em, 1fr) minmax(4.9em, 1fr) 4.4em; }
 .wf-row.cols3 { grid-template-columns: 1.2em minmax(0, 3fr) minmax(4.9em, 1fr) minmax(4.9em, 1fr) minmax(4.9em, 1fr) 4.4em; }
-.wf-sign { color: var(--text-faint); text-align: center; }
+.wf-sign { color: var(--text-faint); text-align: left; }
 /* 标签一律显示全：折行而非省略号（align-items:baseline → 数值与首行基线对齐，仍逐行可读）。
    break-word 兜底「ACI/ASI/XPI/IM」这类无空格长串。 */
 .wf-l { color: var(--text-muted); overflow-wrap: break-word; }
-.wf-c { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+.wf-c { text-align: left; color: var(--text); font-variant-numeric: tabular-nums; }
 .wf-u { color: var(--text-faint); font-size: calc(var(--lb-fs, 11px) - 1px); }
 
 /* 列头行（上行/下行/合计）：栏目线，无底色 */

@@ -27,26 +27,33 @@ function fmt(iso) {
   return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`
 }
 
+// 关窗再开（包括重新打开同一份配置）后，旧的清单和取档回包都不能交给新的对话框。
+let session = 0
 async function load() {
+  const token = ++session
   list.value = []; selId.value = null
-  if (!api || !props.cfgId) return
+  busy.value = false; loading.value = false
+  if (!props.open || !api || !props.cfgId) return
   loading.value = true
+  let r = null
   try {
-    const r = await api.store.listVersions(props.ns, props.cfgId)
-    list.value = Array.isArray(r) ? r : []
-  } catch (e) { list.value = [] }
+    r = await api.store.listVersions(props.ns, props.cfgId)
+  } catch (e) { /* 无清单 */ }
+  if (token !== session) return
+  list.value = Array.isArray(r) ? r : []
   loading.value = false
   if (list.value.length) selId.value = list.value[0].id
 }
 const close = () => emit('update:open', false)
 async function act(kind) {
   const v = list.value.find((x) => x.id === selId.value)
-  if (!v || busy.value || !api) return
+  if (!v || busy.value || !api || !props.open) return
+  const token = session, cfgId = props.cfgId
   busy.value = true
   try {
-    const full = await api.store.getVersion(props.ns, props.cfgId, v.id)
-    if (full && full.state) emit(kind, { state: full.state, t: v.t, kind: v.kind })
-  } catch (e) { /* 取不到就不动 */ } finally { busy.value = false }
+    const full = await api.store.getVersion(props.ns, cfgId, v.id)
+    if (token === session && full?.state) emit(kind, { cfgId, state: full.state, t: v.t, kind: v.kind })
+  } catch (e) { /* 取不到就不动 */ } finally { if (token === session) busy.value = false }
 }
 function onRowKey(e) {
   const i = list.value.findIndex((x) => x.id === selId.value)
@@ -57,7 +64,7 @@ function onRowKey(e) {
   } else if (e.key === 'Enter') { act('restore'); e.preventDefault() }
 }
 // 外壳是 AppDialog（Esc / 关闭钮关、点遮罩不关、打开聚焦版本列表）
-watch(() => props.open, (v) => { if (v) load() }, { immediate: true })
+watch(() => [props.open, props.ns, props.cfgId], load, { immediate: true })
 </script>
 
 <template>

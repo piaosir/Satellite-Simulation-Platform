@@ -149,18 +149,7 @@ export function useLbReport(o) {
       if (!total) { o.setError(en ? 'Nothing to report' : '没有可报告的链路'); return }
       const calc = o.calc(lang)
 
-      let figures = {}
-      const missing = []
-      if (opts.withFigures) {
-        figures = await harvestFigures(flat, (i, l) => {
-          dlg.progress = {
-            text: (en ? 'Rendering figures: ' : '取图：') + (l ? (l.txName || '') + ' → ' + (l.rxName || '') : ''),
-            done: i, total
-          }
-        }, missing, lang)
-      }
-      dlg.progress = { text: en ? 'Laying out and writing files…' : '排版与写盘…', done: total, total }
-
+      // 先固定每条链路的有效输入、结果与章节归属。跨模块取图会临时改变工作台选区。
       // 「计算设置」块：求解策略随载波逐链路而定（o.calcFor），故逐条各出各的；
       // 未提供 calcFor 的窗口沿用全批次同一份。
       const cbOf = (l) => (o.calcFor ? calcBlock(Object.assign({}, calc, o.calcFor(l, lang)), lang) : calcBlock(calc, lang))
@@ -195,12 +184,14 @@ export function useLbReport(o) {
             no: i + 1, rowId: l.rowId, txName: l.txName, rxName: l.rxName,
             ok: !!l.ok, error: l.error || '',
             data: l.data ? JSON.parse(JSON.stringify(l.data)) : null,
+            effectiveInputs: l.effectiveInputs ? JSON.parse(JSON.stringify(l.effectiveInputs)) : null,
+            solveMode: p?.opt?.mode || '',
             inputs,
             sla: slaOf(l),
             // 载波身份（总报告「逐参数对照」头两行）：各窗只交出这条链路用的载波表单（端到端逐段一份），
             // 「标准」名在 lbReport.carrierIdentity 统一解析；「调制编码」主进程直接取引擎回显，不从这里走
             carrier: o.carrierOf ? carrierIdentity(o.carrierOf(l), o.basebandOpts ? o.basebandOpts() : null, lang) : null,
-            figures: (figures[i] || []).map((f) => ({ title: f.title, dataUrl: f.dataUrl }))
+            figures: []
           }
           if (o.sections) base.sec = si
           // 各体制特有的附加料（NGSO 平台几何 / 再生式星间几何 + 站址），供「几何关系」sheet 用
@@ -211,6 +202,19 @@ export function useLbReport(o) {
         })
       })
 
+      const missing = []
+      if (opts.withFigures) {
+        const figures = await harvestFigures(flat, (i, l) => {
+          dlg.progress = {
+            text: (en ? 'Rendering figures: ' : '取图：') + (l ? (l.txName || '') + ' → ' + (l.rxName || '') : ''),
+            done: i, total
+          }
+        }, missing, lang)
+        model.links.forEach((link, i) => {
+          link.figures = (figures[i] || []).map((f) => ({ title: f.title, dataUrl: f.dataUrl }))
+        })
+      }
+      dlg.progress = { text: en ? 'Laying out and writing files…' : '排版与写盘…', done: total, total }
       const r = await api.report.exportReport({ model, formats: opts.formats, defaultName: o.defaultName(en) })
       if (r && r.ok) {
         // 缺图不算失败（文件已写出），但不能当没发生：并进同一句回执，「打开 · 在文件夹中显示」照留
@@ -269,8 +273,9 @@ export function useLbReport(o) {
         //   那一步挡死，引用标准表从此永远缺 EN 302 307 与 3GPP（四窗都没注入过判定器）。
         ...(o.slaHasDvb ? { hasDvb: !!o.slaHasDvb() } : {}),
         ...(o.slaHasNtn ? { hasNtn: !!o.slaHasNtn() } : {}),
-        links: flat.map(({ l }, i) => localizeReportLinkDiagnostics(Object.assign({
+        links: flat.map(({ l, s }, i) => localizeReportLinkDiagnostics(Object.assign({
           no: i + 1, rowId: l.rowId, txName: l.txName, rxName: l.rxName,
+          regenMode: s.regenMode,
           ok: !!l.ok, error: l.error || '',
           data: l.data ? JSON.parse(JSON.stringify(l.data)) : null,
           sla: o.slaFor ? o.slaFor(l, lang) : null

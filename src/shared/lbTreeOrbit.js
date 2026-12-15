@@ -55,7 +55,7 @@ const DRIFT_TOL = { altKm: (a) => 1e-3 * (6378.137 + Math.abs(a)), ecc: () => 1e
 export function scenarioEpochPatch(spec, customSats) {
   if (!spec || typeof spec !== 'object' || spec.type !== 'elements' || spec.noradId == null || spec.noradId === '' || !Array.isArray(customSats)) return null
   const id = String(spec.noradId)
-  const rec = customSats.find((r) => r && r.orbitType === 'elements' && String(r.noradId) === id)
+  const rec = customSats.find((r) => r && r.orbitType === 'elements' && String(r.noradId) === id && (!spec.ccRef || spec.ccRef === r.ccRef))
   if (!rec || !rec.elements || !rec.epoch || rec.epoch === spec.epoch) return null
   const fr = rec.epochFrame
   for (const k of EL_KEYS) {

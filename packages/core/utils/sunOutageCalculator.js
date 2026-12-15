@@ -1,76 +1,8 @@
 /**
- * 日凌（Sun Outage）计算器 v5
- * 第一性原理 ECEF 向量法 + 物理恶化门限定窗
- *
- * 几何（v4 原样保留，峰值时刻由它决定）：
- * - 地球站位置：WGS84 大地坐标 → ECEF
- * - GEO 卫星位置：轨道经度 → ECEF
- * - 太阳方向：太阳 RA/Dec (TT) + GAST (UT) → ECEF 单位向量
- * - 角间距：两个方向向量的点积取反余弦
- * - 无 Az/El 中间步骤，无坐标系混用风险
- *
- * 定窗判据（v5 重写）：v4 用几何锥角（半波束宽+太阳视半径，且波束宽取 ~107λ/D
- * 的经验放大值）——判据不物理，中断时长无法对标验证。v5 改为 C/N 恶化门限：
- *   θ_B  = 70λ/D（真实 3dB 波束宽）
- *   ΔT(θ) = T_sun · K(θ)   K = 太阳均匀盘 × 高斯主瓣的精确卷积（v5.1）
- *     轴上闭式：K(0) = 1 − exp(−ln2·θ_d²/θ_B²)（θ_d 当日太阳视直径；
- *               小口径极限 → (θ_d/θ_B)²·ln2 级填充因子；大口径极限 → 1 封顶）
- *     离轴：K(θ) = 2a·e^{−aθ²}∫₀^{θ_d/2} r·e^{−ar²}·I₀(2arθ)dr，a=4ln2/θ_B²
- *           （Simpson + 指数缩放 I₀，θ=0 时与闭式解一致，用作自检）
- *   D(θ) = 10·lg(1 + ΔT(θ)/T_sys)          C/N 恶化 dB
- *   窗口 = { t : D(θ(t)) ≥ D_th }，D_th 用户可选（默认 1 dB，行业预报惯例口径）
- * D 对 θ 单调递减 → 逐日二分反解门限角 θ_th，交给通用事件求根器精炼边界。
- *
- * 太阳亮温 T_sun（v5.1，替代按频段写死的静态值）：
- *   锚点用每日实测太阳射电流量指数 F10.7（2.8GHz 全日面流量，1 sfu=1e-22 W/m²/Hz，
- *   NOAA SWPC 发布）：T_b(2.8) = S·λ²/(2k·Ω_d)，Ω_d 取当日太阳视直径的立体角——
- *   与耦合计算共用同一盘径，小源区流量守恒（盘径选取误差自相抵消）。
- *   频谱外推：T_b(f) = 6000 + (T_b(2.8) − 6000)·(2.8/f)^1.8，光球层floor 6000K，
- *   指数 1.8 拟合公开静太阳测量（10.7GHz≈1e4 K、5GHz≈2e4 K、30GHz+→光球层），
- *   适用 3~50 GHz。F10.7 默认 120（周期均值；深谷~70，峰年可达 200+）。
- *   仍可传 solarTemp 直接覆盖（如需对齐第三方工具口径）。
- *   ★ v5.3 起这一套整体降为 legacy 档（solarTempLegacy，一个数字都没改），缺省档见下。
- *
- * 太阳亮温 T_sun（v5.3，缺省档 solarModel:'norp'）：
- *   病灶：v5.1 的 (2.8/f)^1.8 单一谱指数对 3~40 GHz 太陡 —— 与野边山逐日实测比（F10.7=120），
- *   3.75 GHz 偏高 9%、Ku 12.5 GHz 偏低 19%、Ka 19.45 GHz 偏低 23%、Q 40 GHz 偏低 27%；
- *   且 F10.7 恒取 120 与真实太阳活动无关（谷底~70、峰年 200+，同一副天线峰值恶化差 2 dB 量级）。
- *   改法：不再由单一锚点外推，而是【逐频各自对 F10.7 回归】——
- *     野边山射电偏振计（NoRP，国立天文台）1 / 2 / 3.75 / 9.4 / 17 GHz 逐日总流量，
- *     与 DRAO Penticton F10.7 逐日观测值按日期配对（2004-10 ~ 2026-07，7325 天），
- *     逐频稳健线性回归 S_f = a_f + b_f·F10.7（3σ 剔野点迭代 5 轮）→ SOLAR_ANCHORS。
- *     2.8 GHz 是 F10.7 自身，恒等锚点（a=0, b=1）。锚点之间按 log S – log f 线性插值。
- *   17 GHz 以上没有逐日数据：静日谱用 NoRP 自己的绝对标定常量锚定（手册 man_v04e §2：
- *     35 / 80 GHz 的流量刻度即固定为 2400 / 9000 sfu 这两个静日值），换算成光学盘亮温
- *     9 378 K / 6 731 K，与文献静太阳 8 mm ≈ 8 500~9 500 K、3.7 mm ≈ 6 500~7 500 K 相符；
- *     80 GHz 以上按光球层 floor 6000 K 收敛（T_q(f) = 6000 + 731·80/f）。活动增量在 17 GHz
- *     以上按【流量恒定】ΔS = b₁₇·(F − F_QUIET)（活动区自由-自由辐射平谱，回旋共振分量 20 GHz
- *     以上消失），换成亮温即 ∝ f⁻²，35 GHz 处峰年也只有 +2.6%。
- *   Ω_d 仍取【当日】光学盘，S 是「地球处观测流量」，两者随日地距离同比变化 —— 口径自洽，
- *     不做 1 AU 归算（>80 GHz 那一段由 T_q 反算流量时用 1 AU 盘，与 T_q 的定义域一致）。
- *   F10.7 由调用方（IPC 层）按目标日期从 NOAA SWPC 查好传进来（params.f107 / f107Meta）——
- *     引擎不碰文件系统、不联网；查不到时才落到 F107_DEFAULT = 120。
- *   精度：拟合残差 3.75 GHz σ≈2.5%、9.4 GHz 2.4%、17 GHz 2%；17 GHz 以上是锚定外推，
- *     Ka ±10%、Q ±15%。RSTN 四个独立台站交叉验证（2695/4995/8800/15400 MHz）偏差 ≤ 5%。
- *   legacy 档（solarModel:'legacy'）保留 v5.1 整套，一个数字都没改 —— 金标准
- *     test/sunOutage.test.mjs 与任何要「与改前逐位一致」的场合走它。
- *
- * v5.2：星历档与纯几何档
- * - 星历档（params.orbit）：卫星位置不再当成理想静止轨道的常量，而是经 utils/orbitSource.js
- *   的轨道源逐时刻取（SGP4/SDP4，含倾角、偏心率与漂移；不含轨道保持机动）。引擎只吃 ECEF，
- *   不建 satrec、不做坐标系转换——外部星历（.e / OEM / SP3）将来只是换一种轨道源实现。
- *   ★ 不逐秒 propagate：与 daySun 同一条原则，改为两级采样 + 日内线性插值——
- *     粗表 10 min（145 点/天）只用于「当天有没有星历」与逐日赤纬预筛；
- *     细表 60 s（1441 点/天）供事件求根逐秒取值。倾角 15° 的 GSO 在 60 s 内的弦垂 ≈ 9 m，
- *     从 38 000 km 外看 ≈ 1.4e-5°，远小于求根容差 0.5 s 对应的太阳位移 ≈ 0.002°。
- *   逐日预筛 margin = 0.05°（插值余量，与定轨档同）+ inclDeg·(2π/1436.07)·5：星下点赤纬
- *     δ = i·sin u、du/dt = 2π/P，10 min 粗采样两点之间赤纬最多走这么多，不留就会漏筛事件日。
- *   轨迹表按 (轨道, 日) 记忆化，经 ctx.satTrack 在一批站之间共用——轨迹与站无关，一颗星一季只算一次。
- * - 纯几何档（params.criterion = 'geometric'）：门限角 θ_th ≡ θ_3dB = 70λ/D（全宽，不加太阳视半径），
- *   窗口 = { t : θ(t) ≤ θ_3dB }。峰值恶化 dB 仍按上面的物理模型算出——它是物理量，与定窗判据无关。
- * - 定轨档（params.satLon）的计算路径逐位不变：satU 仍是常量，新增分支一律走 if (orbit)。
+ * 地面日凌与星侧太阳侵入共用的 VSOP87、章动和射电内核。
+ * 地面路径见 sunAstronomy / sunRadio / sunWindows，地心 API 保留星侧视差语义。
+ * legacyCalculation 仅用于旧版定轨金标准；solarModel:'legacy' 只切换亮温谱。
  */
-
 var findWindows = require('./eventWindows.js').findWindows;
 var orbitSourceMod = require('./orbitSource.js');
 
@@ -79,7 +11,6 @@ const RAD = PI / 180;
 const DEG = 180 / PI;
 const SECONDS_PER_DAY = 86400;
 const JD_SEC = 1 / 86400;
-const JD_MIN = 1 / 1440;
 
 // WGS84 椭球
 const A_WGS = 6378.137;                          // 赤道半径 km
@@ -325,17 +256,23 @@ function _nutation(T) {
 }
 
 /* ── 太阳视位置主函数 ── */
-function solarPosition(jde) {
+function solarPosition(jde, earthSeries) {
   var T = (jde - 2451545.0) / 36525;
   var tau = T / 10;
   var t2 = tau*tau, t3 = t2*tau, t4 = t3*tau, t5 = t4*tau;
 
   // 地球日心坐标 (弧度, 弧度, AU)
-  var L = (_vS(_L0,tau) + tau*_vS(_L1,tau) + t2*_vS(_L2,tau)
-         + t3*_vS(_L3,tau) + t4*_vS(_L4,tau) + t5*_vS(_L5,tau)) / 1e8;
-  var B = (_vS(_B0,tau) + tau*_vS(_B1,tau)) / 1e8;
-  var R = (_vS(_R0,tau) + tau*_vS(_R1,tau) + t2*_vS(_R2,tau)
-         + t3*_vS(_R3,tau) + t4*_vS(_R4,tau)) / 1e8;
+  var L, B, R;
+  if (earthSeries) {
+    // 地面日凌采用更完整的 VSOP87D 地球级数；星侧及历史档仍用原截断式。
+    [L, B, R] = earthSeries(tau);
+  } else {
+    L = (_vS(_L0,tau) + tau*_vS(_L1,tau) + t2*_vS(_L2,tau)
+       + t3*_vS(_L3,tau) + t4*_vS(_L4,tau) + t5*_vS(_L5,tau)) / 1e8;
+    B = (_vS(_B0,tau) + tau*_vS(_B1,tau)) / 1e8;
+    R = (_vS(_R0,tau) + tau*_vS(_R1,tau) + t2*_vS(_R2,tau)
+       + t3*_vS(_R3,tau) + t4*_vS(_R4,tau)) / 1e8;
+  }
 
   // 日心 → 地心
   var geoL = ((L + PI) % (2*PI) + 2*PI) % (2*PI);
@@ -395,13 +332,12 @@ function gmst(jdUT) {
  * ============================================================ */
 
 /** 地球站 WGS84 → ECEF (km) */
-function stnXYZ(latD, lonD) {
+function stnXYZ(latD, lonD, altitudeM = 0) {
   var la = latD * RAD, lo = lonD * RAD;
   var sl = Math.sin(la), cl = Math.cos(la);
   var N = A_WGS / Math.sqrt(1 - E2_WGS * sl * sl);
-  return [N * cl * Math.cos(lo),
-          N * cl * Math.sin(lo),
-          N * (1 - E2_WGS) * sl];
+  const h = altitudeM / 1000;
+  return [(N + h) * cl * Math.cos(lo), (N + h) * cl * Math.sin(lo), (N * (1 - E2_WGS) + h) * sl];
 }
 
 /** GEO 卫星 → ECEF (km) */
@@ -546,243 +482,20 @@ function sepAtSec(day, sec, satU, latD, lonD) {
  * 恶化模型（v5.1：精确盘卷积 + F10.7 太阳亮温）
  * ============================================================ */
 
-var LN2_4 = 4 * Math.LN2;
-var KB = 1.380649e-23;      // 玻尔兹曼常数 J/K（SI 定义值）
-var SFU = 1e-22;            // 1 sfu = 1e-22 W/m²/Hz
-var F_REF = 2.8;            // F10.7 测量频率 GHz（10.7cm）
-var T_FLOOR = 6000;         // 光球层亮温 floor K（高频极限）
-var SPEC_ALPHA = 1.8;       // 频谱指数：拟合公开静太阳测量（10.7GHz≈1e4K、5GHz≈2e4K），适用 3~50GHz
-var F107_DEFAULT = 120;     // F10.7 默认值（太阳周期长期均值；深谷≈70，峰年可达 200+）
+const radioModule = require('./sunRadio.js')
+const { solarTempLegacy, solarTempAt, solarFluxAt, couplingAt, degradationAt, outageModel } = radioModule
+const { createSunAstronomy } = require('./sunAstronomy.js')
+const astronomy = createSunAstronomy({ solarPosition, gmst, deltaT })
+const windows = require('./sunWindows.js')
+const F107_DEFAULT = 120
+const SUN_DIAM_1AU = 0.53312
 
-/** I₀(x)·e^{−x}（Abramowitz & Stegun 9.8.1/9.8.2 多项式近似，指数缩放防溢出） */
-function i0e(x) {
-  var ax = Math.abs(x);
-  if (ax < 3.75) {
-    var t = x / 3.75; t *= t;
-    var I0 = 1 + t * (3.5156229 + t * (3.0899424 + t * (1.2067492 + t * (0.2659732 + t * (0.0360768 + t * 0.0045813)))));
-    return I0 * Math.exp(-ax);
-  }
-  var u = 3.75 / ax;
-  return (0.39894228 + u * (0.01328592 + u * (0.00225319 + u * (-0.00157565 + u * (0.00916281 + u * (-0.02057706 + u * (0.02635537 + u * (-0.01647633 + u * 0.00392377)))))))) / Math.sqrt(ax);
-}
-
-/**
- * 偏轴 θ 处「太阳均匀盘 × 高斯主瓣」的精确耦合系数 K(θ)∈(0,1)：
- *   K(θ) = 2a·∫₀^{θd/2} r·exp(−a(r−θ)²)·[I₀(2arθ)e^{−2arθ}] dr，a = 4ln2/θ_B²
- * θ=0 有闭式 1−exp(−a·(θd/2)²)（积分退化，兼作数值实现的自检基准）。
- * Simpson 48 段对这种光滑核精度远超需求（<1e-6 相对误差）。
- */
-function couplingAt(thetaDeg, thetaB, thetaD) {
-  var a = LN2_4 / (thetaB * thetaB);
-  var rd = thetaD / 2;
-  if (thetaDeg === 0) return 1 - Math.exp(-a * rd * rd);
-  var n = 48, h = rd / n, s = 0;
-  for (var i = 0; i <= n; i++) {
-    var r = i * h;
-    var d = r - thetaDeg;
-    var v = r * Math.exp(-a * d * d) * i0e(2 * a * r * thetaDeg);
-    s += (i === 0 || i === n) ? v : (i % 2 ? 4 * v : 2 * v);
-  }
-  return 2 * a * s * h / 3;
-}
-
-/**
- * 太阳亮温 K（全日面均匀盘等效）· v5.1 原式，v5.3 起降为 legacy 档：
- *   T_b(2.8GHz) = F10.7·sfu·λ²/(2k·Ω_d) —— 由当日太阳视直径的立体角换算，
- *   与耦合计算共用同一盘径 → 小源区 ΔT∝流量，盘径选取误差自相抵消；
- *   T_b(f) = 6000 + (T_b(2.8)−6000)·(2.8/f)^1.8 谱外推。
- * ★ 一个数字都不许改：金标准与「与改前逐位一致」的场合靠它。
- */
-function solarTempLegacy(freqGHz, f107, sunDiamDeg) {
-  var th = sunDiamDeg * RAD;
-  var omega = Math.PI / 4 * th * th;                 // 均匀盘立体角 sr
-  var lam = 0.299792458 / F_REF;                     // 2.8GHz 波长 m
-  var t28 = f107 * SFU * lam * lam / (2 * KB * omega);
-  return T_FLOOR + Math.max(0, t28 - T_FLOOR) * Math.pow(F_REF / freqGHz, SPEC_ALPHA);
-}
-
-/* ------------------------------------------------------------
- * v5.3 缺省档：野边山（NoRP）1~17 GHz 逐日流量对 F10.7 的回归谱
- * 系数为终值，出处 docs/research/solar-flux-fit/（fit.mjs / coef.json），别重新拟合。
- * ---------------------------------------------------------- */
-// S_f(F) = a_f + b_f·F（sfu；F 为 DRAO 观测的 F10.7）。2.8 GHz 即 F10.7 自身，恒等锚点。
-var SOLAR_ANCHORS = [
-  { f: 1.0,  a: -1.979,   b: 0.70334 },
-  { f: 2.0,  a: -10.643,  b: 0.94073 },
-  { f: 2.8,  a: 0,        b: 1       },
-  { f: 3.75, a: 17.318,   b: 0.88345 },
-  { f: 9.4,  a: 210.379,  b: 0.68094 },
-  { f: 17.0, a: 592.284,  b: 0.45292 }
-];
-var F_QUIET = 67;                 // 静日 F10.7（太阳周谷底典型值）
-var B_HIGH = 0.45292;             // 17 GHz 以上的活动增量斜率：沿用 17 GHz 的 b（流量恒定外推）
-var SUN_DIAM_1AU = 2 * 0.26656;   // 1 AU 处太阳视直径 °（959.63″ 视半径的两倍，与扫描里同一常量）
-var OMEGA_1AU = Math.PI / 4 * (SUN_DIAM_1AU * RAD) * (SUN_DIAM_1AU * RAD);   // 1 AU 光学盘立体角 sr
-// 静日谱在 17 / 35 / 80 GHz 的三个锚（35 / 80 来自 NoRP 手册 man_v04e §2 的绝对标定常量）
-var S_Q_HIGH = [
-  { f: 17, s: SOLAR_ANCHORS[5].a + SOLAR_ANCHORS[5].b * F_QUIET },
-  { f: 35, s: 2400 },
-  { f: 80, s: 9000 }
-];
-var T_Q_80 = 9000 * SFU * (0.299792458 / 80) * (0.299792458 / 80) / (2 * KB * OMEGA_1AU);   // ≈ 6731 K
-
-/** 两个锚点之间按 log S – log f 线性插值 */
-function logInterp(f, f1, s1, f2, s2) {
-  var t = Math.log(f / f1) / Math.log(f2 / f1);
-  return Math.exp(Math.log(s1) + t * (Math.log(s2) - Math.log(s1)));
-}
-
-/**
- * 太阳全日面射电流量 S(f, F10.7)，单位 sfu。
- * f ≤ 17 GHz：逐频回归锚点（S = a + b·F）之间 log-log 插值；f < 1 GHz 取 1 GHz 锚点值。
- * f > 17 GHz：静日谱 S_q(f)（≤80 GHz 走 35 / 80 两个标定锚，>80 GHz 由 T_q(f) 反算）
- *             + 活动增量 b₁₇·(F − F_QUIET)（流量恒定，换成亮温即 ∝ f⁻²）。
- */
-function solarFluxAt(fGHz, f107) {
-  var F = Number(f107);
-  if (!(F > 0)) F = F107_DEFAULT;
-  var f = Number(fGHz);
-  if (!(f > 0)) f = F_REF;
-  var sOf = function (k) { return SOLAR_ANCHORS[k].a + SOLAR_ANCHORS[k].b * F; };
-  var last = SOLAR_ANCHORS.length - 1;
-  if (f <= SOLAR_ANCHORS[0].f) return Math.max(0, sOf(0));          // 1 GHz 以下：取 1 GHz 锚点值
-  if (f <= SOLAR_ANCHORS[last].f) {
-    for (var i = 1; i <= last; i++) {
-      if (f <= SOLAR_ANCHORS[i].f) {
-        return Math.max(0, logInterp(f, SOLAR_ANCHORS[i - 1].f, Math.max(1e-6, sOf(i - 1)),
-                                        SOLAR_ANCHORS[i].f,     Math.max(1e-6, sOf(i))));
-      }
-    }
-  }
-  var sq;
-  if (f <= S_Q_HIGH[2].f) {
-    var j = f <= S_Q_HIGH[1].f ? 1 : 2;
-    sq = logInterp(f, S_Q_HIGH[j - 1].f, S_Q_HIGH[j - 1].s, S_Q_HIGH[j].f, S_Q_HIGH[j].s);
-  } else {
-    // 80 GHz 以上：静日亮温向光球层 floor 收敛 → 反算成流量（1 AU 盘，与 T_q 的定义域一致）
-    var lamQ = 0.299792458 / f;
-    var tq = T_FLOOR + (T_Q_80 - T_FLOOR) * (S_Q_HIGH[2].f / f);
-    sq = tq * 2 * KB * OMEGA_1AU / (lamQ * lamQ * SFU);
-  }
-  return Math.max(0, sq + B_HIGH * (F - F_QUIET));
-}
-
-/**
- * 太阳亮温 K（全日面均匀盘等效）：T_b = S(f, F10.7)·sfu·λ²/(2k·Ω_d)。
- * Ω_d 取【当日】太阳视直径的立体角，与耦合计算共用同一盘径（小源区流量守恒，盘径误差自相抵消）。
- * model：'legacy' 走 v5.1 原式（逐位不变），其余一律 v5.3 回归谱。
- */
-function solarTempAt(freqGHz, f107, sunDiamDeg, model) {
-  if (model === 'legacy') return solarTempLegacy(freqGHz, f107, sunDiamDeg);
-  var th = sunDiamDeg * RAD;
-  var omega = Math.PI / 4 * th * th;                 // 当日均匀盘立体角 sr
-  var lam = 0.299792458 / freqGHz;                   // 观测频率波长 m
-  return solarFluxAt(freqGHz, f107) * SFU * lam * lam / (2 * KB * omega);
-}
-
-/**
- * 按当日太阳视半径构建恶化模型。
- * @returns { thetaB 3dB波束宽°, thetaD 太阳视直径°, Tb 太阳亮温K,
- *            dTmax 主轴对准温升K, dTth 门限温升K, thetaTh 门限角°(≤0 表示当日峰值恶化不足门限) }
- */
-function outageModel(freqGHz, diameterM, sysTemp, solarTemp, degThresholdDb, sunRadDeg, criterion) {
-  var thetaB = 20.98547 / (freqGHz * diameterM);   // 70λ/D（λ=0.2998/f m）
-  var thetaD = 2 * sunRadDeg;
-  var dTmax = solarTemp * couplingAt(0, thetaB, thetaD);
-  var dTth = sysTemp * (Math.pow(10, degThresholdDb / 10) - 1);
-  var thetaTh = -1;
-  if (criterion === 'geometric') {
-    // 纯几何档：门限角恒等于 3dB 波束宽（全宽），与噪温、恶化门限无关——恒 > 0，天天有窗口
-    thetaTh = thetaB;
-  } else if (dTth < dTmax) {
-    // K(θ) 单调递减 → 二分反解门限角；上界处 K 已高斯衰减到远低于任何门限
-    var lo = 0, hi = 6 * thetaB + thetaD;
-    while (hi - lo > 1e-5) {
-      var mid = (lo + hi) / 2;
-      if (solarTemp * couplingAt(mid, thetaB, thetaD) > dTth) lo = mid; else hi = mid;
-    }
-    thetaTh = (lo + hi) / 2;
-  }
-  return { thetaB: thetaB, thetaD: thetaD, Tb: solarTemp, dTmax: dTmax, dTth: dTth, thetaTh: thetaTh };
-}
-
-/** 偏轴角 sep(°) 处的 C/N 恶化 (dB) */
-function degradationAt(sepDeg, model, sysTemp) {
-  var dT = model.Tb * couplingAt(sepDeg, model.thetaB, model.thetaD);
-  return 10 * Math.log10(1 + dT / sysTemp);
-}
-
-/* ============================================================
- * 卫星轨迹表（星历档）—— 两级采样 + 日内线性插值，见头注 v5.2
- * ============================================================ */
-
-function makeSatTrack(src) {
-  var coarseCache = new Map(), fineCache = new Map();
-  function sample(dayJD, n, stepSec) {
-    var arr = new Float64Array((n + 1) * 3);
-    var base = orbitSourceMod.jdToMs(dayJD);
-    for (var i = 0; i <= n; i++) {
-      var p = src.posEcefKm(base + i * stepSec * 1000);
-      if (!p) return null;                     // 区间外 / 传播失败 → 整天记为「无星历」
-      arr[i * 3] = p[0]; arr[i * 3 + 1] = p[1]; arr[i * 3 + 2] = p[2];
-    }
-    return arr;
-  }
-  function memo(cache, dayJD, n, stepSec) {
-    var k = Math.round(dayJD * 2);             // dayJD 恒为 X.5（UT 零时），×2 取整即唯一键
-    if (!cache.has(k)) cache.set(k, sample(dayJD, n, stepSec));
-    return cache.get(k);
-  }
-  return {
-    coarse: function (dayJD) { return memo(coarseCache, dayJD, 144, 600); },   // 10 min × 145 点
-    fine:   function (dayJD) { return memo(fineCache, dayJD, 1440, 60); }      // 60 s × 1441 点
-  };
-}
-
-// 轨迹与地球站无关：一批站共用 ctx.satTrack（键 = 轨道 spec 串），一颗星一季只采样一次。
-function satTrackFor(src, ctx, orbit) {
-  var store = ctx && ctx.satTrack;
-  if (!store || typeof store.get !== 'function') return makeSatTrack(src);
-  var key = JSON.stringify(orbit);
-  var t = store.get(key);
-  if (!t) { t = makeSatTrack(src); store.set(key, t); }
-  return t;
-}
-
-/** 采样表里「站→星」单位向量的赤纬区间（°）——绕极轴旋转不改变赤纬差，逐日预筛用 */
-function decRange(arr, stn) {
-  var lo = 91, hi = -91, n = arr.length / 3;
-  for (var i = 0; i < n; i++) {
-    var dx = arr[i * 3] - stn[0], dy = arr[i * 3 + 1] - stn[1], dz = arr[i * 3 + 2] - stn[2];
-    var dc = Math.asin(Math.max(-1, Math.min(1, dz / Math.sqrt(dx * dx + dy * dy + dz * dz)))) * DEG;
-    if (dc < lo) lo = dc;
-    if (dc > hi) hi = dc;
-  }
-  return [lo, hi];
-}
-
-/** 60 s 细表按秒线性插值 → 站→星单位向量（★ 星历档逐秒取值的唯一出口，不逐秒 propagate） */
-function satUAt(arr, stn, sec) {
-  var x = sec / 60;
-  var i0 = Math.floor(x);
-  if (i0 < 0) i0 = 0; else if (i0 > 1439) i0 = 1439;
-  var fr = x - i0, a = i0 * 3, b = a + 3;
-  var dx = arr[a] + (arr[b] - arr[a]) * fr - stn[0];
-  var dy = arr[a + 1] + (arr[b + 1] - arr[a + 1]) * fr - stn[1];
-  var dz = arr[a + 2] + (arr[b + 2] - arr[a + 2]) * fr - stn[2];
-  var r = Math.sqrt(dx * dx + dy * dy + dz * dz);
-  return [dx / r, dy / r, dz / r];
-}
-
-/* ============================================================
- * 主入口
- * ============================================================ */
-function calculateSunOutage(params, ctx) {
+// 仅供历史定轨时间表复算。保留旧版日界、地心方向与求窗精度。
+function historicalSlot(params) {
   var lat = params.lat, lon = params.lon, satLon = params.satLon;
   var diameter = params.diameter, year = params.year;
   var season = params.season, band = params.band;
   var customFreq = params.customFreq;
-  // v5.2：星历档（给了 orbit 就走星历，satLon 让位）与纯几何判据
   var orbit = params.orbit || null;
   var criterion = params.criterion === 'geometric' ? 'geometric' : 'degradation';
 
@@ -810,46 +523,11 @@ function calculateSunOutage(params, ctx) {
 
   // ECEF 常量（不随时间变化）
   var stn = stnXYZ(lat, lon);
-  var satU = null, ae = null, src = null, track = null;
-  var satLonEff = null, preMargin = 0.05, ephemSpan = null;
+  var satU = null, ae = null;
+  var satLonEff = null, ephemSpan = null;
   var satMeta = { noradId: null, epoch: null, epochAgeDays: null, inclDeg: 0 };
 
-  if (orbit) {
-    // 星历档：位置随时刻变，交给轨道源（utils/orbitSource.js）；引擎只吃 ECEF
-    try { src = (ctx && ctx.orbitSource) || orbitSourceMod.orbitSource(orbit); }
-    catch (e) { return { error: true, message: (e && e.message) || '轨道源建立失败' }; }
-    var sm = src.summary || {};
-    if (!(Math.abs(sm.periodMin - T_SIDEREAL_MIN) <= GSO_PERIOD_TOL_MIN)) {
-      return { error: true, message: '非地球同步轨道，日凌预报只支持 GSO' };
-    }
-    track = satTrackFor(src, ctx, orbit);
-    preMargin = 0.05 + Math.abs(Number(sm.inclDeg) || 0) * (2 * PI / T_SIDEREAL_MIN) * 5;
-    ephemSpan = src.span
-      ? { start: new Date(src.span.startMs).toISOString(), end: new Date(src.span.endMs).toISOString() }
-      : null;
-    satMeta.noradId = orbit.noradId != null ? String(orbit.noradId) : null;
-    satMeta.epoch = sm.epochIso || null;
-    satMeta.inclDeg = Number((Number(sm.inclDeg) || 0).toFixed(4));
-    if (sm.epochIso) {
-      var epJD = orbitSourceMod.msToJd(Date.parse(sm.epochIso));
-      if (isFinite(epJD)) satMeta.epochAgeDays = Number((eqDayJD + 0.5 - epJD).toFixed(2));
-    }
-    // 汇总量（方位 / 仰角 / 星下点经度）取分点日正午（UT）那一拍；短期星历不覆盖分点日时
-    // 向两边找最近的有星历的一天，别为了一个汇总读数把整季算不出来。
-    var refMs = null, pRef = null;
-    for (var dd = 0; dd <= 30 && !pRef; dd++) {
-      var cand = dd === 0 ? [0] : [dd, -dd];
-      for (var ci = 0; ci < cand.length && !pRef; ci++) {
-        var m0 = orbitSourceMod.jdToMs(eqDayJD + cand[ci] + 0.5);
-        var p0 = src.posEcefKm(m0);
-        if (p0) { refMs = m0; pRef = p0; }
-      }
-    }
-    if (!pRef) return { error: true, message: '星历未覆盖日凌扫描区间，无法计算' };
-    ae = satAzElECEF(stn, pRef, lat, lon);
-    var lonRef = src.lonAt(refMs);
-    satLonEff = isFinite(lonRef) ? Number(lonRef.toFixed(3)) : null;
-  } else {
+  {
     var sat = satXYZ(satLon);
     satU = unitVec(stn, sat);  // station → satellite 单位向量
     ae = satAzElECEF(stn, sat, lat, lon);
@@ -878,14 +556,6 @@ function calculateSunOutage(params, ctx) {
   for (var d = -scanDays; d <= scanDays; d++) {
     var dayJD = eqDayJD + d;
 
-    // 星历档：当天粗表（10 min）既定「有没有星历」，又给逐日预筛的站→星赤纬区间
-    var decSatLo = 0, decSatHi = 0;
-    if (orbit) {
-      var coarse = track.coarse(dayJD);
-      if (!coarse) continue;                     // 该天无星历：跳过，且不计入 coverageDays
-      var rg = decRange(coarse, stn);
-      decSatLo = rg[0]; decSatHi = rg[1];
-    }
     coverageDays++;
 
     // 每天正午太阳视半径（0.26656° = 959.63″ 为1AU处标准值，除以实际日地距离R得到当日视半径）
@@ -898,33 +568,14 @@ function calculateSunOutage(params, ctx) {
 
     // 当天太阳（两端各一次 VSOP87，日内插值）+ 赤纬预筛（留 0.05° 给插值误差）
     var day = daySun(dayJD, dT);
-    var fine = null;
-    if (orbit) {
-      var mg = model.thetaTh + preMargin;        // 星历档：卫星赤纬也是区间，对区间判
-      if (day.decLo - decSatHi > mg || day.decHi - decSatLo < -mg) continue;
-      fine = track.fine(dayJD);                  // 过了预筛才铺 60 s 细表
-      if (!fine) continue;
-    } else {
-      if (day.decLo - decSat > model.thetaTh + 0.05 || day.decHi - decSat < -(model.thetaTh + 0.05)) continue;
-    }
-
-    // 事件求根：f(s) = θ_th − 夹角(s)，>0 在窗口内；太阳在地平线下 → NaN（窗口外）
-    var fDay = orbit
-      ? (function (dy, th, ft) {
-          return function (s) {
-            var sd = dy.dir(s);
-            return sunUp(lat, lon, sd) ? th - vecAngle(satUAt(ft, stn, s), sd) : NaN;
-          };
-        })(day, model.thetaTh, fine)
-      : (function (dy, th) {
-          return function (s) {
-            var r = sepAtSec(dy, s, satU, lat, lon);
-            return r.up ? th - r.sep : NaN;
-          };
-        })(day, model.thetaTh);
+    if (day.decLo - decSat > model.thetaTh + 0.05 || day.decHi - decSat < -(model.thetaTh + 0.05)) continue;
+    var fDay = function (s) {
+      var r = sepAtSec(day, s, satU, lat, lon);
+      return r.up ? model.thetaTh - r.sep : NaN;
+    };
     var wins = findWindows(fDay, 0, 86399, { coarseStep: 15, tol: 0.5 });
     if (!wins.length) continue;
-    // GEO 日凌每天至多一个真窗口；防御性取峰值最深的那个
+    // 历史时间表每天只记录最深的一段，连续事件求解不走这里。
     var w = wins[0];
     for (var wi = 1; wi < wins.length; wi++) {
       if (wins[wi].peak && (!w.peak || wins[wi].peak.value > w.peak.value)) w = wins[wi];
@@ -944,7 +595,7 @@ function calculateSunOutage(params, ctx) {
     var bjtShift = (pStart + 28800) >= SECONDS_PER_DAY ? 1 : 0;
     var bd = bjtShift ? jdToDate(dayJD + 1) : dd;
 
-    // 强度按峰值恶化分级：≥10dB 深度中断（链路必然失锁）、3~10dB 显著、其余轻度
+    // 旧版着色字段不代表实际失锁。
     var intensity, intensityClass;
     if (cn >= 10) { intensity = '高'; intensityClass = 'so-intensity-high'; }
     else if (cn >= 3) { intensity = '中'; intensityClass = 'so-intensity-mid'; }
@@ -968,10 +619,6 @@ function calculateSunOutage(params, ctx) {
       intensityClass: intensityClass,
       isPeak:         false
     };
-    if (orbit) {
-      var lp = src.lonAt(orbitSourceMod.jdToMs(dayJD) + pkSec * 1000);   // 峰值时刻星下点经度
-      rec.satLon = isFinite(lp) ? Number(lp.toFixed(3)) : null;
-    }
     dailyResults.push(rec);
     if (dur > maxDurSec) { maxDurSec = dur; peakIdx = dailyResults.length - 1; }
   }
@@ -1027,6 +674,180 @@ function calculateSunOutage(params, ctx) {
       thresholdAngleSource: criterion === 'geometric' ? 'beamwidth' : 'degradation'
     }
   };
+}
+
+function sunStats() {
+  return { ...astronomy.stats, ...windows.stats, ...radioModule.radioStats }
+}
+
+function clearSunCaches() {
+  astronomy.clear()
+  radioModule.clearRadioCache()
+  _sunDayCache.clear()
+  windows.reset()
+}
+
+function sunTopocentricAt(ms, lat, lon, altitudeM = 0) {
+  const date = Math.floor(ms / DAY_MS) * DAY_MS
+  return astronomy.direction(astronomy.dayAt(date), (ms - date) / 1000, stnXYZ(lat, lon, altitudeM), [])
+}
+
+function numberIn(x, label, min, max, fallback) {
+  if (x == null || (typeof x === 'string' && !x.trim())) x = fallback
+  if ((typeof x !== 'number' && typeof x !== 'string') || !Number.isFinite(+x) || +x < min || +x > max)
+    throw Error(label + '无效')
+  return Number(x)
+}
+
+const dateOf = ms => new Date(ms).toISOString().slice(0, 10)
+const roundTo = (v, digits) => Number(v.toFixed(digits))
+
+function fluxFields(model) {
+  const m = model.f107Meta || {}
+  return {
+    solarTemp: Math.round(model.Tb), f107: model.f107,
+    f107Product: m.product ?? null, f107Source: m.source || 'default', f107At: m.at ?? null,
+    f107FetchedAt: m.fetchedAt ?? null, f107Low: m.low ?? null, f107High: m.high ?? null
+  }
+}
+
+function calculateSunOutage(params, ctx) {
+  try {
+    const p = params || {}
+    const lat = numberIn(p.lat, '纬度', -90, 90), lon = numberIn(p.lon, '经度', -180, 180)
+    const altitudeM = numberIn(p.altitudeM, '海拔', -1000, 100000, 0)
+    const pointingAzDeg = numberIn(p.pointingAzDeg, '方位偏差', -90, 90, 0)
+    const pointingElDeg = numberIn(p.pointingElDeg, '仰角偏差', -90, 90, 0)
+    const year = numberIn(p.year, '年份', 1900, 2200)
+    const season = p.season ?? 'autumnal'
+    if (!Number.isInteger(year) || !['vernal', 'autumnal'].includes(season)) throw Error('年份或季节无效')
+    const band = BAND_PARAMS[p.band || 'Ku']
+    if (!band?.freq) throw Error('频段无效')
+    const freq = numberIn(p.customFreq ?? p.freq, '频率', Number.MIN_VALUE, Infinity, band.freq)
+    const sysTemp = numberIn(p.sysTemp, '系统噪温', Number.MIN_VALUE, Infinity, band.sysTemp)
+    const diameter = numberIn(p.diameter, '天线口径', Number.MIN_VALUE, Infinity)
+    const cnFilter = numberIn(p.cnThreshold, '峰值恶化门限', 0, Infinity, 0)
+    const radio = radioModule.createRadio({ ...p, freq, sysTemp, diameter })
+    const satLon = p.orbit ? null : numberIn(p.satLon, '卫星轨位', -180, 180)
+    if (p.legacyCalculation === true && !p.orbit) {
+      return historicalSlot({ ...p, lat, lon, satLon, year, season, customFreq: freq, sysTemp, diameter })
+    }
+    const spring = season === 'vernal'
+    const start = Date.UTC(year, spring ? 0 : 6, 1), end = Date.UTC(year, spring ? 6 : 12, 1)
+    const equinoxDate = equinoxDateOf(year, season)
+    const eq = Date.parse(equinoxDate + 'T00:00:00Z')
+    const stn = stnXYZ(lat, lon, altitudeM)
+    const up = [Math.cos(lat * RAD) * Math.cos(lon * RAD), Math.cos(lat * RAD) * Math.sin(lon * RAD), Math.sin(lat * RAD)]
+    let track = null, src = null, fixed = null, pos = null
+    if (p.orbit) {
+      src = ctx?.orbitSource || orbitSourceMod.orbitSource(p.orbit)
+      const period = src.summary.periodMin
+      if (!(src.kind === 'ephem' && period == null) && !(Math.abs(period - T_SIDEREAL_MIN) <= GSO_PERIOD_TOL_MIN))
+        throw Error('非地球同步轨道，日凌预报只支持 GSO')
+      track = windows.trackFor(src, ctx, p.orbit)
+    } else {
+      pos = satXYZ(satLon)
+      fixed = unitVec(stn, pos)
+      const el = satAzElECEF(stn, pos, lat, lon).el
+      if (el <= 0) return { error: true, status: 'not-visible', satEl: el, message: '卫星在地平线以下，无法计算日凌' }
+    }
+
+    const result = windows.search({ start, end, fixed, stn, up, track, radio, astro: astronomy, sysTemp,
+      degradationAt, checkAbort: ctx?.checkAbort, pointingAzDeg, pointingElDeg, lon })
+    const { coverageDays, partialDays, scanDays, records, arcs, failed, truncated } = result
+    if (!coverageDays) return { error: true, status: 'no-ephemeris', coverageDays, scanDays, message: '星历未覆盖日凌扫描区间' }
+    if (failed && !records.length) throw Error('轨道传播失败')
+    let referenceMs = eq + DAY_MS / 2
+    if (track) {
+      let best = Infinity
+      for (const arc of arcs) {
+        if (arc.end <= start || arc.start >= end) continue
+        const t = Math.max(arc.start, Math.min(eq + DAY_MS / 2, arc.end))
+        const distance = Math.abs(t - eq - DAY_MS / 2)
+        if (distance >= best) continue
+        const at = track.point(t, arc)
+        if (at) { best = distance; pos = at; referenceMs = t }
+      }
+      if (!pos && records.length) {
+        referenceMs = records[0].peakMs
+        pos = track.point(referenceMs, records[0].arc)
+      }
+      if (!pos) throw Error('轨道传播失败')
+    }
+    const ae = satAzElECEF(stn, pos, lat, lon)
+    const satLonEff = src ? roundTo(Math.atan2(pos[1], pos[0]) * DEG, 3) : satLon
+    const sm = src?.summary || {}
+    const epoch = sm.epochIso ? orbitSourceMod.epochUTC(sm.epochIso) : null
+    const epochMs = epoch ? Date.parse(epoch) : null
+    const eqSun = astronomy.dayAt(eq)
+    const mid = radio.modelAt(eq, eqSun.diam)
+    const dailyResults = [], days = new Set()
+    let peakRecord = null, totalExactSec = 0, maxAge = null
+    for (const w of records) {
+      const { startMs, endMs, peakMs, cn, model, sep } = w
+      if (cn < cnFilter) continue
+      const a = Math.round(startMs / 1000), b = Math.round(endMs / 1000), t = Math.round(peakMs / 1000)
+      const durationExactSec = (endMs - startMs) / 1000
+      const durationSec = Math.round(durationExactSec)
+      const peakPos = track ? track.at(peakMs, w.arc, []) : pos
+      const angles = src ? satAzElECEF(stn, peakPos, lat, lon) : ae
+      const age = epochMs == null || w.arc.kind !== 'sgp4' ? null : (peakMs - epochMs) / DAY_MS
+      if (age != null && (maxAge == null || Math.abs(age) > Math.abs(maxAge))) maxAge = age
+      const row = {
+        startMs, peakMs, endMs, durationExactSec, durationSec, durationStr: fmtDur(durationSec),
+        date: dateOf(a * 1000), peakDate: dateOf(t * 1000), endDate: dateOf(b * 1000),
+        dateBJT: dateOf((a + 28800) * 1000), peakDateBJT: dateOf((t + 28800) * 1000), endDateBJT: dateOf((b + 28800) * 1000),
+        startTimeUTC: secStr(a), peakTimeUTC: secStr(t), endTimeUTC: secStr(b),
+        startTimeBJT: secStr(toBJT(a)), peakTimeBJT: secStr(toBJT(t)), endTimeBJT: secStr(toBJT(b)),
+        peakSeparation: roundTo(sep, 3), peakSeparationExact: sep,
+        peakCNdeg: roundTo(cn, 2), peakCNdegExact: cn,
+        peakServiceDeg: roundTo(model.noiseShare === 1 ? cn : radioModule.serviceDegradationAt(sep, model, sysTemp), 2),
+        thresholdDeg: roundTo(model.thetaTh, 3), satAz: roundTo(angles.az, 5), satEl: roundTo(angles.el, 6),
+        epochAgeDays: age, orbitKind: w.arc.kind, eopSource: w.day.eopSource,
+        ...fluxFields(model),
+        intensity: cn >= 10 ? '高' : cn >= 3 ? '中' : '低',
+        intensityClass: 'so-intensity-' + (cn >= 10 ? 'high' : cn >= 3 ? 'mid' : 'low'), isPeak: false
+      }
+      if (track) row.satLon = roundTo(Math.atan2(peakPos[1], peakPos[0]) * DEG, 3)
+      dailyResults.push(row)
+      for (let i = Math.floor(startMs / DAY_MS); i * DAY_MS < endMs; i++) days.add(i)
+      totalExactSec += durationExactSec
+      if (!peakRecord || durationExactSec > peakRecord.durationExactSec) peakRecord = row
+    }
+    if (peakRecord) peakRecord.isPeak = true
+    const maxDurationSec = peakRecord?.durationSec || 0
+    const span = src?.span
+    const satSource = src ? 'ephemeris' : 'slot'
+    const status = truncated ? 'insufficient-range' : failed || coverageDays < scanDays || partialDays ? 'partial' :
+      dailyResults.length ? 'ok' : 'no-event'
+    return {
+      error: false, status, seasonName: spring ? '春分' : '秋分', equinoxDate,
+      beamWidth: roundTo(mid.thetaB, 3), thresholdAngle: roundTo(Math.max(0, mid.thetaTh), 3),
+      satAz: roundTo(ae.az, 2), satEl: roundTo(ae.el, 2), frequency: freq, satSource, satLonEff,
+      coverageDays, partialDays, scanDays, totalDays: days.size, eventCount: dailyResults.length, dayCount: days.size,
+      totalExactSec, startDate: dailyResults[0]?.date ?? '--', endDate: dailyResults.at(-1)?.endDate ?? '--',
+      maxDurationSec, maxDurationStr: fmtDur(maxDurationSec), peakRecord, dailyResults,
+      model: {
+        degThreshold: mid.degThreshold, sysTemp, diameter, altitudeM, pointingAzDeg, pointingElDeg,
+        ...fluxFields(mid), solarModel: mid.solarModel, solarTempSource: mid.f107 == null ? 'manual' : 'f107',
+        fluxBound: mid.fluxBound, feederLossDb: mid.feederLossDb, noiseReference: mid.noiseReference,
+        noiseShare: mid.noiseShare, propagationLossDb: mid.propagationLossDb, mainBeamEfficiency: mid.measured?.power ?? mid.mainBeamEfficiency,
+        patternKind: mid.measured ? 'radial' : 'gaussian', ringCount: mid.measured?.ringCount ?? null,
+        apertureEfficiency: mid.apertureEfficiency, marginDb: mid.criterion === 'service' ? mid.degThreshold : null,
+        beamWidth3dB: roundTo(mid.thetaB, 3), sunDiameter: roundTo(mid.thetaD, 3),
+        boresightDeg: roundTo(degradationAt(0, mid, sysTemp), 2), satSource,
+        noradId: p.orbit?.noradId == null ? null : String(p.orbit.noradId),
+        epoch, epochAgeDays: maxAge == null ? null : roundTo(maxAge, 2), inclDeg: src ? sm.inclDeg ?? null : 0,
+        referenceMs, ephemSpan: span ? { start: new Date(span.startMs).toISOString(), end: new Date(span.endMs).toISOString() } : null,
+        criterion: mid.criterion, thresholdAngleSource: mid.criterion === 'geometric' ? 'beamwidth' : mid.criterion,
+        eopSource: eqSun.eopSource, dut1: eqSun.dut1, eopVersion: astronomy.eopVersion,
+        ephemWarnings: sm.warnings || [], propagationFailed: failed
+      }
+    }
+  } catch (e) {
+    if (e?.canceled) throw e
+    return { error: true, status: /星历不在库中/.test(e.message) ? 'no-ephemeris' : 'failed', message: e.message || String(e) }
+  }
 }
 
 /**
@@ -1094,7 +915,7 @@ function fmtDate(y, m, d) {
 /* ============================================================
  * 二期（卫星模型工具 §6.8，DESIGN2 D10–D13）：太阳噪温 · 太阳位置 · 地球遮挡 —— 地面日凌与星侧太阳侵入共用
  *
- * ★ 只追加：上面任何函数一个字不改（_nutation 也不动），这里只是把已有内核拼成共享函数：
+ * 星侧保持地心太阳方向，保留原时间序列接口。
  *   sunNoiseTemp      ΔT = T_b·K·可见比例（T_b = solarTempAt，K = couplingAt）——与 degradationAt 同输入逐位同值（单测把
  *                     本文件原样载入、取出内部 degradationAt / outageModel 对拍）
  *   sunEcefAt         与 daySun(dayJD, deltaT(year)).dir(sec) 逐位同值（同一组表达式；按 UT 日缓存两端 VSOP87）
@@ -1355,6 +1176,9 @@ function satSunIntrusionSeries(o) {
 }
 
 module.exports = {
+  sunTopocentricAt,
+  clearSunCaches,
+  sunStats,
   calculateSunOutage: calculateSunOutage,
   calculateSunOutageSeasons: calculateSunOutageSeasons,
   BAND_PARAMS: BAND_PARAMS,

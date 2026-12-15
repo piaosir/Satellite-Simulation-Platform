@@ -3,6 +3,7 @@
 // 为什么要这一条：验证台（.sunharness）桩掉的恰恰是这一层，单测又只测到引擎与版式，
 // 中间「handler 有没有注册 / seasons 传没传对 / 轨迹缓存跨 IPC 有没有复用 / 关窗守卫接没接上」
 // 从来没人看着。这里用一个假 electron 把 register.js 原样装起来，直接调它的 handler。
+import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -89,6 +90,10 @@ const BASE = { lat: 39.9042, lon: 116.4074, satLon: 130.5, diameter: 2.4, band: 
   ok('② 星历档算得出', a[0].autumnal.error === false && a[0].autumnal.satSource === 'ephemeris', a[0].autumnal.totalDays + ' 天')
   ok('② 第二次 IPC 复用轨迹（LRU 生效）', ms2 < Math.max(30, ms1 * 0.5), `${ms1} ms → ${ms2} ms`)
   ok('② 第二站也算得出', b[0].autumnal.error === false)
+  const variants = [null, NaN, Infinity].map(bstar => ({ ...p, orbit: { ...orbit, bstar } }))
+  const mixed = await call('sunoutage:computeBatch', variants)
+  assert.deepEqual(mixed.map(r => r.autumnal.error), [false, true, true])
+  assert.equal((await call('sunoutage:computeBatch', [variants[1]]))[0].autumnal.error, true)
   // 非同步：拒算
   const bad = await call('sunoutage:computeBatch', [{ ...p, orbit: { ...orbit, meanMotion: 2 } }])
   ok('② 非同步轨道拒算', bad[0].autumnal.error === true && /GSO/.test(bad[0].autumnal.message))
@@ -145,6 +150,59 @@ const BASE = { lat: 39.9042, lon: 116.4074, satLon: 130.5, diameter: 2.4, band: 
   const st2 = await call('sunoutage:solarFluxRefresh')
   ok('⑤ sunoutage:solarFluxRefresh 离线也回 status、不抛', !!st2 && st2.source === 'bundled')
   ok('⑤ 两条读数通道过 structuredClone', (() => { try { structuredClone(st); structuredClone(st2); return true } catch { return false } })())
+}
+
+// 真实导入、引用、绑定与解绑处理器 + Worker；只替换 Electron 外壳，数据在临时目录。
+{
+  const orbit = { type: 'omm', noradId: '44067', epoch: '2026-09-16T07:28:42.354912', meanMotion: 1.00269682,
+    ecc: 0.00142053, incl: 0.0493, raan: 315.955, argp: 106.5058, ma: 175.4334, mdot: -0.0000034 }
+  const p = { ...BASE, orbit, seasons: ['autumnal'], f107: 120 }
+  const compute = async (q = p, options) => (await call('sunoutage:computeBatch', [q], options))[0].autumnal
+  const ninth = r => r.dailyResults.find(d => d.date === '2026-10-09')
+  const before = await compute()
+  const ang = 130.5 * Math.PI / 180
+  const L = ['stk.v.12.0', 'BEGIN Ephemeris', 'ScenarioEpoch 9 Oct 2026 00:00:00.000',
+    'CoordinateSystem Fixed', 'DistanceUnit Kilometers', 'InterpolationMethod Lagrange',
+    'InterpolationSamplesM1 5', 'CentralBody Earth', 'EphemerisTimePosVel']
+  for (let t = 0; t <= 86400; t += 600) L.push([t, 42164.17 * Math.cos(ang), 42164.17 * Math.sin(ang), 0, 0, 0, 0].join(' '))
+  L.push('END Ephemeris', '')
+  const file = { name: 'sun.e', text: L.join('\n') }
+  const preview = (await call('omm:importPreview', [file])).previews[0]
+  assert.equal(preview.ok, true, JSON.stringify(preview.errors))
+  const imported = await call('omm:importCommit', [{ token: preview.token, name: '日凌测试' }])
+  const groupId = imported.groupIds[0]
+  assert.ok(groupId, JSON.stringify(imported.errors))
+  const key = (await call('omm:ephemTable', groupId)).sats[0].key
+  const external = { ...p, orbit: { type: 'ephem', ref: { groupId, key } } }
+  const ref = await compute(external)
+  assert.equal(ref.status, 'partial')
+  assert.equal(ref.eventCount, 1)
+  const bind = async target => assert.equal((await call('omm:ephemRebind', groupId, key, target)).ok, true)
+  const target = { noradId: '44067', name: 'ZHONGXING-6C' }
+  await compute(p, { batchId: 'stale', first: true })
+  await bind(target)
+  await assert.rejects(compute(p, { batchId: 'stale', last: true }), /星历已更新/)
+  const after = await compute()
+  assert.equal(ninth(after).orbitKind, 'overlay')
+  assert.ok(Math.abs(ninth(after).peakMs - ninth(before).peakMs) > 150000)
+  assert.equal(ninth(after).peakMs, ninth(ref).peakMs)
+  assert.deepEqual(await compute(), after)
+  await bind(null)
+  assert.deepEqual(await compute(), before)
+  await bind(target)
+  assert.deepEqual(await compute(), after)
+  await call('omm:customRemove', groupId)
+  assert.deepEqual(await compute(), before)
+  assert.equal((await compute(external)).status, 'no-ephemeris')
+  await compute(p, { batchId: 'stop', first: true })
+  assert.ok(await call('sunoutage:cancel', 'stop'))
+  await assert.rejects(compute(p, { batchId: 'stop', last: true }), /取消/)
+  const oldFlux = await compute({ ...BASE }, { batchId: 'flux', first: true })
+  delete process.env.SATSIM_SWPC_BUNDLE_DIR
+  require(ROOT + '/electron/services/solarFlux.js')._reset()
+  assert.deepEqual(await compute({ ...BASE }, { batchId: 'flux', last: true }), oldFlux)
+  assert.notEqual((await compute({ ...BASE })).model.f107, oldFlux.model.f107)
+  ok('跨 IPC 重绑、解绑、删除、快照冻结与批次作废', true)
 }
 
 // ⑥ 关窗守卫

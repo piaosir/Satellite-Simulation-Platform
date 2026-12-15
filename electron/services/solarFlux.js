@@ -143,6 +143,7 @@ const nParsed = (key, text) => { try { return Object.keys(PARSE[key](text) || {}
 /* ============================ 服务状态 ============================ */
 
 let _mem = null              // 当前内存中的合并数据 { data, source, fetchedAt }
+let _history                 // DRAO 离线日值只读，独立于 SWPC 的缓存和云同步
 let _loaded = false
 let _refreshing = null       // 飞行中的 refresh（并发去重）
 let _refreshingForce = false // 飞行中那一次是不是强制刷新（决定新来的 force 能不能复用它）
@@ -151,13 +152,26 @@ let _cycledMs = 0            // 本次运行最近一次跑完整轮取数的时
 /** 当前可用的合并数据（首次调用读盘），永不联网、同步返回 */
 function snapshot() {
   if (!_loaded) { _loaded = true; _mem = offlineBest() }
+  if (_history === undefined) {
+    _history = null
+    const dir = bundledDir()
+    try {
+      const file = JSON.parse(fs.readFileSync(path.join(dir, 'solar-daily.json'), 'utf8'))
+      if (file.years && file.at && file.source === 'DRAO') _history = file
+    } catch { /* 缺历史包仍可用 SWPC 和缺省值 */ }
+  }
+  // 只重新绑定新一版对象。刷新前开启的批次持有原引用，沿用原快照。
+  if (_history && !_mem?.data?.history) {
+    const base = _mem || { source: 'bundled', fetchedAt: _history.at, data: { products: {} } }
+    _mem = { ...base, data: { ...base.data, history: _history } }
+  }
   return _mem
 }
 
 /** 按目标日期取 F10.7（纯规则在 solarFluxPick，这里只把本机数据喂进去） */
-function f107For(dateIso, opts) {
-  const s = snapshot()
-  const out = pick.f107For(s ? s.data : null, dateIso, opts)
+function f107For(dateIso, opts, s = snapshot()) {
+  // 星侧太阳侵入与地面计算默认采用同一日值，调用方可按批次传入固定快照。
+  const out = opts ? pick.f107For(s ? s.data : null, dateIso, opts) : pick.f107AtDay(s, dateIso)
   // 数据来自哪条腿（直连 / 云镜像 / 本地缓存 / 内置快照）是读数要显示的，附在 meta 上
   out.dataSource = s ? s.source : null
   return out
@@ -288,6 +302,6 @@ async function doRefresh(o) {
 }
 
 /** 测试与脚本用：把内存态清掉，下次 snapshot() 重新读盘 */
-function _reset() { _mem = null; _loaded = false; _attempt = undefined; _cycledMs = 0 }
+function _reset() { _mem = null; _history = undefined; _loaded = false; _attempt = undefined; _cycledMs = 0 }
 
 module.exports = { snapshot, f107For, status, refresh, SOURCES, SRC_NAME, _reset }

@@ -20,6 +20,11 @@ body { margin: 0; color: var(--rp-ink); font: var(--rp-fs)/1.15 var(--rp-font-bo
 .rp-tb thead { display: table-header-group; }
 .rp-tb thead th { color: var(--rp-navy); border-bottom: .65pt solid var(--rp-navy); font-weight: 700; font-style: italic; background: #f6f7fa; padding-top: .5mm; padding-bottom: .5mm; }
 .rp-tb tr, .rp-budget-table tr { break-inside: avoid; }
+.rp-tb thead, .rp-budget-table thead, .rp-budget-subgroup { break-after: avoid; }
+.rp-detail-name, .rp-cv-title, .rp-h2, .rp-fail, .rp-overview-line { overflow-wrap: anywhere; }
+.rp-budget-table tbody tr:first-child, .rp-tb tbody:first-of-type tr:first-child { break-before: avoid; }
+.rp-budget-table tbody tr:nth-last-child(-n+2) { break-before: avoid; }
+.rp-budget-short { break-inside: avoid; }
 .rp-tb .lbl, .rp-tb .id { text-align: left; }
 .rp-tb .num, .rp-budget-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .rp-tb .unit { text-align: left; }

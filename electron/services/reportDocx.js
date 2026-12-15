@@ -4,8 +4,12 @@ const { Document, Packer, Paragraph, ImageRun, AlignmentType, TPL, half, paragra
   characterStyles, runFonts, defaultStyles, P, docTable, sectPage, logoHeader, pageFooter } = require('./reportContractDocx')
 const { buildReportPresentation } = require('./reportPresentation')
 const { buildCompactReport } = require('./reportCompact')
+const { splitColumns } = require('./reportBudget')
 const { pngSizeOf } = require('./reportDocxKit')
 const S = (v) => v === null || v === undefined || v === '' ? '—' : String(v)
+// Native Word merges adjacent tables and repeats the first batch's link
+// numbers on later pages. A narrow paragraph keeps their headers independent.
+const continuation = () => new Paragraph({ spacing: { before: 0, after: 0, line: 60, lineRule: 'exact' }, keepNext: true })
 
 function inputTable(link, L) {
   const rows = [], groups = []
@@ -25,9 +29,10 @@ function segmentTable(seg, L) {
     ...['up', 'down', 'total'].slice(0, cols).map((k) => r[k] == null ? '' : String(r[k])), r.unit || ''])
   if (!rows.length) return []
   const keys = seg.rows.map((r) => ['head', 'shead', 'base', 'sub', 'chk', 'kpi', 'margin'].includes(r.kind))
-  const groups = seg.rows.map((r) => ['head', 'shead'].includes(r.kind)), valueWidth = cols === 3 ? 15 : cols === 2 ? 21 : 30
+  const groups = seg.rows.map((r) => ['head', 'shead'].includes(r.kind)), valueWidth = cols === 3 ? 16 : cols === 2 ? 21 : 30
+  const unitWidth = seg.unitHeading ? 19 : 13
   return [P((seg.no ? '§' + seg.no + ' ' : '') + (seg.title || ''), 'RptCaption'),
-    docTable([L.param, ...heads, L.unit], rows, { widths: [100 - cols * valueWidth - 13, ...heads.map(() => valueWidth), 13],
+    docTable([L.param, ...heads, seg.unitHeading || L.unit], rows, { widths: [100 - cols * valueWidth - unitWidth, ...heads.map(() => valueWidth), unitWidth],
       align: ['left', ...heads.map(() => 'right'), 'left'], keyRows: keys, groupRows: groups })]
 }
 async function overview(model) {
@@ -38,6 +43,7 @@ async function overview(model) {
   if (meta) out.push(P(meta, 'RptNote'))
   out.push(P(en ? '1 Solution overview' : '一、方案概述', 'RptH1'), P(p.intro, 'RptBody'))
   if (p.facts.length) out.push(P(p.facts.map((r) => r.label + '：' + r.value).join('；'), 'RptNote'))
+  if (p.cards.length) out.push(P(p.cards.map((c) => c.label + ' ' + c.value + (c.unit ? ' ' + c.unit : '')).join('　'), 'RptNote'))
   const schedule = (model.links || []).map((l) => {
     const route = l.topology?.nodes?.length ? l.topology.nodes.map((n) => n.name).join(' → ') : [l.txName, l.rxName].map(S).join(' → ')
     const r = p.routes.find((r) => r.no === '#' + l.no)
@@ -67,12 +73,22 @@ async function overview(model) {
     if (section.title) out.push(P(section.title, 'RptH2'))
     for (let from = 0; from < links.length; from += 4) {
       const part = links.slice(from, from + 4), metrics = (section.summary || {}).metrics || []
+      if (from && metrics.length) out.push(continuation())
       if (metrics.length) out.push(docTable([L.param, ...part.map((l) => '#' + l.no)], metrics.map((r) => [r.label, ...r.values.slice(from, from + part.length)]),
         { widths: [44, ...part.map(() => 56 / part.length)], align: ['left', ...part.map(() => 'right')] }))
     }
-    const cap = (section.summary || {}).cap
-    if (cap?.head?.length && cap.rows?.length) out.push(P(L.capacity, 'RptH2'), docTable(cap.head, cap.rows,
-      { widths: [36, ...cap.head.slice(1).map(() => 64 / (cap.head.length - 1))] }))
+    const { cap, stats } = section.summary || {}
+    if (cap?.head?.length && cap.rows?.length) {
+      out.push(P(L.capacity, 'RptH2'))
+      for (const [i, part] of splitColumns(cap, 4).entries()) {
+        if (i) out.push(continuation())
+        out.push(docTable(part.head, part.rows, {
+          widths: [36, ...part.head.slice(1).map(() => 64 / (part.head.length - 1))],
+          align: ['left', ...part.head.slice(1).map(() => 'right')]
+        }))
+      }
+    } else if (stats?.length) out.push(P(L.capacity, 'RptH2'), docTable([L.param, L.value],
+      stats.map((s) => [s.label, s.value]), { widths: [65, 35], align: ['left', 'right'] }))
   }
   if (model.hasSla) for (const t of buildCompactReport({ ...model, kind: 'sla' }).tables) out.push(P(t.title, 'RptH2'),
     docTable(t.head, t.rows, { widths: t.widths, align: t.align, keyRows: t.groupRows, groupRows: t.groupRows }))
@@ -82,7 +98,8 @@ async function buildReportDocx(model) {
   const en = model.lang === 'en', L = model.t || {}, children = await overview(model)
   children.push(P(en ? '3 Detailed link budgets' : '三、详细链路预算', 'RptH1'))
   for (const l of model.links || []) {
-    children.push(P('#' + l.no + ' ' + [l.txName, l.rxName].map(S).join(' → '), 'RptH2'))
+    const section = model.sections?.length > 1 && model.sections[l.sec]?.short
+    children.push(P('#' + l.no + ' ' + [l.txName, l.rxName].map(S).join(' → ') + (section ? ' · ' + section : ''), 'RptH2'))
     if (l.error || !l.data) { children.push(P(l.error || L.noResult, 'RptNote')); continue }
     children.push(...inputTable(l, L), P(L.results, 'RptH2'))
     for (const seg of l.segments || []) children.push(...segmentTable(seg, L))
@@ -96,7 +113,7 @@ async function buildReportDocx(model) {
     }
   }
   const ids = (model.method?.refGroups || []).flatMap((g) => (g.items || []).map((r) => r.id))
-  if (ids.length) children.push(P((en ? 'Calculation references: ' : '计算依据：') + [...new Set(ids)].join('；'), 'RptNote'))
+  if (ids.length) children.push(P((en ? 'Calculation references: ' : '计算依据：') + [...new Set(ids)].join(en ? ', ' : '；'), 'RptNote', { keepLines: true }))
   const doc = new Document({ creator: model.doc?.org || '', title: model.doc?.title || '',
     styles: { default: defaultStyles(model.doc),
       paragraphStyles: paragraphStyles(model.doc), characterStyles: characterStyles(model.doc) },

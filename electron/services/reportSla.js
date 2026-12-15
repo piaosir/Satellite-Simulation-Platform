@@ -9,7 +9,7 @@
 //   · autofitBook 之后再 placeLogo（列宽定下来才知道版心右边界在哪），最后 applyBookFont
 //     把中西混排格拆成富文本（西文与数字 TNR、中文宋体/黑体）。
 //
-// 工作簿：SLA 总表 · 指标定义 · 每链路一张 · 引用标准。
+// 指标汇总输出到 SLA_result。
 // 纯数字：本文件不产出任何「达标 / 合格 / 受限 / 满足」一类文字判定（见仓库根 CLAUDE.md）。
 const ExcelJS = require('exceljs')
 const {
@@ -206,23 +206,11 @@ function linkSheet(wb, model, link, name) {
     ws._engineeringPrintTitles = '1:1'
   }
 
-  // 日凌预计窗口
-  const so = link.sunOutage
-  if (so) {
-    const rows3 = []
-    for (const key of ['vernal', 'autumnal']) {
-      const seg = so[key]
-      if (!seg || !seg.rows) continue
-      for (const d of seg.rows) {
-        rows3.push([S(d.date), S(d.startUTC) + ' – ' + S(d.endUTC), S(d.startBJT) + ' – ' + S(d.endBJT), fx(num(d.durationSec) / 60, 1)])
-      }
-    }
-    if (rows3.length) {
-      W.st.r++
-      W.cap(link.no + '-3', L.slaSun)
-      W.box([L.date, 'UTC', L.localTime, L.duration + (model.lang === 'en' ? ' (min)' : '（min）')], rows3,
-        { align: ['left', 'left', 'left', 'right'] })
-    }
+  // 历史分链路表也复用与当前紧凑报告一致的时间和计量口径。
+  for (const table of require('./reportCompact').slaSunTables([link], model.lang === 'en')) {
+    W.st.r++
+    W.cap(link.no + '-3', table.title)
+    W.box(table.head, table.rows, { align: table.align, wrap: true, rowHeight: 32 })
   }
   return ncol
 }
@@ -254,11 +242,9 @@ function refsSheet(wb, model) {
 }
 
 // —— 装配 ——
-// 逐张表写完记下它的版心列数（logo 要贴到版心右边界），autofit 之后再统一贴 logo。
 async function build(model) {
   const L = model.t || {}
-  const links = model.links || []
-  links.forEach((l, i) => { if (!l.no) l.no = i + 1 })
+  const links = (model.links || []).map((l, i) => l.no ? l : { ...l, no: i + 1 })
   const wb = new ExcelJS.Workbook()
   wb.creator = (model.doc && model.doc.org) || (model.lang === 'en' ? 'Satellite Link Budget Workbench' : '卫星链路预算工作台')
   wb.title = (model.doc && model.doc.title) || L.sla
@@ -266,9 +252,9 @@ async function build(model) {
 
   // A customer commitment brief has one view of effective values. Formulae,
   // suggested values, scans and method sheets do not belong in the deliverable.
-  addCompactReferenceSheet(wb, { ...model, kind: 'sla' })
+  const ws = addCompactReferenceSheet(wb, { ...model, links, kind: 'sla' })
   finishEngineeringWorkbook(wb, model)
-  wb.worksheets.forEach((ws) => placeLogo(wb, ws, (model.doc || {}).logo, Math.max(1, ws.actualColumnCount || ws.columnCount || 1)))
+  placeLogo(wb, ws, model.doc?.logo, ws.columnCount)
   return wb.xlsx.writeBuffer()
 }
 

@@ -18,14 +18,14 @@ function escText(s) {
     .replace(/\\/g, '\\\\')
     .replace(/;/g, '\\;')
     .replace(/,/g, '\\,')
-    .replace(/\r?\n/g, '\\n');
+    .replace(/\r\n?|\n/g, '\\n');
 }
 
 /** 按 UTF-8 字节数 ≤75 折行（RFC 5545 §3.1），续行前置一个空格 */
 function foldLine(line) {
   var bytes = 0, out = '', cur = '';
-  for (var i = 0; i < line.length; i++) {
-    var ch = line[i];
+  // 按码点遍历，防止把代理项对折到两行。
+  for (var ch of line) {
     var b = byteLen(ch);
     // 续行首有 1 空格占 1 字节 → 续行有效载荷 74
     var limit = out === '' ? 75 : 74;
@@ -52,6 +52,10 @@ function icsUtc(dateStr, timeStr) {
   return String(dateStr).replace(/-/g, '') + 'T' + String(timeStr).replace(/:/g, '') + 'Z';
 }
 
+function icsSecond(ms) {
+  return new Date(ms).toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z';
+}
+
 /** 当前时刻 → DTSTAMP */
 function nowUtc() {
   var d = new Date();
@@ -69,7 +73,7 @@ function nowUtc() {
  *   { uid, date 'YYYY-MM-DD', start 'HH:MM:SS', end 'HH:MM:SS',  // 均为 UTC
  *     summary, description, location, categories:[...],
  *     alarms:[{ minutesBefore, description }] }
- *   注：end 若小于 start 视为跨 UTC 午夜，DTEND 日期 +1。
+ *   优先使用 startMs / peakMs / endMs。旧事件 end 若小于 start 视为跨 UTC 午夜。
  * @returns {string} .ics 文本（CRLF 行尾）
  */
 function buildIcs(cal) {
@@ -85,13 +89,23 @@ function buildIcs(cal) {
   var events = cal.events || [];
   for (var i = 0; i < events.length; i++) {
     var ev = events[i];
-    var endDate = ev.date;
-    if (ev.end < ev.start) endDate = addDay(ev.date);   // 跨 UTC 午夜
     L.push('BEGIN:VEVENT');
-    L.push('UID:' + (ev.uid || 'ev' + i + '-' + stamp + '@satsim'));
+    L.push('UID:' + escText(ev.uid || 'ev' + i + '-' + stamp + '@satsim'));
     L.push('DTSTAMP:' + stamp);
-    L.push('DTSTART:' + icsUtc(ev.date, ev.start));
-    L.push('DTEND:' + icsUtc(endDate, ev.end));
+    if (Number.isFinite(ev.startMs) && Number.isFinite(ev.endMs)) {
+      // RFC 5545 的 DATE-TIME 仅到整秒，DTEND 必须晚于 DTSTART。擦边短窗以最小一秒占位。
+      var start = Math.round(ev.startMs / 1000) * 1000;
+      var stop = Math.max(start + 1000, Math.round(ev.endMs / 1000) * 1000);
+      L.push('DTSTART:' + icsSecond(start));
+      L.push('DTEND:' + icsSecond(stop));
+      L.push('X-SATSIM-START-MS:' + ev.startMs);
+      if (Number.isFinite(ev.peakMs)) L.push('X-SATSIM-PEAK-MS:' + ev.peakMs);
+      L.push('X-SATSIM-END-MS:' + ev.endMs);
+    } else {
+      var endDate = ev.endDate || (ev.end < ev.start ? addDay(ev.date) : ev.date);
+      L.push('DTSTART:' + icsUtc(ev.date, ev.start));
+      L.push('DTEND:' + icsUtc(endDate, ev.end));
+    }
     L.push('SUMMARY:' + escText(ev.summary));
     if (ev.description) L.push('DESCRIPTION:' + escText(ev.description));
     if (ev.location) L.push('LOCATION:' + escText(ev.location));

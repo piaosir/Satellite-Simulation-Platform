@@ -73,7 +73,7 @@ export function padRange(min, max, frac) {
 const FLAT_EPS = {
   dB: 0.005, dBW: 0.005, dBi: 0.005, dBHz: 0.005, 'dB·Hz': 0.005, 'dBW/Hz': 0.005, 'dBW/m²': 0.005, 'dB/K': 0.005,
   K: 0.005, '°': 0.005, km: 0.005, ms: 0.05, '%': 0.0005, 'mm/h': 0.005, m: 0.5, min: 0.005,
-  kHz: 0.0005, kBaud: 0.005, kBd: 0.005, 'bit/s/Hz': 0.0005, 'bps/Hz': 0.0005
+  kHz: 0.0005, ksps: 0.005, kBaud: 0.005, kBd: 0.005, 'bit/s/Hz': 0.0005, 'bps/Hz': 0.0005
 }
 export function isFlatSpan(lo, hi, unit) {
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) return false

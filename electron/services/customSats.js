@@ -408,7 +408,7 @@ module.exports = function createCustomSats(getCore) {
       }
       if (bind) m.bind = bind
       meta.push(m)
-      tables.push({ key, t: tab.t, p: tab.p, v: tab.v, spans: spansOf(tab), src: srcAligned(s, tab), fmt: fmtMetaOf(efmt, s) })
+      tables.push({ key, t: tab.t, p: tab.p, v: tab.v, spans: spansOf(tab), boundaries: tab.boundaries, src: srcAligned(s, tab), fmt: fmtMetaOf(efmt, s) })
       if (tab.warnings && tab.warnings.length) for (const w of tab.warnings) {
         const hit = warnHits.get(w)
         if (hit) hit.n++
@@ -708,7 +708,7 @@ module.exports = function createCustomSats(getCore) {
         frame: 'TEME', srcFrame: m.frame, timeSystem: m.timeSystem, precision:m.precision,
         method: m.interp && m.interp.method, samples: m.interp && m.interp.samples,
         t, p: Float64Array.from(s.p), v: s.v ? Float64Array.from(s.v) : null,
-        spans: s.spans || null, sg: seg.sg, sgA: seg.sgA, sgB: seg.sgB
+        spans: s.spans || null, boundaries: s.boundaries || [], sg: seg.sg, sgA: seg.sgA, sgB: seg.sgB
       })
     }
     return sats.length ? { id: g.id, name: g.name, color: g.color, visible: g.visible, sats } : null
@@ -725,7 +725,7 @@ module.exports = function createCustomSats(getCore) {
     if (!s) return null
     // 采样已是 TEME，buildTable 不再换帧，只负责装表与分段
     return ephI.buildTable({
-      t: s.t, p: s.p, v: s.v, frame: 'TEME', spans: s.spans || null,
+      t: s.t, p: s.p, v: s.v, frame: 'TEME', spans: s.spans || null, boundaries: s.boundaries || [],
       interp: meta.interp || {}
     })
   }
@@ -744,7 +744,7 @@ module.exports = function createCustomSats(getCore) {
     return Object.assign({}, spec, {
       noradId: spec.noradId != null ? spec.noradId : meta.noradId,
       name: spec.name || meta.name,
-      samples: { t: s.t, p: s.p, v: s.v || null, frame: 'TEME', spans: s.spans || null, interp: meta.interp || {} }
+      samples: { t: s.t, p: s.p, v: s.v || null, frame: 'TEME', spans: s.spans || null, boundaries: s.boundaries || [], interp: meta.interp || {} }
     })
   }
   // 递归把请求体里所有 orbit spec 的 ref 换成 samples（各 link:* 通道的入参形状各不相同，
@@ -781,7 +781,7 @@ module.exports = function createCustomSats(getCore) {
       const s = byKey.get(String(m.key))
       if (!s) continue
       const frame = FR.normFrame(o.frame) || FR.normFrame(m.frame) || 'TEME'
-      const base = { name: m.name, objectId: m.objectId, key: m.key, noradId: m.noradId, bind: m.bind || null, timeSystem: 'UTC', interp: m.interp, spans: s.spans || null, fmt: s.fmt || null, meta: {} }
+      const base = { name: m.name, objectId: m.objectId, key: m.key, noradId: m.noradId, bind: m.bind || null, timeSystem: 'UTC', interp: m.interp, spans: s.spans || null, fmt: s.fmt || null, meta: { boundaries: s.boundaries || [] } }
       const t = Float64Array.from(s.t)
       if (s.src && FR.normFrame(s.src.frame) === frame && s.src.p && s.src.p.length === s.p.length) {
         out.push(Object.assign(base, { frame, t, p: Float64Array.from(s.src.p), v: s.src.v ? Float64Array.from(s.src.v) : null, exact: true }))

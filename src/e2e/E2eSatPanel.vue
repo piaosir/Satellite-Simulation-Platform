@@ -34,7 +34,7 @@ export async function treeNodeOrbit(node) {
   if (!node) return null
   const kind = node.kind || ''
   if (node.noradId != null) {
-    const rec = await findPoolByNorad(node.noradId)
+    const rec = await findPoolByNorad(node.noradId, node.ccRef)
     if (rec) {
       // 星历点序列星（800000 段）走取星的唯一出口（只带引用）——下面两支手拼的话会被拼成全空 OMM、几何报 SGP4 error=2
       if (rec.orbitType === 'ephem') { try { return orbitSpecOf(rec) } catch (e) { return { type: 'unresolved', noradId: node.noradId, reason: (e && e.message) || String(e) } } }
@@ -128,7 +128,7 @@ const loadErr = ref('')
 const kw = ref('')
 const listOpen = ref(false)
 async function ensurePool() {
-  if (pool.value || loading.value) return
+  if (loading.value) return
   loading.value = true; loadErr.value = ''
   try {
     const res = await ensureSearchPool()

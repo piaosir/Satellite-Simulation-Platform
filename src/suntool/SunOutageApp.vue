@@ -2,9 +2,7 @@
 // 日凌预报（GSO）独立窗口 —— 与雨衰计算页同一范式的三栏工作台：
 //   左「配置列表」（configs.sun.json，ConfigTree 三件套）· 中「站表」（StationGrid，一行一站）·
 //   右「结果」（按站 × 季，读数卡 + 逐日表）。
-// 计算在主进程（core.calculateSunOutageSeasons，v5.2 引擎），本组件只负责采集 / 展示 / 持久化。
-// 取星两档：定轨＝把卫星当理想地球静止轨道（按轨位）；星历＝按该星 GP 根数逐时刻 SGP4 推算。
-// 判据两档：恶化门限＝ D(θ) ≥ D_th；纯几何＝ θ_th ≡ θ_3dB = 70λ/D。
+// 计算由主进程调用 core.calculateSunOutageSeasons。按 UTC 事件的绝对时间做显示、定位与导出。
 import { ref, reactive, shallowRef, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { askConfirm } from '../shared/ui/useConfirm.js'   // 确认框（全平台一份）
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -24,24 +22,26 @@ import { useConfigTree } from '../shared/useConfigTree.js'
 import { useConfigAutosave } from '../shared/useConfigAutosave.js'
 import { useConfigVersions } from '../shared/useConfigVersions.js'
 import { stableStringify } from '../shared/configDirty.js'
-import { tzParts, tzTag, normTzMode } from '../shared/tz.js'
+import { fillStationGeo } from '../shared/lbDefaultSite.js'
+import { tzParts, normTzMode } from '../shared/tz.js'
 import { byLang, curLang } from '../shared/i18n/lang.js'
-import { halfStr } from '../shared/num.js'
+import { numStrict } from '../shared/num.js'
 import { epochMs } from '../shared/epochMs.js'
-import { fmtGeoSlot, classifyOrbit } from '../shared/orbitClass.js'
+import { fmtGeoSlot, isSynchronousPeriod } from '../shared/orbitClass.js'
 import { SAT_PRESETS } from '../linkbudget/satPresets.js'
 import { ensureSearchPool, findPoolByNorad, orbitSpecOf, slotLonOf } from '../ngso/satSearchPool.js'
 import {
   sunFields, GRID_GROUPS, RESULT_DIGITS, SEASONS, SEASON_CN, normSeasons,
-  defaultRow, effectiveRow, buildSpec, blankState, normState, equinoxApproxMs,
+  defaultRow, blankState, normState, bandOf,
   normSatName, matchSat, SAT_SOURCE_LABEL, ORBIT_TYPE, ORBIT_INLINE_MAX
 } from './sunParams.js'
+import { sunInputs, computeSunRows, sunSection, sunExport } from './sunResults.js'
 
 const api = (typeof window !== 'undefined' && window.api) ? window.api.sunOutage : null
 const STATE_KEY = 'sun/last'      // 只记「上次打开的是哪一份」；v1.5.1 及以前存的是整份场景（见 onMounted 的迁移）
 const winApi = (typeof window !== 'undefined' && window.api) || null   // 配置库（store.*）走总桥
 const p2 = (n) => String(n).padStart(2, '0')
-const pf = (v) => { const x = parseFloat(halfStr(v)); return Number.isFinite(x) ? x : NaN }
+const pf = numStrict
 const fx = (v, d) => (v == null || !Number.isFinite(+v)) ? '—' : (+v).toFixed(d)
 
 // ============ 窗内提示（shared/useNotice：普通 4 s · 导出带「打开 · 在文件夹中显示」· 失败常驻）============
@@ -98,9 +98,24 @@ const seasonOn = (s) => seasons.value.includes(s)
 let _sid = 1
 function mkRow(over) { return { ...defaultRow(), ...(over || {}), _id: 's' + (_sid++) } }
 const stations = reactive([mkRow()])
-const fields = computed(() => sunFields(seasons.value))
+const fields = computed(() => sunFields(seasons.value, criterion.mode))
+function ghostOf(row, f) {
+  if (f.key === 'altitude') return '0'
+  if (f.key === 'frequency') return bandOf(row.band).freq
+  if (f.key === 'sysTemp') return bandOf(row.band).sysTemp
+}
 const cities = ref([])
 async function citySearch(kw) { try { return (api && await api.searchCities(kw)) || [] } catch (e) { return [] } }
+// 日凌直接用表内海拔计算，取输入快照和离开配置前需等待地形回填。
+const geoFills = new Set()
+function autoGeo(row, skip) {
+  const task = fillStationGeo(winApi, row, 'longitude', 'latitude', null, 'altitude', skip)
+  geoFills.add(task)
+  return task.finally(() => geoFills.delete(task))
+}
+async function flushGeo() {
+  while (geoFills.size) await Promise.all(geoFills)
+}
 
 // ============ 结果（按行 _id 存，绝不按下标）============
 const resultById = shallowRef({})     // { 行_id: { vernal: r|null, autumnal: r|null } }
@@ -110,14 +125,10 @@ const resultsStale = ref(false)
 const hasResults = computed(() => stations.some((r) => resultById.value[r._id]))
 const selectedId = ref(stations[0]._id)
 
-const globals = () => ({
-  satSource: sat.source, slotLon: sat.slotLon, orbit: sat.orbit,
-  year: year.value, seasons: seasons.value,
-  criterion: { mode: criterion.mode, degDb: criterion.degDb }
-})
+const calculated = shallowRef(null)
 
 // ============ F10.7 数据（顶栏读数）============
-// 太阳亮温按野边山回归谱 + F10.7 算出来，F10.7 由主进程按分点日从 NOAA SWPC 取。
+// 太阳亮温按野边山回归谱 + F10.7 算出来，F10.7 由主进程从 NOAA SWPC 取。
 // 这一行只报【本机这份 SWPC 数据的时间与来源】；点一下硬刷一遍全链路。
 // 刷新完不自动重算 —— 结果卡里那一行写的是算的时候用的值。
 const sfStatus = shallowRef(null)
@@ -166,88 +177,95 @@ const F107_SRC = {
 function f107Line(m) {
   if (!m || !(m.f107 > 0)) return ''
   const s = F107_SRC[m.f107Source] ? byLang(F107_SRC[m.f107Source][0], F107_SRC[m.f107Source][1]) : (m.f107Source || '')
-  return `F10.7 ${m.f107.toFixed(1)} · ${s}${m.f107At ? ' ' + m.f107At : ''}`
+  return `F10.7 ${m.f107} · ${s}${m.f107At ? ' ' + m.f107At : ''}`
 }
 
-// 任一计算输入变化 → 亮「输入已变」（不做打字防抖自动重算，与雨衰页同口径）
-// ★ F10.7 不在其中：它不是用户输入，刷新它也不该把结果判作过期。
-watch([sat, year, seasons, criterion, stations], () => { if (hasResults.value) resultsStale.value = true }, { deep: true })
+// 取消期间不显示半张结果表。重新计算前的已完成快照仍可查看。
+let activeJob = null
+function cancelCompute() {
+  activeJob?.abort()
+  activeJob = null
+  computing.value = false
+  progress.value = ''
+}
+onBeforeUnmount(cancelCompute)
+const inputs = [sat, year, seasons, criterion, stations]
+watch(inputs, () => {
+  if (hasResults.value) resultsStale.value = true
+}, { deep: true })
 
-// —— 表内结果列取值 ——
+// 两季不一致的值并列显示，任一季报错不遮挡另一季。
 const extraValues = computed(() => {
   const out = {}
   for (const row of stations) {
     const r = resultById.value[row._id]
     if (!r) continue
-    const any = r.vernal || r.autumnal
-    const bad = !any || any.error
-    const o = {
-      satAz: bad ? '✕' : fx(any.satAz, RESULT_DIGITS.satAz),
-      satEl: bad ? '✕' : fx(any.satEl, RESULT_DIGITS.satEl),
-      thresholdAngle: bad ? '✕' : fx(any.thresholdAngle, RESULT_DIGITS.thresholdAngle)
+    const good = SEASONS.map(s => r[s]).filter(q => q && !q.error)
+    const o = {}
+    for (const k of ['satAz', 'satEl', 'thresholdAngle']) {
+      o[k] = good.length ? [...new Set(good.map(q => fx(q[k], RESULT_DIGITS[k])))].join(' / ') : '✕'
     }
     for (const [s, dk, mk] of [['vernal', 'vDays', 'vMax'], ['autumnal', 'aDays', 'aMax']]) {
       const q = r[s]
       if (!q) continue
-      o[dk] = q.error ? '✕' : String(q.totalDays)
-      o[mk] = q.error ? '✕' : (q.maxDurationSec / 60).toFixed(RESULT_DIGITS[mk])
+      o[dk] = q.error ? '✕' : String(q.dayCount ?? q.totalDays)
+      o[mk] = q.error ? '✕' : (Math.round((q.peakRecord?.durationExactSec ?? q.maxDurationSec) / 6) / 10).toFixed(RESULT_DIGITS[mk])
     }
     out[row._id] = o
   }
   return out
 })
-// 算不出的站整行结果格标红（数值着色保留，不出文字判定）
 function cellClassFn(f, row) {
-  if (!f.ro) return null
-  const r = resultById.value[row._id]
-  if (!r) return null
-  const any = r.vernal || r.autumnal
-  return (!any || any.error) ? 'st-bad' : null
+  return f.ro && extraValues.value[row._id]?.[f.key] === '✕' ? 'st-bad' : null
 }
 
-// ============ 计算（按 8 行一块分批，算完一块就上屏）============
-// 返回是否按当前输入算完了整表（逐站算不出的 ✕ 也算算完）：导出前补算要据此决定导不导（见 runExport）
-let _gen = 0
 async function compute() {
   if (!api) { toast('计算需在桌面客户端中运行'); return false }
   if (!stations.length) { toast('暂无地球站。'); return false }
-  const y = parseInt(String(halfStr(year.value)), 10)
-  if (!(y >= 1900 && y <= 2200)) { toast('年份需在 1900 ~ 2200 之间'); return false }
-  if (sat.source === 'slot' && !Number.isFinite(pf(sat.slotLon))) { toast('卫星轨位未填写。'); return false }
-  if (criterion.mode === 'degradation' && !(pf(criterion.degDb) > 0)) { toast('恶化门限需大于 0 dB'); return false }
-
-  const gen = ++_gen
+  if (computing.value) return false
+  const job = activeJob = new AbortController()
   computing.value = true
-  const ids = stations.map((r) => r._id)
-  const g = globals()
-  const specs = stations.map((r) => buildSpec(r, g))
-  const acc = {}
+  let stop
   try {
-    for (let i = 0; i < specs.length; i += 8) {
-      const chunk = JSON.parse(JSON.stringify(specs.slice(i, i + 8)))   // 出 IPC 前落成纯数据
-      progress.value = specs.length > 8 ? byLang(`计算中… ${Math.min(i + 8, specs.length)}/${specs.length}`, `Computing… ${Math.min(i + 8, specs.length)}/${specs.length}`) : ''
-      const out = await api.computeBatch(chunk)
-      if (gen !== _gen) return false                                  // 重算期间又点了计算：本轮作废
-      const arr = Array.isArray(out) ? out : []
-      for (let j = 0; j < arr.length; j++) if (ids[i + j]) acc[ids[i + j]] = arr[j]
-      resultById.value = { ...acc }
+    if (geoFills.size) await flushGeo()
+    if (job !== activeJob || !stations.length) return false
+    // 仅在快照取定后监听，避免海拔回填取消本次计算。
+    stop = watch(inputs, cancelCompute, { deep: true, flush: 'sync', once: true })
+    const snapshot = sunInputs(sat, year.value, seasons.value, criterion, stations)
+    const showProgress = (n, count) => {
+      progress.value = byLang('计算中… ', 'Computing… ') + n + '/' + count
     }
+    showProgress(0, snapshot.rows.length)
+    const acc = await computeSunRows(api, snapshot.rows, job.signal, showProgress)
+    if (job !== activeJob) return false
+    calculated.value = snapshot
+    resultById.value = acc
     resultsStale.value = false
-    loadSolarFlux()        // 算完再取一次：主进程算的时候可能顺手把 SWPC 刷新了
-    const errs = Object.values(acc).filter((x) => { const a = x && (x.vernal || x.autumnal); return !a || a.error }).length
-    toast(errs ? byLang(`完成，${errs}/${ids.length} 个地球站算不出（见表内 ✕）`, `Done, ${errs}/${ids.length} stations failed`)
-      : byLang(`完成，共 ${ids.length} 个地球站`, `Done, ${ids.length} stations`))
+    loadSolarFlux()
+    const errs = Object.values(acc).filter(r => snapshot.seasons.some(s => r[s].error)).length
+    const n = snapshot.rows.length
+    toast(errs ? byLang('计算异常 ' + errs + '/' + n + ' 站', 'Calculation errors at ' + errs + '/' + n + ' stations')
+      : byLang('完成，共 ' + n + ' 个地球站', 'Done, ' + n + ' stations'))
     return true
   } catch (e) {
-    if (gen === _gen) { reportError('计算失败', e); resultById.value = {} }
+    if (job === activeJob) {
+      reportError('计算失败', e)
+      resultsStale.value = hasResults.value
+    }
     return false
   } finally {
-    if (gen === _gen) { computing.value = false; progress.value = '' }
+    stop?.()
+    if (job === activeJob) {
+      activeJob = null
+      computing.value = false
+      progress.value = ''
+    }
   }
 }
 const calcText = computed(() => {
   const n = stations.length
-  const s = seasons.value.length === 2 ? byLang('两季', 'both') : SEASON_CN[seasons.value[0]]
+  const s = seasons.value.length === 2 ? byLang('两季', 'both') :
+    byLang(SEASON_CN[seasons.value[0]], seasons.value[0] === 'vernal' ? 'spring' : 'autumn')
   return byLang(`计算（${n} 站 · ${s}）`, `Compute (${n} sta · ${s})`)
 })
 
@@ -257,17 +275,17 @@ const searchOpen = ref(false)
 const poolRecs = shallowRef(null)
 const poolLoading = ref(false)
 const poolErr = ref('')
-async function ensurePool() {
-  if (poolRecs.value || poolLoading.value) return
+let poolVersion = ''
+async function ensurePool(force = false) {
+  if (poolLoading.value) return
   poolLoading.value = true; poolErr.value = ''
   try {
-    const res = await ensureSearchPool()
-    // 本窗口只算 GSO：候选只留 GEO / IGSO（区制判定走 shared/orbitClass.js 同一份）
-    poolRecs.value = (res.all || []).filter((r) => {
-      const mm = Number(r.meanMotion)
-      const k = classifyOrbit({ e: Number(r.ecc) || 0, inclDeg: Number(r.incl) || 0, periodMin: mm > 0 ? 1440 / mm : NaN })
-      return k === 'GEO' || k === 'IGSO'
-    })
+    // 点序列清单没有周期。选中后由内核按实际星历判别，不能在此一律当作非同步轨道过滤。
+    const meta = await winApi?.omm?.customList?.()
+    const version = JSON.stringify(meta?.groups || [])
+    const res = await ensureSearchPool(force || (!!poolVersion && poolVersion !== version))
+    poolVersion = version
+    poolRecs.value = (res.all || []).filter(r => r.orbitType === 'ephem' || isSynchronousPeriod(1440 / Number(r.meanMotion)))
   } catch (e) {
     poolErr.value = ((e && e.message) || String(e))
   } finally { poolLoading.value = false }
@@ -276,7 +294,7 @@ async function ensurePool() {
 const candidates = computed(() => {
   const out = [], seen = new Map()
   for (const r of (poolRecs.value || [])) {
-    const key = normSatName(r.name)
+    const key = r.orbitType === 'ephem' ? JSON.stringify(r.ref) : normSatName(r.name)
     if (seen.has(key)) continue
     const rec = { ...r, _key: key, src: 'pool' }
     seen.set(key, rec); out.push(rec)
@@ -305,22 +323,31 @@ function onSearchFocus() { ensurePool(); searchOpen.value = true }
 function onSearchBlur() { setTimeout(() => { searchOpen.value = false }, 150) }
 function pickSat(rec) {
   searchOpen.value = false
+  let orbit = null
+  if (rec.src !== 'preset') {
+    try { orbit = orbitSpecOf(rec) } catch { toast('该卫星的轨道类型无法用于日凌计算'); return }
+  }
   sat.name = rec.name
   sat.groupLabel = rec.groupLabel || ''
   if (rec.src === 'preset') {
     sat.noradId = ''; sat.orbit = null; sat.epoch = ''; sat.inclDeg = null; sat.source = 'slot'
   } else {
     sat.noradId = String(rec.noradId || '')
-    try { sat.orbit = orbitSpecOf(rec) } catch (e) { sat.orbit = null; toast('该卫星的轨道类型无法用于日凌计算') }
+    sat.orbit = orbit
     sat.epoch = rec.epoch || ''
-    sat.inclDeg = Number(rec.incl) || 0
+    sat.inclDeg = rec.incl == null ? null : Number(rec.incl)
+    if (rec.orbitType === 'ephem' || Number(rec.incl) >= 5 || Number(rec.ecc) > 0.01) sat.source = 'ephemeris'
   }
-  if (Number.isFinite(rec._slot)) sat.slotLon = rec._slot.toFixed(2)
+  sat.slotLon = Number.isFinite(rec._slot) ? rec._slot.toFixed(2) : ''
   kw.value = ''
 }
 async function refreshOrbit() {
   if (!sat.noradId) return
-  const rec = await findPoolByNorad(sat.noradId)
+  const id = sat.noradId
+  await ensurePool(true)
+  if (poolErr.value) { reportError('更新失败', poolErr.value); return }
+  const rec = await findPoolByNorad(id, sat.orbit?.ccRef)
+  if (sat.noradId !== id) return
   if (!rec) { toast('星历库中未找到该卫星'); return }
   try { sat.orbit = orbitSpecOf(rec) } catch (e) { toast('该卫星的轨道类型无法用于日凌计算'); return }
   sat.epoch = rec.epoch || ''
@@ -344,7 +371,7 @@ let _ctxReady = false, _ctxChain = Promise.resolve()
 function onToolContext(c) { if (!_ctxReady) { _ctxQueue.push(c); return } _ctxChain = _ctxChain.then(() => applyToolContext(c)).catch((e) => { reportError('载入地图带入的对象', e) }) }
 function flushToolContext() { _ctxReady = true; for (const c of _ctxQueue.splice(0)) onToolContext(c) }
 const ctxNameKey = (s) => String(s || '').trim().toLowerCase()
-const isCurSat = (s) => (s.noradId && sat.noradId ? String(sat.noradId) === s.noradId : ctxNameKey(sat.name) === ctxNameKey(s.name))
+const isCurSat = (s) => (s.noradId ? String(sat.noradId) === String(s.noradId) : ctxNameKey(sat.name) === ctxNameKey(s.name))
 async function applyToolContext(c) {
   if (!c) return
   const s = c.sat, sites = c.sites || []
@@ -356,20 +383,30 @@ async function applyToolContext(c) {
     if (!n) return
     fresh = true
     let rec = null
-    if (s.noradId) { try { rec = await findPoolByNorad(s.noradId) } catch (e) { rec = null } }
+    if (s.noradId) {
+      try {
+        await ensurePool()
+        rec = await findPoolByNorad(s.noradId)
+      } catch (e) { rec = null }
+    }
     if (rec) {
       const lon = slotLonOf(rec)
       pickSat({ ...rec, _slot: Number.isFinite(lon) ? lon : (s.slotLon != null ? s.slotLon : NaN) })
     } else {
       // 池里没有（离线 / 天线树虚拟星的合成号）：不记编号，免得之后「刷新星历」按一个查不到的号去找
       Object.assign(sat, { name: s.name || sat.name, noradId: '', orbit: null, epoch: '', inclDeg: null, groupLabel: '', source: 'slot' })
-      if (s.slotLon != null) sat.slotLon = s.slotLon.toFixed(2)
+      sat.slotLon = s.slotLon != null ? s.slotLon.toFixed(2) : ''
     }
   }
   if (sites.length) {
-    const rows = sites.map((x) => mkRow({ stationName: x.name || '', longitude: String(x.lon), latitude: String(x.lat) }))
-    if (fresh) stations.splice(0, stations.length, ...rows)
-    else stations.push(...rows)
+    const rows = sites.map((x) => {
+      const row = mkRow({ stationName: x.name || '', longitude: String(x.lon), latitude: String(x.lat) })
+      if (Number.isFinite(x.altM)) row._siteAltitude = row.altitude = String(x.altM / 1000)
+      return row
+    })
+    const at = fresh ? 0 : stations.length
+    stations.splice(at, fresh ? stations.length : 0, ...rows)
+    await Promise.all(rows.map((_, i) => autoGeo(stations[at + i])))
   }
   toast((sites.length
     ? byLang(`已添加 ${sites.length} 个地球站（${sat.name}）`, `Added ${sites.length} station${sites.length === 1 ? '' : 's'} (${sat.name})`)
@@ -378,41 +415,24 @@ async function applyToolContext(c) {
 const _stopCtx = (typeof window !== 'undefined' && window.api && window.api.tools) ? window.api.tools.onContext(onToolContext) : null
 onBeforeUnmount(() => { if (_stopCtx) _stopCtx() })
 const slotText = computed(() => fmtGeoSlot(pf(sat.slotLon)) || (sat.slotLon ? sat.slotLon + '°E' : '—'))
-// 星历档读数：历元 · 距各分点天数 · 倾角（含运行时数据的读数行，口径说明放 title）
+// 历元只给出日期，各次峰值与历元的有符号时差见事件表。
+function localStamp(ms) {
+  if (!Number.isFinite(ms)) return '—'
+  const t = tzParts(ms, tzMode.value)
+  return t.y + '-' + p2(t.mo) + '-' + p2(t.d) + ' ' + p2(t.h) + ':' + p2(t.mi)
+}
 const epochRead = computed(() => {
   if (sat.source !== 'ephemeris' || !sat.epoch) return null
-  const ms = epochMs(sat.epoch)          // OMM 历元不带 Z，裸 Date.parse 会按本机时区解，差几小时
+  const ms = epochMs(sat.epoch)
   if (!Number.isFinite(ms)) return null
-  const t = tzParts(ms, tzMode.value)
-  const y = parseInt(String(halfStr(year.value)), 10)
-  const gaps = seasons.value.map((s) => {
-    const eq = equinoxApproxMs(y, s)
-    const d = Number.isFinite(eq) ? Math.round((eq - ms) / 86400e3) : NaN
-    return {
-      season: s,
-      // 含运行时数据的读数：整串由 byLang 出中英，不进呈现层词典
-      text: byLang('距' + SEASON_CN[s], 'from ' + (s === 'vernal' ? 'spring equinox' : 'autumn equinox')),
-      days: Number.isFinite(d) ? String(d).replace('-', '−') : '—',
-      far: Number.isFinite(d) && Math.abs(d) > 60
-    }
-  })
-  return {
-    stamp: `${t.y}-${p2(t.mo)}-${p2(t.d)} ${p2(t.h)}:${p2(t.mi)}`,
-    gaps,
-    incl: Number.isFinite(Number(sat.inclDeg)) ? Number(sat.inclDeg).toFixed(2) : '—'
-  }
+  return { stamp: localStamp(ms), incl: fx(sat.inclDeg, 2) }
 })
-// 星历覆盖区间（本期 SGP4 恒无区间；外部星历接进来时这一行才会出现）
 const spanRead = computed(() => {
-  const r = selResult.value && (selResult.value.vernal || selResult.value.autumnal)
-  const sp = r && r.model && r.model.ephemSpan
-  if (!sp) return null
-  const d = (iso) => { const t = tzParts(Date.parse(iso), tzMode.value); return `${p2(t.mo)}-${p2(t.d)}` }
-  const cov = r.coverageDays == null ? null : (61 - r.coverageDays)
-  return {
-    start: d(sp.start), end: d(sp.end),
-    miss: cov ? byLang(`缺 ${cov} 天`, `${cov} days missing`) : ''
-  }
+  if (sat.source !== 'ephemeris') return null
+  const span = !resultsStale.value && sections.value.find(x => x.r.model?.ephemSpan)?.r.model.ephemSpan
+  if (span) return { start: localStamp(epochMs(span.start)), end: localStamp(epochMs(span.end)) }
+  if (sat.orbit?.type === 'ephem') return { start: localStamp(sat.orbit.t0), end: localStamp(sat.orbit.t1) }
+  return null
 })
 
 // ============ 结果栏 ============
@@ -423,137 +443,38 @@ watch(() => stations.map((s) => s._id).join(','), () => {
 function onRowFocus(i, id) { if (id) selectedId.value = id }
 const selRow = computed(() => stations.find((s) => s._id === selectedId.value) || null)
 const selResult = computed(() => (selRow.value && resultById.value[selRow.value._id]) || null)
-const selError = computed(() => {
-  const r = selResult.value
-  if (!r) return ''
-  const any = r.vernal || r.autumnal
-  return (any && any.error) ? (any.message || '计算失败') : ''
-})
 const stationLabel = (row, i) => `${i + 1} · ${(row.stationName || '').trim() || byLang('地球站', 'Station')}`
-// 选中站 × 所选季的分段（春分在前）
+// 每一季分别处理，不用春分状态推断秋分。
 const sections = computed(() => {
   const r = selResult.value
   if (!r) return []
-  const out = []
-  for (const s of seasons.value) {
+  return SEASONS.filter(s => r[s]).map(s => {
     const q = r[s]
-    if (!q || q.error) continue
-    out.push({ key: s, label: SEASON_CN[s], r: q })
-  }
-  return out
+    const data = sunSection(q, tzMode.value)
+    const rows = data.rows
+    const span = rows.length ? rows[0].date + ' ~ ' + rows[rows.length - 1].endDate : '—'
+    return { key: s, label: SEASON_CN[s], r: q, data, span, hasAge: rows.some(d => Number.isFinite(d.epochAgeDays)) }
+  })
 })
-// 时刻：引擎给 UTC 日期 + UTC 时刻 → 按显示时区平移（自动含跨日）
-function shift(dateUTC, hms) {
-  const ms = Date.parse(`${dateUTC}T${hms}Z`)
-  if (!Number.isFinite(ms)) return { date: dateUTC, time: hms, sec: 0, ms: NaN }
-  const t = tzParts(ms, tzMode.value)
-  return { date: `${t.y}-${p2(t.mo)}-${p2(t.d)}`, time: `${p2(t.h)}:${p2(t.mi)}:${p2(t.s)}`, sec: t.h * 3600 + t.mi * 60 + t.s, ms }
-}
-const dDate = (d) => shift(d.date, d.startTimeUTC).date
-// 日凌区间：按显示时区取首末日期（引擎的 startDate/endDate 是 UTC 日期，换档会与逐日表对不上）
-function spanOf(sec) {
-  const rows = sec.r.dailyResults
-  if (!rows.length) return '—'
-  return dDate(rows[0]) + ' ~ ' + dDate(rows[rows.length - 1])
-}
-const dStart = (d) => shift(d.date, d.startTimeUTC).time
-const dPeak = (d) => shift(d.date, d.peakTimeUTC).time
-const dEnd = (d) => shift(d.date, d.endTimeUTC).time
-// 峰值恶化三档着色（数值着色，不出文字判定）
 const degClass = (v) => (v >= 10 ? 'v-danger' : v >= 3 ? 'v-warn' : 'v-ok')
-function tagOf(sec) { return tzTag(tzMode.value, sec) }
-const secLabel = (sec) => {
-  const r = sec && sec.r
-  const ms = r ? Date.parse(`${r.equinoxDate}T12:00:00Z`) : Date.now()
-  return tagOf(ms)
-}
 
-// —— 逐日表一行 → 主窗口（C3，api.scene.cmd）：拨时间轴到该日峰值时刻 · 聚焦这颗星 · 时间轴上标出该日日凌窗口 ——
-// 主窗口不在 / 老主进程没有 scene 通道时按钮不出。时刻按引擎给的 UTC 日期 + 时刻还原（跨 UTC 零点的那一日把
-// 峰值 / 结束顺延一天）；星按当前这颗认（NORAD 优先，定轨档没有编号就按星名）。
-const sceneApi = (typeof window !== 'undefined' && window.api && window.api.scene && window.api.scene.cmd) ? window.api.scene : null
+const sceneApi = winApi?.scene?.cmd ? winApi.scene : null
 async function locateInMain(d) {
-  if (!sceneApi || !d) return
-  const at = (hms) => Date.parse(`${d.date}T${hms}Z`)
-  const t0 = at(d.startTimeUTC)
-  const fix = (t) => (Number.isFinite(t) && Number.isFinite(t0) && t < t0 ? t + 86400e3 : t)
-  const tp = fix(at(d.peakTimeUTC)), t1 = fix(at(d.endTimeUTC))
-  if (!Number.isFinite(tp)) return
-  const row = selRow.value
-  const site = (row && String(effectiveRow(row).stationName || '').trim()) || byLang('地球站', 'Station')
+  if (!sceneApi || !d || resultsStale.value || !calculated.value) return
+  const { sat: target, rows } = calculated.value
+  const site = rows.find(r => r.id === selectedId.value)?.name || byLang('地球站', 'Station')
   try {
-    await sceneApi.cmd('seekClock', { tMs: tp })
-    if (sat.noradId || (sat.name || '').trim()) {
-      await sceneApi.cmd('focusSat', sat.noradId ? { norad: String(sat.noradId), name: sat.name || '' } : { name: String(sat.name).trim() })
+    await sceneApi.cmd('seekClock', { tMs: d.peakMs })
+    if (target.noradId || target.name) {
+      await sceneApi.cmd('focusSat', target.noradId ? { norad: String(target.noradId), name: target.name } : { name: target.name })
     }
-    if (Number.isFinite(t0)) {
-      await sceneApi.cmd('markTime', { t0, t1: Number.isFinite(t1) ? t1 : undefined, label: byLang('日凌 ', 'Sun outage ') + site, src: 'suntool' })
-    }
+    await sceneApi.cmd('markTime', { t0: d.startMs, t1: d.endMs, label: byLang('日凌 ', 'Sun outage ') + site, src: 'suntool' })
   } catch (e) { reportError('在主窗口定位', e) }
 }
 
 // ============ 导出 ============
-// 逐站导出对象：Excel 吃 *Sec（秒）、Word 吃 *Disp（显示串），一套 payload 两处共用。
-function stationExport(row) {
-  const e = effectiveRow(row)
-  const r = resultById.value[row._id] || {}
-  const any = r.vernal || r.autumnal
-  const good = any && !any.error
-  const out = {
-    name: e.stationName, lat: pf(e.latitude), lon: pf(e.longitude),
-    band: e.band, freq: pf(e.frequency), diameter: pf(e.diameter), sysTemp: pf(e.sysTemp),
-    satAz: good ? any.satAz : null, satEl: good ? any.satEl : null,
-    beamWidth: good ? any.beamWidth : null, thresholdAngle: good ? any.thresholdAngle : null,
-    boresightDeg: good && any.model ? any.model.boresightDeg : null,
-    solarTemp: good && any.model ? any.model.solarTemp : null,
-    // F10.7 的取值与出处（Word 参数表「太阳亮温」行 + 方法段那一句、ICS 描述行）
-    f107: good && any.model ? any.model.f107 : null,
-    f107Source: good && any.model ? any.model.f107Source : null,
-    f107At: good && any.model ? any.model.f107At : null,
-    error: good ? '' : ((any && any.message) || '')
-  }
-  for (const s of seasons.value) {
-    const q = r[s]
-    out[s] = (q && !q.error) ? {
-      days: q.totalDays,
-      maxMin: Math.round(q.maxDurationSec / 6) / 10,
-      equinoxDate: q.equinoxDate,
-      rows: q.dailyResults.map((d, i) => {
-        const st = shift(d.date, d.startTimeUTC), pk = shift(d.date, d.peakTimeUTC), en = shift(d.date, d.endTimeUTC)
-        return {
-          no: i + 1, date: st.date, dateUTC: d.date,
-          startSec: st.sec, peakSec: pk.sec, endSec: en.sec,
-          dateDisp: st.date, startDisp: st.time, peakDisp: pk.time, endDisp: en.time,
-          peakUtc: d.peakTimeUTC, startUtc: d.startTimeUTC, endUtc: d.endTimeUTC,
-          durSec: d.durationSec, durMin: Math.round(d.durationSec / 6) / 10, durStr: d.durationStr,
-          peakDb: d.peakCNdeg, sep: d.peakSeparation, isPeak: !!d.isPeak
-        }
-      })
-    } : null
-  }
-  return out
-}
-const tzLabel = computed(() => {
-  const y = parseInt(String(halfStr(year.value)), 10)
-  const ref = equinoxApproxMs(y, seasons.value[0] || 'vernal')
-  return tagOf(Number.isFinite(ref) ? ref : Date.now())
-})
 function exportPayload() {
-  return JSON.parse(JSON.stringify({
-    sat: {
-      name: (sat.name || '').trim() || slotText.value,
-      slotText: slotText.value,
-      slotLon: Number.isFinite(pf(sat.slotLon)) ? pf(sat.slotLon) : null,
-      source: sat.source, noradId: sat.noradId || null,
-      epoch: sat.epoch || null, inclDeg: sat.inclDeg
-    },
-    year: parseInt(String(halfStr(year.value)), 10),
-    seasons: seasons.value.slice(),
-    tzLabel: tzLabel.value,
-    criterion: { mode: criterion.mode, degDb: criterion.degDb },
-    stations: stations.map(stationExport),
-    lang: curLang()      // Word / Excel / ICS 的表头 / 表题 / 表注跟界面语言（report.js 日凌三件）
-  }))
+  return sunExport(calculated.value, resultById.value, tzMode.value, curLang())
 }
 const fileBase = computed(() => `${byLang('日凌预报', 'Sun Outage Forecast')}_${(sat.name || '').trim() || slotText.value}_${year.value}`)
 async function runExport(kind) {
@@ -563,6 +484,7 @@ async function runExport(kind) {
   if (resultsStale.value || !hasResults.value) {
     if (!(await compute()) || !hasResults.value) return
   }
+  if (resultsStale.value || computing.value || !calculated.value) return
   const p = exportPayload()
   p.defaultName = `${fileBase.value}.${kind === 'excel' ? 'xlsx' : kind === 'word' ? 'docx' : 'ics'}`
   const fn = kind === 'excel' ? api.exportExcel : kind === 'word' ? api.exportWord : api.exportIcs
@@ -585,7 +507,7 @@ function satOrbitForSave() {
 }
 function serializeState() {
   return normState({
-    orbitType: ORBIT_TYPE, name: '',
+    orbitType: ORBIT_TYPE, altitudeUnit: 'km', name: '',
     sat: { name: sat.name, noradId: sat.noradId, source: sat.source, slotLon: sat.slotLon, orbit: satOrbitForSave(), epoch: sat.epoch, inclDeg: sat.inclDeg, groupLabel: sat.groupLabel },
     year: year.value, seasons: seasons.value,
     criterion: { mode: criterion.mode, degDb: criterion.degDb },
@@ -595,6 +517,7 @@ function serializeState() {
 // 站表组件（StationGrid）：载入配置时要清它的撤销 / 重做栈
 const stationGridRef = ref(null)
 function applyState(st) {
+  cancelCompute()
   // 换了一份内容：表格撤销栈里存的是上一份的行，不清的话一按撤销就把它整张灌进当前配置（表格不随配置重建）
   if (stationGridRef.value) stationGridRef.value.clearHistory()
   const s = normState(st)
@@ -605,6 +528,7 @@ function applyState(st) {
   criterion.mode = s.criterion.mode; criterion.degDb = s.criterion.degDb
   stations.splice(0, stations.length, ...s.stations.map((r) => mkRow(r)))
   selectedId.value = stations[0] ? stations[0]._id : null
+  calculated.value = null
   resultById.value = {}        // 换一份配置就把结果撤掉（重算是秒级的）
   resultsStale.value = false
 }
@@ -624,6 +548,7 @@ function cfgLabelOf(st) {
 }
 function setBaseline() { autosave.attach() }
 async function guardedLeave() {
+  await flushGeo()
   if (await autosave.flush()) return true
   return await askConfirm(`「${cfgTree.activeName()}」的改动未能写入磁盘（${saveError.value}）。仍要离开？`)
 }
@@ -680,6 +605,7 @@ onMounted(async () => {
   try { localStorage.setItem(STATE_KEY, JSON.stringify({ activeId: activeId.value || null })) } catch (e) { /* 配额满等忽略 */ }
   // 关窗：把挂起的写盘冲掉即放行；只有写不进磁盘时才问一句
   api?.onCloseRequested?.(async () => {
+    await flushGeo()
     const ok = await autosave.flush()
     if (!ok && !(await askConfirm(`「${cfgTree.activeName()}」的改动未能写入磁盘（${saveError.value}）。仍要关闭窗口？`))) return
     api.confirmClose()
@@ -731,9 +657,9 @@ onMounted(async () => {
         <div class="lbr">
           <div class="lbr-g">
             <div class="lbr-items">
-              <button class="lbr-big primary" :disabled="computing || !api || !stations.length" :title="calcText + '（Ctrl+Enter）'" @click="compute">
-                <svg viewBox="0 0 16 16" class="lbr-svg fill"><path d="M4 2.5 13 8 4 13.5z" /></svg>
-                {{ computing ? '计算中…' : '计算' }}
+              <button class="lbr-big primary" :disabled="!api || !stations.length" :title="computing ? '取消' : calcText + '（Ctrl+Enter）'" @click="computing ? cancelCompute() : compute()">
+                <svg viewBox="0 0 16 16" class="lbr-svg fill"><path :d="computing ? 'M3 3H13V13H3Z' : 'M4 2.5 13 8 4 13.5z'" /></svg>
+                {{ computing ? '取消' : '计算' }}
               </button>
             </div>
             <div class="lbr-cap">计算</div>
@@ -798,7 +724,7 @@ onMounted(async () => {
             <div class="seg" role="radiogroup" aria-label="取星">
               <button type="button" class="sg" role="radio" :aria-checked="sat.source === 'slot'" :class="{ on: sat.source === 'slot' }" title="定轨：按轨位把卫星当理想地球静止轨道" @click="setSatSource('slot')">{{ SAT_SOURCE_LABEL.slot }}</button>
               <button type="button" class="sg" role="radio" :aria-checked="sat.source === 'ephemeris'" :class="{ on: sat.source === 'ephemeris' }" :disabled="!canEphem"
-                      :title="canEphem ? '星历：按该星 GP 根数逐时刻 SGP4/SDP4 推算真实位置（含倾角、偏心率与漂移，不含轨道保持机动）' : '需先检索到带星历的卫星'"
+                      :title="canEphem ? '逐时刻插值或传播，SGP4 不含轨道保持机动' : '需先检索到带星历的卫星'"
                       @click="setSatSource('ephemeris')">{{ SAT_SOURCE_LABEL.ephemeris }}</button>
             </div>
             <label class="rain-geom" :title="sat.source === 'ephemeris' ? '历元星下点经度（星历档下由根数计算得出）' : '定点轨位（东经为正，西经为负）'">
@@ -807,15 +733,11 @@ onMounted(async () => {
           </div>
           <div v-if="epochRead" class="so-read">
             <span class="so-read-k">历元</span><b data-i18n-skip>{{ epochRead.stamp }}</b>
-            <template v-for="g in epochRead.gaps" :key="g.season">
-              <span class="so-d" data-i18n-skip>·</span><span class="so-read-k" data-i18n-skip>{{ g.text }}</span><b :class="{ far: g.far }" data-i18n-skip>{{ g.days }}</b><span class="so-read-k">天</span>
-            </template>
             <span class="so-d" data-i18n-skip>·</span><span class="so-read-k">倾角</span><b data-i18n-skip>{{ epochRead.incl }}°</b>
             <button v-if="sat.orbit && sat.orbit.type === 'omm'" class="lb-mini" title="按 NORAD 回星历库重取根数" @click="refreshOrbit">刷新星历</button>
           </div>
           <div v-if="spanRead" class="so-read">
             <span class="so-read-k">星历覆盖</span><b data-i18n-skip>{{ spanRead.start }} ~ {{ spanRead.end }}</b>
-            <template v-if="spanRead.miss"><span class="so-d" data-i18n-skip>·</span><span class="so-read-k" data-i18n-skip>{{ spanRead.miss }}</span></template>
           </div>
         </div>
 
@@ -834,11 +756,12 @@ onMounted(async () => {
             <span class="rain-seg-lb">判据</span>
             <div class="seg" role="radiogroup" aria-label="判据">
               <button type="button" class="sg" role="radio" :aria-checked="criterion.mode === 'degradation'" :class="{ on: criterion.mode === 'degradation' }" title="恶化门限：D(θ) = 10·lg(1 + ΔT(θ)/T_sys) ≥ D_th" @click="criterion.mode = 'degradation'">恶化门限</button>
-              <button type="button" class="sg" role="radio" :aria-checked="criterion.mode === 'geometric'" :class="{ on: criterion.mode === 'geometric' }" title="纯几何：门限角 θ_th ≡ θ_3dB = 70λ/D（全宽，不加太阳视半径）" @click="criterion.mode = 'geometric'">纯几何</button>
+              <button type="button" class="sg" role="radio" :aria-checked="criterion.mode === 'geometric'" :class="{ on: criterion.mode === 'geometric' }" title="门限角取 3 dB 全宽" @click="criterion.mode = 'geometric'">纯几何</button>
+              <button type="button" class="sg" role="radio" :aria-checked="criterion.mode === 'service'" :class="{ on: criterion.mode === 'service' }" title="端到端 C/(N+I) 恶化达到晴空余量" @click="criterion.mode = 'service'">业务中断</button>
             </div>
-            <label class="rain-geom"><input v-model="criterion.degDb" :disabled="criterion.mode === 'geometric'" spellcheck="false" /><i>dB</i></label>
+            <label v-if="criterion.mode === 'degradation'" class="rain-geom"><input v-model="criterion.degDb" placeholder="1" spellcheck="false" /><i>dB</i></label>
             <span v-if="criterion.mode === 'geometric'" class="so-read-k" data-i18n-skip>θ_th = θ_3dB</span>
-            <span v-else class="seg nseg" role="radiogroup" aria-label="门限预设">
+            <span v-else-if="criterion.mode === 'degradation'" class="seg nseg" role="radiogroup" aria-label="门限预设">
               <button v-for="p in DEG_PRESETS" :key="p" type="button" class="sg" role="radio" :aria-checked="criterion.degDb === p" :class="{ on: criterion.degDb === p }" @click="criterion.degDb = p">{{ p }} dB</button>
             </span>
           </div>
@@ -847,9 +770,10 @@ onMounted(async () => {
         <div class="rain-grid">
           <StationGrid
             ref="stationGridRef" grid-id="sun.stations" :stations="stations" :fields="fields" :groups="GRID_GROUPS" :freeze-keys="false"
+            single-site :focus-id="selectedId"
             @xlsx-done="onGridXlsx"
-            :cities="cities" :city-search="citySearch"
-            :extra-values="extraValues" :cell-class="cellClassFn" :focus-id="selectedId" label="地球站"
+            :cities="cities" :city-search="citySearch" :auto-geo="autoGeo" :ghost-of="ghostOf"
+            :extra-values="extraValues" :cell-class="cellClassFn" label="地球站"
             @row-focus="onRowFocus"
           />
         </div>
@@ -868,64 +792,78 @@ onMounted(async () => {
         <div class="lb-result-bd">
           <!-- 不挂 data-i18n-skip：引擎报错串是固定文案，交给呈现层查词典（词条在 uiDict.data.js 的 EXACT）。
                词典里没有的串原样返回，与挂 skip 时的表现一致。 -->
-          <div v-if="selError" class="rain-err">{{ selError }}</div>
-          <template v-else-if="sections.length">
+          <template v-if="sections.length">
             <section v-for="sec in sections" :key="sec.key" class="so-sec">
               <h3 class="so-sec-t"><span>{{ sec.label }}</span> <b data-i18n-skip>{{ sec.r.equinoxDate }}</b></h3>
-              <div class="cards">
-                <div class="card"><i>分点</i><b data-i18n-skip>{{ sec.r.equinoxDate }}</b></div>
-                <div class="card"><i>日凌区间</i><b data-i18n-skip>{{ spanOf(sec) }}</b><span class="card-u">{{ sec.r.totalDays }} 天</span></div>
-                <div class="card"><i>单日最长</i><b data-i18n-skip>{{ sec.r.maxDurationStr }}</b></div>
-                <div class="card" title="太阳视位置 VSOP87+章动；太阳均匀盘 × 高斯主瓣精确卷积 → ΔT(θ)，D(θ)=10lg(1+ΔT/T_sys)"><i>主轴对准恶化上限</i><b data-i18n-skip>{{ sec.r.model.boresightDeg }} dB</b></div>
-                <div class="card" title="70λ/D（全宽）"><i>3 dB 波束宽</i><b data-i18n-skip>{{ sec.r.model.beamWidth3dB }}°</b></div>
-                <div class="card"><i>门限角</i><b data-i18n-skip>{{ sec.r.thresholdAngle }}°</b></div>
-                <div class="card"><i>卫星指向</i><b data-i18n-skip>Az {{ sec.r.satAz }}° · El {{ sec.r.satEl }}°</b></div>
-                <div class="card"><i>判据</i><b data-i18n-skip>{{ sec.r.model.criterion === 'geometric' ? 'θ_th = θ_3dB' : '≥' + sec.r.model.degThreshold + ' dB' }}</b></div>
-                <div class="card"><i>接收系统噪声温度</i><b data-i18n-skip>{{ sec.r.model.sysTemp }} K</b></div>
-                <div class="card" title="野边山 1–17 GHz 逐日流量对 F10.7 回归谱 · 17 GHz 以上按 NoRP 35/80 GHz 标定锚定"><i>太阳亮温</i><b data-i18n-skip>{{ sec.r.model.solarTemp }} K</b><span v-if="f107Line(sec.r.model)" class="card-u" data-i18n-skip>{{ f107Line(sec.r.model) }}</span></div>
-                <div v-if="sec.r.satSource === 'ephemeris'" class="card" title="星历档：分点日正午（UT）的星下点经度"><i>星下点</i><b data-i18n-skip>{{ sec.r.satLonEff }}°E</b></div>
-              </div>
-
-              <div v-if="sec.r.dailyResults.length" class="tblwrap">
-              <table class="tbl">
-                <thead>
-                  <tr>
-                    <th class="c">#</th>
-                    <th>日期</th>
-                    <th class="r">开始 <span data-i18n-skip>({{ secLabel(sec) }})</span></th>
-                    <th class="r">峰值 <span data-i18n-skip>({{ secLabel(sec) }})</span></th>
-                    <th class="r">结束 <span data-i18n-skip>({{ secLabel(sec) }})</span></th>
-                    <th class="r">时长</th>
-                    <th class="r">峰值恶化 dB</th>
-                    <th class="r">最小夹角 °</th>
-                    <th v-if="sceneApi" class="c"></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="(d, i) in sec.r.dailyResults" :key="d.date" :class="{ peak: d.isPeak }">
-                    <td class="c mono">{{ i + 1 }}</td>
-                    <td class="mono" data-i18n-skip>{{ dDate(d) }}<span v-if="d.isPeak" class="star" title="最长日"> <Icon name="star" :size="12" /></span></td>
-                    <td class="r mono" data-i18n-skip>{{ dStart(d) }}</td>
-                    <td class="r mono strong" data-i18n-skip>{{ dPeak(d) }}</td>
-                    <td class="r mono" data-i18n-skip>{{ dEnd(d) }}</td>
-                    <td class="r mono" data-i18n-skip>{{ d.durationStr }}</td>
-                    <td class="r mono" :class="degClass(d.peakCNdeg)" data-i18n-skip>{{ d.peakCNdeg }}</td>
-                    <td class="r mono" data-i18n-skip>{{ d.peakSeparation }}</td>
-                    <td v-if="sceneApi" class="c so-loc-td">
-                      <button class="so-loc" title="在主窗口定位" @click="locateInMain(d)"><Icon name="locate-fixed" :size="12" /></button>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-              </div>
-              <div v-else class="so-empty">
-                <p>本季无满足判据的日凌事件。</p>
-                <p class="dim" data-i18n-skip>{{ sec.r.model.boresightDeg }} dB · {{ sec.r.model.degThreshold }} dB</p>
-              </div>
+              <div v-if="sec.data.error" class="rain-err">{{ sec.data.error }}</div>
+              <template v-else>
+                <div v-if="sec.r.status === 'partial'" class="rain-err">
+                  <span>{{ sec.r.model.propagationFailed ? '轨道传播失败' : '星历覆盖不完整' }}</span>
+                  <b data-i18n-skip>{{ sec.r.coverageDays }}/{{ sec.r.scanDays }} d</b>
+                  <template v-if="sec.r.partialDays"> · <span>部分覆盖</span> <b data-i18n-skip>{{ sec.r.partialDays }} d</b></template>
+                </div>
+                <div v-if="sec.r.status === 'insufficient-range'" class="rain-err">搜索范围不足</div>
+                <div v-for="warning in sec.r.model.ephemWarnings" :key="warning" class="rain-err">{{ warning }}</div>
+                <div class="cards">
+                  <div class="card"><i>日凌区间</i><b data-i18n-skip>{{ sec.span }}</b></div>
+                  <div class="card"><i>事件次数 / UTC 天数</i><b data-i18n-skip>{{ sec.data.eventCount }} / {{ sec.data.days }}</b></div>
+                  <div class="card"><i>累计时长</i><b data-i18n-skip>{{ fx(sec.data.totalSec / 60, 2) }} min</b></div>
+                  <div class="card"><i>单次最长</i><b data-i18n-skip>{{ sec.data.rows.find(d => d.isPeak)?.durStr || sec.r.maxDurationStr }}</b></div>
+                  <div class="card" title="分点日模型"><i>主轴对准恶化上限</i><b data-i18n-skip>{{ sec.r.model.boresightDeg }} dB</b></div>
+                  <div class="card" title="实测半功率全宽，缺省 70λ/D"><i>3 dB 波束宽</i><b data-i18n-skip>{{ sec.r.model.beamWidth3dB }}°</b></div>
+                  <div class="card" title="分点日模型"><i>门限角</i><b data-i18n-skip>{{ sec.r.thresholdAngle }}°</b></div>
+                  <div v-if="sec.r.satAz != null" class="card" :title="localStamp(sec.r.model.referenceMs)"><i>卫星指向</i><b data-i18n-skip>Az {{ sec.r.satAz }}° · El {{ sec.r.satEl }}°</b></div>
+                  <div class="card" v-if="sec.r.model.criterion === 'service'"><i>晴空余量</i><b data-i18n-skip>{{ sec.r.model.marginDb }} dB</b></div>
+                  <div class="card" v-else><i>判据</i><b data-i18n-skip>{{ sec.r.model.criterion === 'geometric' ? 'θ_th = θ_3dB' : '≥' + sec.r.model.degThreshold + ' dB' }}</b></div>
+                  <div class="card"><i>接收系统噪声温度</i><b data-i18n-skip>{{ sec.r.model.sysTemp }} K</b></div>
+                  <div class="card" title="分点日模型"><i>太阳亮温</i><b data-i18n-skip>{{ sec.r.model.solarTemp }} K</b><span v-if="f107Line(sec.r.model)" class="card-u" data-i18n-skip>{{ f107Line(sec.r.model) }}</span></div>
+                  <div v-if="sec.r.satSource === 'ephemeris' && sec.r.satLonEff != null" class="card" :title="localStamp(sec.r.model.referenceMs)"><i>星下点</i><b data-i18n-skip>{{ sec.r.satLonEff }}°E</b></div>
+                </div>
+                <div v-if="sec.data.rows.length" class="tblwrap">
+                  <table class="tbl">
+                    <thead>
+                      <tr>
+                        <th class="c">#</th>
+                        <th>日期</th>
+                        <th class="r">开始 <span data-i18n-skip>({{ sec.data.tzLabel }})</span></th>
+                        <th class="r">峰值</th>
+                        <th class="r">结束</th>
+                        <th class="r">时长</th>
+                        <th class="r">峰值恶化 dB</th>
+                        <th v-if="sec.r.model.criterion === 'service'" class="r">C/(N+I) Δ dB</th>
+                        <th class="r">最小夹角 °</th>
+                        <th v-if="sceneApi" class="c"></th>
+                        <th v-if="sec.hasAge" class="r" title="事件峰值时刻减轨道历元">距历元 d</th>
+                        <th class="r">F10.7</th>
+                        <th class="r">T☉ K</th>
+                        <th class="r">θ_th °</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="d in sec.data.rows" :key="d.startMs" :class="{ peak: d.isPeak }">
+                        <td class="c mono">{{ d.no }}</td>
+                        <td class="mono" data-i18n-skip>{{ d.date }}<span v-if="d.isPeak" class="star" title="单次最长"> <Icon name="star" :size="12" /></span></td>
+                        <td class="r mono" data-i18n-skip>{{ d.startDisp }}</td>
+                        <td class="r mono strong" :title="d.orbitLabel" data-i18n-skip>{{ d.peakDisp }}</td>
+                        <td class="r mono" data-i18n-skip>{{ d.endDisp }}</td>
+                        <td class="r mono" data-i18n-skip>{{ d.durStr }}</td>
+                        <td class="r mono" :class="degClass(d.peakDb)" data-i18n-skip>{{ d.peakDb }}</td>
+                        <td v-if="sec.r.model.criterion === 'service'" class="r mono" data-i18n-skip>{{ fx(d.serviceDb, 2) }}</td>
+                        <td class="r mono" data-i18n-skip>{{ d.sep }}</td>
+                        <td v-if="sceneApi" class="c so-loc-td">
+                          <button class="so-loc" title="在主窗口定位" :disabled="resultsStale || computing" @click="locateInMain(d)"><Icon name="locate-fixed" :size="12" /></button>
+                        </td>
+                        <td v-if="sec.hasAge" class="r mono" data-i18n-skip>{{ fx(d.epochAgeDays, 2) }}</td>
+                        <td class="r mono" :title="[f107Line(d), d.f107Product, d.f107FetchedAt].filter(Boolean).join(' · ')" data-i18n-skip>{{ fx(d.f107, 2) }}</td>
+                        <td class="r mono" data-i18n-skip>{{ fx(d.solarTemp, 0) }}</td>
+                        <td class="r mono" data-i18n-skip>{{ fx(d.thresholdAngle, 3) }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div v-else-if="!sec.r.status || sec.r.status === 'no-event'" class="so-empty"><p>本季无满足判据的日凌事件。</p></div>
+              </template>
             </section>
-          </template>
-          <template v-else-if="selResult">
-            <div class="so-empty"><p>本季无满足判据的日凌事件。</p></div>
           </template>
           <div v-else class="so-empty"><p>尚无计算结果。</p></div>
         </div>
@@ -1003,7 +941,6 @@ onMounted(async () => {
 .so-read { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-3); color: var(--text-muted); }
 .so-read-k { font-size: var(--fs-2); color: var(--text-faint); white-space: nowrap; }
 .so-read b { font-family: var(--font-mono); font-weight: 400; color: var(--text); }
-.so-read b.far { color: var(--warn); }
 
 .rain-grid { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; display: flex; padding: 8px; }
 .rain-grid > * { flex: 1 1 auto; min-height: 0; min-width: 0; }
@@ -1016,15 +953,15 @@ onMounted(async () => {
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px; margin-bottom: 12px; }
 .card { border: 1px solid var(--border); background: var(--bg); padding: 6px 9px; border-radius: var(--r-ctl); display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .card i { font-style: normal; font-size: var(--fs-1); color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.card-u { font-size: var(--fs-1); color: var(--text-faint); font-family: var(--font-mono); }
+.card-u { font-size: var(--fs-1); color: var(--text-faint); font-family: var(--font-mono); overflow-wrap: anywhere; }
 .card b { font-weight: 600; font-size: var(--fs-3); color: var(--text); font-family: var(--font-mono); }
 
-/* 八列在 540 px 栏里放不下：整表可横滚，别把「峰值恶化」「最小夹角」两列挤没 */
+/* 540 px 默认栏优先呈现到最小夹角，跨日时间、英文与逐事件模型可横滚。 */
 .tblwrap { overflow-x: auto; }
 .tbl { width: 100%; min-width: 520px; border-collapse: collapse; font-size: var(--fs-3); }
 .tbl td, .tbl th { white-space: nowrap; }
-.tbl th { text-align: left; color: var(--text-muted); font-weight: 500; border-top: 2px solid var(--border-strong); border-bottom: 1px solid var(--border-strong); padding: 5px 7px; white-space: nowrap; }
-.tbl td { padding: 4px 7px; border-bottom: 1px solid var(--border); }
+.tbl th { text-align: left; color: var(--text-muted); font-weight: 500; border-top: 2px solid var(--border-strong); border-bottom: 1px solid var(--border-strong); padding: 5px 4px; }
+.tbl td { padding: 4px; border-bottom: 1px solid var(--border); }
 .tbl tr:last-child td { border-bottom: 2px solid var(--border-strong); }
 .tbl .r { text-align: right; }
 .tbl .c { text-align: center; }
@@ -1039,7 +976,6 @@ onMounted(async () => {
 /* 空态（P14）：居中一句，距栏头底线 18px（外层 10 + 8） */
 .so-empty { padding: 8px 6px; text-align: center; color: var(--text-faint); font-size: var(--fs-3); line-height: 1.7; }
 .so-empty p { margin: 0; }
-.so-empty .dim { color: var(--text-faint); font-family: var(--font-mono); margin-top: 6px; }
 .rain-err { color: var(--danger); font-size: var(--fs-4); padding: 16px 8px; }
 
 </style>

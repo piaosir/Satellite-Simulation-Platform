@@ -12,6 +12,7 @@
 //   ④ 纯数字：定义与计算式可以成段写（报告是交付文档不是界面），但不出「达标 / 受限」一类文字判定（见仓库根 CLAUDE.md）。
 import { reportSubject, labelBundle, schemeOf, schemeName, schemeSub, defaultDocInfo, translate } from './lbReport.js'
 import { CAP_PBW, CAP_DEC, capUnits, capFx, capReportBlock, capMembersText } from './lbCapacity.js'
+import { pickUnit } from './adaptUnits.js'
 
 /** 报告名：与弹窗同名（「容量汇总」），前缀为卫星名 */
 export function capReportTitle(satName, _band, lang) {
@@ -77,6 +78,63 @@ export function capDetailBlock(model, { lang = 'zh', adaptive = false, noOf = nu
     out.push({ key: g.key, name: g.name || '—', tpBwMHz: g.tpBwMHz > 0 ? g.tpBwMHz : null, head, align, rows, keyRows })
   }
   return out
+}
+
+// 独立报告中的单载波与配置账。列在这里统一换档、格式化，Word/PDF/Excel 不再各自取数。
+function allocationTables(model, { lang, adaptive, noOf }) {
+  const en = lang === 'en'
+  const L = (zh, e) => en ? e : zh
+  const u = capUnits(model, adaptive)
+  const entries = []
+  for (const group of model.groups) {
+    for (const r of group.rows) {
+      if (!r.on || !r.ok) continue
+      const id = noOf?.(r.rowId)
+      entries.push({ link: '#' + (Number.isFinite(id) ? id : r.no) + ' ' + r.name, group: group.name,
+        configured: r, single: r.single || {} })
+    }
+  }
+  const hasPower = model.pbw !== CAP_PBW.NONE
+  const maxW = entries.reduce((m, r) => Math.max(m, r.single.recommendedW || 0, r.single.operatingW || 0), 0)
+  const w = (adaptive && pickUnit(maxW, 'W')) || { unit: 'W', factor: 1 }
+  const capacity = ['capKbps', L('容量', 'Capacity'), u.cap.unit, CAP_DEC.cap, u.cap.f]
+  const bandwidth = ['bwKHz', L('分配带宽', 'Allocated BW'), u.bw.unit, CAP_DEC.bw, u.bw.f]
+  const powerBw = ['pbwKHz', L('功率等效带宽', 'Power BW'), u.bw.unit, CAP_DEC.bw, u.bw.f]
+  const bwUsage = ['bwPct', L('带宽占用率', 'BW usage'), '%', CAP_DEC.pct]
+  const pwUsage = key => [key, L('功率占用率', 'Power usage'), '%', CAP_DEC.pct]
+  const tables = []
+  const append = (title, kind, fields) => {
+    const configured = kind === 'configured'
+    const cols = fields.filter(col => col && entries.some(r => Number.isFinite(r[kind][col[0]])))
+    if (!cols.length) return
+    const head = [L('链路', 'Link'), ...(configured ? [L('资源组', 'Resource group')] : []),
+      ...cols.map(([, name, unit]) => unit ? name + (en ? ' (' + unit + ')' : '（' + unit + '）') : name)]
+    const rows = [], rawRows = []
+    for (const e of entries) {
+      const labels = [e.link, ...(configured ? [e.group || '—'] : [])]
+      const values = cols.map(([key, , , , f = 1]) => Number.isFinite(e[kind][key]) ? e[kind][key] * f : null)
+      rows.push([...labels, ...values.map((v, i) => capFx(v, cols[i][3]))])
+      rawRows.push([...labels.map(() => null), ...values])
+    }
+    const left = configured ? [20, 15] : [27]
+    tables.push({ title, head, rows, rawRows, groupRows: [],
+      widths: [...left, ...cols.map(() => (configured ? 65 : 73) / cols.length)],
+      align: [...left.map(() => 'left'), ...cols.map(() => 'right')] })
+  }
+  append(L('单载波资源', 'Resources per carrier'), 'single', [
+    capacity, bandwidth, hasPower && powerBw, hasPower && bwUsage, hasPower && pwUsage('powerPct')
+  ])
+  if (hasPower) append(L('单载波功率与同型载波理论上限', 'Single-carrier power and theoretical carrier limits'), 'single', [
+    ['recommendedW', L('功放建议功率', 'Recommended HPA'), w.unit, 2, w.factor],
+    ['operatingW', L('功放工作输出', 'Operating output'), w.unit, 2, w.factor],
+    ['powerCarrierLimit', L('功率上限（载波数）', 'Power limit (carriers)'), '', 0],
+    ['bandwidthCarrierLimit', L('带宽上限（载波数）', 'BW limit (carriers)'), '', 0],
+    ['maxCarrierCount', L('最大载波数', 'Max. carriers'), '', 0]
+  ])
+  append(L('链路资源分配（实际配置）', 'Link resource allocation (configured)'), 'configured', [
+    ['n', L('载波数', 'Carriers'), '', 0], capacity, bandwidth, hasPower && powerBw, bwUsage, hasPower && pwUsage('pwPct')
+  ])
+  return tables
 }
 
 // ============ 计算口径 ============
@@ -166,7 +224,9 @@ export function buildCapReportModel(o) {
     if (m.groups.some((g) => g.price != null)) anyPrice = true
     if (m.total) anyMulti = true
     if (m.groups.some((g) => g.availBwDef == null)) availDefault = false
-    sections.push({ key: s.key || '', title: s.title || '', matrix, detail: capDetailBlock(m, { lang, adaptive, noOf }) })
+    sections.push({ key: s.key || '', title: s.title || '', matrix,
+      detail: capDetailBlock(m, { lang, adaptive, noOf }),
+      allocations: allocationTables(m, { lang, adaptive, noOf }) })
   }
   const hasCap = sections.length > 0
   // 分节只看真出了账的节（再生式只剩一个模块有列入链路时，按不分节排）

@@ -7,6 +7,7 @@
 // 注：GRD 解析+采样已下沉到主进程（electron/services/grd.js + packages/core/utils/grdSampler.js）。
 // 渲染端不再读取/解析 243MB 文本，只通过 IPC 批量收发「经纬度 → dB」。
 import { localTreeNodes } from '../shared/lbGrdImport.js'
+import { groundTrackAt, isGroundTrack } from '../shared/groundTrackBore.js'
 
 const GEO_ALT = 35786   // GEO 标称高度（km），与 useGrdCoverage 预置星一致
 const api = typeof window !== 'undefined' ? window.api : null
@@ -28,6 +29,7 @@ export function loadSatTree() {
     live = (j && j.pos) || {}
     gone = new Set(Array.isArray(j && j.noEph) ? j.noEph.map(String) : [])
   } catch (e) { live = {}; gone = new Set() }
+  const cfgs = grd?.cfgs || {}
   const sats = ((grd && grd.sats) || []).map((s) => {
     // 该星的实时位置：只认存盘树里【此刻仍是】关联星 / 轨道根数星的节点。grdLive 的条目按 folder 记，可能是旧的：
     // 3D 页在树里一颗实时星都没有时不再重写它（persistGrdLive 早退），「取消关联」改成固定星、或删了再以同名 folder 建一颗固定星，
@@ -40,6 +42,14 @@ export function loadSatTree() {
     const lon = lp ? Number(lp.lon) : (Number(s.lon) || 0)
     const lat = lp ? Number(lp.lat) : (Number(s.lat) || 0)
     const altKm = lp ? Number(lp.altKm) : (Number(s.altKm) || GEO_ALT)
+    // 天线快照与实时星位来自两次独立写入。更换采样星位时，随星下点移动的视轴也要投到同一时刻。
+    if (lp || noEph) for (const a of s.antennas || []) {
+      if (!a?.imported || !a.file) continue
+      const cfg = cfgs[s.folder + '|' + a.name]
+      if (isGroundTrack(cfg) && (Number.isFinite(a.satLon) || Number.isFinite(cfg.boreDeltaLon))) {
+        Object.assign(cfg, groundTrackAt(cfg, a, { lon, lat }))
+      }
+    }
     return {
       folder: s.folder, satName: s.satName || s.folder, lon, lat, altKm, live: !!lp || noEph, noEph,
       antennas: ((s.antennas || []).filter((a) => a && a.imported && a.file)).map((a) => ({
@@ -51,7 +61,7 @@ export function loadSatTree() {
   }).filter((s) => s.antennas.length)
   // 本模块（链路预算卫星编辑器「导入方向图」）自己导入的天线，挂在各卫星库条目名下，与上面这棵树并列可选。
   // 单独存于 lb/grdSats：globe3d/settings 由 3D 页整体快照覆盖式保存，写进去会被抹掉（见 lbGrdImport.js）。
-  return { sats: sats.concat(localTreeNodes().filter((s) => s.antennas.length)), cfgs: (grd && grd.cfgs) || {} }
+  return { sats: sats.concat(localTreeNodes().filter((s) => s.antennas.length)), cfgs }
 }
 
 // 把天线的卫星几何（实时星优先）整理成主进程采样所需的 sat 对象。
@@ -124,6 +134,13 @@ export function grdFillBase(node, ant, cfg) {
   for (const k of SAMPLE_CFG_KEYS) {
     if (k === 'attEquiv' || (POINT_ONLY_KEYS.has(k) && !isPoint)) continue
     if (spec.cfg[k] !== undefined && spec.cfg[k] !== null) c[k] = spec.cfg[k]
+  }
+  // 与实时星位一样，跟踪中变动的绝对角度不改变回填指纹。改动跟踪偏置仍会触发重算。
+  if (node.live && isGroundTrack(spec.cfg) && Number.isFinite(spec.cfg.boreDeltaLon) && Number.isFinite(spec.cfg.boreDeltaLat)) {
+    delete c.boreLon
+    delete c.boreLat
+    c.boreDeltaLon = spec.cfg.boreDeltaLon
+    c.boreDeltaLat = spec.cfg.boreDeltaLat
   }
   const eq = spec.cfg.attEquiv
   const att = spec.cfg.boreType === 'att'

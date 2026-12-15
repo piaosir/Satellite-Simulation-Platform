@@ -345,6 +345,22 @@ ok('指向（boreAz / boreEl / yaw / boreType / boreLon / boreLat）⇒ 变',
   && withCfg({ boreType: 'lonlat' }) !== b0 && withCfg({ boreType: 'lonlat', boreLon: 112 }) !== withCfg({ boreType: 'lonlat' }) && withCfg({ boreLat: 5 }) !== b0)
 ok('删波束（keptSets）⇒ 变', withCfg({ keptSets: [0, 2] }) !== b0)
 ok('没有 file 的天线 ⇒ 空基底', base(stat(110.5).node, { name: 'x' }, cfg0) === '')
+{
+  const key = 'X|A'
+  const antenna = { name: 'A', imported: true, file: 'a.grd', satLon: 170, satLat: 10, satAlt: 550 }
+  const cfg = { boreType: 'geo', boreLock: false, boreLon: 172, boreLat: 11.5 }
+  const sats = [{ folder: 'X', noradId: 900000, antennas: [antenna] }]
+  localStorage.setItem('globe3d/settings', JSON.stringify({ grd: { sats, cfgs: { [key]: cfg } } }))
+  function read(lon, lat) {
+    localStorage.setItem('globe3d/grdLive', JSON.stringify({ pos: { X: { lon, lat, altKm: 560 } } }))
+    const { sats: [node], cfgs } = geo.loadSatTree()
+    const ant = node.antennas[0]
+    return { fp: base(node, ant, cfgs[key]), ...geo.antennaSampleSpec(node, ant, cfgs[key]) }
+  }
+  const polar = read(179, 89.75), back = read(170, 10)
+  ok('链路预算采样的星位和随星指向取同一时刻', polar.sat.lon === 179 && polar.cfg.boreLon === -179 && polar.cfg.boreLat === 89.9)
+  ok('未改偏置时重读星位不翻动回填指纹', polar.fp === back.fp && back.cfg.boreLon === 172 && back.cfg.boreLat === 11.5)
+}
 // 清单对拍：采样器 makeSampleCtx 里读过的每个 c.<键> 都必须在 SAMPLE_CFG_KEYS 里（反之亦然）——两边任一边加字段都会在这里露头
 {
   const fs = await import('node:fs')

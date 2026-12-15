@@ -41,7 +41,7 @@ export function loadSatTree() {
       // 轨道来源（经典六根数 / OMM / NORAD 号）：供链路预算按真实轨道做 SGP4 互视最差几何；
       // 无轨道信息的星（如 GEO 预置）退化为按星下点高度作静止几何（见各窗口的 treeNodeOrbit）。
       // 根数的历元（elements.epoch）在这里规范一次：3D 页还没迁移的旧节点按旧数据常量补，读的各窗口拿到的都是带 Z 的串
-      noradId: s.noradId || null, kind: s.kind || '', elements: s.elements ? withTreeEpoch(s.elements) : null, omm: s.omm || null
+      noradId: s.noradId || null, ...(s.ccRef && { ccRef: s.ccRef }), kind: s.kind || '', elements: s.elements ? withTreeEpoch(s.elements) : null, omm: s.omm || null
     }
   })
   return { sats }

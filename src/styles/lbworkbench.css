@@ -423,7 +423,7 @@ html[data-theme='dark'] .sg-cell .sg-fillbar::after {
   border-top: 2px solid var(--lb-rule-strong); border-bottom: 1px solid var(--lb-rule);
 }
 .lbx-sla-tbl tbody tr:last-child > * { border-bottom: 2px solid var(--lb-rule-strong); }
-.lbx-sla-tbl td { padding: 1px 6px; vertical-align: baseline; line-height: 1.5; }
+.lbx-sla-tbl td { text-align: left; padding: 1px 6px; vertical-align: baseline; line-height: 1.5; }
 .lbx-sla-r:hover > td { background: var(--surface); }
 /* 组头行：加粗 + 发丝线，无底纹（工艺同 WaterfallTable 的 k-sub） */
 .lbx-sla-g > td {
@@ -441,17 +441,13 @@ html[data-theme='dark'] .sg-cell .sg-fillbar::after {
 .lbx-sla-tbl .c-b > span + span { margin-left: .3em; }
 /* 紧跟在左括号那一片后面的片不另起间距（min( 上行 …） */
 .lbx-sla-tbl .c-b > span + span.tight { margin-left: 0; }
-.lbx-sla-tbl .c-v { text-align: right; color: var(--text); white-space: nowrap; }
+.lbx-sla-tbl .c-v { color: var(--text); white-space: nowrap; }
 /* 采用值格：够放下「1777.838」这种六七位数（早先 6.6em 会把它截成 1777.） */
 .lbx-sla-tbl .c-a { width: 8.4em; }
 .lbx-sla-tbl .c-u { color: var(--text-faint); white-space: nowrap; }
-.lbx-sla-tbl .c-k { width: 3.2em; text-align: center; }
-.lbx-sla-tbl thead .c-v { text-align: right; }
-/* 采用值格里是右对齐的输入框，表头跟着靠右——表头随数据列对齐，与报告里的三线表同一口径 */
-.lbx-sla-tbl thead .c-a { text-align: right; }
-.lbx-sla-tbl thead .c-k { text-align: center; }
+.lbx-sla-tbl .c-k { width: 3.2em; }
 .lbx-sla-in {
-  width: 100%; min-width: 0; font: inherit; font-size: var(--lb-fs); text-align: right; padding: 1px 4px;
+  width: 100%; min-width: 0; font: inherit; font-size: var(--lb-fs); text-align: left; padding: 1px 4px;
   background: var(--field-bg); color: var(--text); border: 1px solid var(--field-border); border-radius: var(--r-ctl, 2px);
 }
 .lbx-sla-in:focus { outline: none; border-color: var(--accent-ui); }
@@ -467,7 +463,7 @@ html[data-theme='dark'] .sg-cell .sg-fillbar::after {
 .lbx-sla-par-l { display: flex; align-items: center; gap: 4px; color: var(--text-muted); white-space: nowrap; min-width: 0; }
 .lbx-sla-par-l > input[type="checkbox"] { margin: 0; flex: 0 0 auto; }
 .lbx-sla-par-v {
-  width: 100%; font: inherit; font-size: var(--lb-fs); text-align: right; padding: 1px 4px;
+  width: 100%; font: inherit; font-size: var(--lb-fs); text-align: left; padding: 1px 4px;
   font-variant-numeric: tabular-nums;
   background: var(--field-bg); color: var(--text); border: 1px solid var(--field-border); border-radius: var(--r-ctl, 2px);
 }
@@ -475,9 +471,9 @@ html[data-theme='dark'] .sg-cell .sg-fillbar::after {
 .lbx-sla-par i { font-style: normal; color: var(--text-faint); font-size: calc(var(--lb-fs) - 1px); white-space: nowrap; }
 /* 带闸的参数（基带/骨干网）：没勾就整行压暗——数还在，只是没乘进综合可用度 */
 .lbx-sla-par.off { opacity: .5; }
-/* 参数轨末尾的读数行（隐含年故障次数上限）：含运行时数据，右对齐贴着值列那一侧 */
+/* 参数轨末尾的读数行（隐含年故障次数上限） */
 .lbx-sla-read {
-  margin-top: .5em; padding-top: .4em; text-align: right; white-space: nowrap;
+  margin-top: .5em; padding-top: .4em; text-align: left; white-space: nowrap;
   color: var(--text-faint); font-variant-numeric: tabular-nums;
   border-top: 1px solid var(--lb-rule-soft);
 }
@@ -487,7 +483,7 @@ html[data-theme='dark'] .sg-cell .sg-fillbar::after {
 .lbx-sla-scanbox { overflow-x: auto; }
 /* 档位表按内容取宽（不铺满整幅）：端到端只剩六列，拉满一行会把六个数摊成一片散沙 */
 .lbx-sla-scan { width: auto; }
-.lbx-sla-scan th, .lbx-sla-scan td { text-align: right; white-space: nowrap; padding: 1px 6px; }
+.lbx-sla-scan th, .lbx-sla-scan td { white-space: nowrap; padding: 1px 6px; }
 .lbx-sla-scan .lbx-sla-uh > th {
   border-top: none; border-bottom: 1px solid var(--lb-rule); padding-top: 0;
   font-weight: 400; color: var(--text-faint); font-size: calc(var(--lb-fs) - 1px);
@@ -528,7 +524,7 @@ html[data-theme='dark'] .sg-cell .sg-fillbar::after {
 .e2-doc .lbx-doc-main .wf-row:is(.k-head, .k-shead) .wf-u { display: none; }
 /* 标签列上界：23em 恰好装下英文报表最长的一条数据行标签（「Multi-Hop Cascade Loss
    (Prior Hops Combined)」实测 22.1em），中英文都一行放得下——折行会把该行的数值抬到
-   两行的首行基线上，右对齐的数值列就此塌一格。再长的（将来新增项）仍折行兜底，不撑破数据列。 */
+   两行的首行基线上，数值列就此塌一格。再长的（将来新增项）仍折行兜底，不撑破数据列。 */
 .e2-doc .lbx-doc-main .wf-l { max-width: 23em; }
 /* 参考段带栏宽：由公共档的 28/32em 收到 26/30em。公共档是按「段带独占整幅、左轨另占一行」定的；
    本窗左轨收窄后整幅宽度大半归了段带，28em 的栏在这个宽度下仍只排得下 3 栏、每栏末轨白吃十余 em。
@@ -576,6 +572,12 @@ html[data-theme='dark'] .sg-cell .sg-fillbar::after {
 /* 站表在分节流里按内容自适应高：不封顶、不内滚——加行就把页面撑长，纵向滚动统一由 .lbx-flow 承担
    （横向仍在 .sg-scroll 内滚：表宽超屏时底部横条 + 表上 Shift+滚轮） */
 .lbx-flow .lbx-grid .sg { height: auto; max-height: none; }
+/* 只改预算工作台的站表，保留日凌、雨衰共用 StationGrid 的默认排版。 */
+.lbx-flow .lbx-grid .sg-tbl th.sg-hcol.sg-num { text-align: left; padding-inline: 6px 8px; }
+.lbx-flow .lbx-grid .sg-tbl :is(th, td).sg-sel { text-align: left; padding-left: 6px; }
+.lbx-flow .lbx-grid .sg-tbl td.sg-num .sg-v,
+.lbx-flow .lbx-grid .sg-tbl .sg-cap,
+.lbx-flow .lbx-grid .sg-tbl .sg-ro { text-align: left; }
 .lbx-flow .lbx-grid .sg-scroll { min-height: 56px; overflow-y: hidden; }
 /* 库编辑面板宽度松绑：主从视图另一侧就这么宽，别再自限 */
 .lbx-flow .lbl-ed-bd .bb, .lb-libpane .lbl-ed-bd .bb,
@@ -596,9 +598,7 @@ html[data-theme='dark'] .sg-cell .sg-fillbar::after {
 .lbx-capblk { border-top: 2px solid var(--lb-rule-strong); border-bottom: 2px solid var(--lb-rule-strong); }
 .lbx-cap-t { font-size: var(--lb-fs); font-weight: 700; letter-spacing: var(--ls-label); color: var(--text); }
 /* 本行读数：左栏＝标题 + 行号/站对（定宽 148px），右栏＝指标网格。
-   指标按「结果列」次序平铺进等宽格（auto-fill），格内标签靠左、数值靠右、中间一道点线引导——
-   二十来个「标签 数值」自由折行时哪个数是哪个的全靠猜，等宽格 + 引导线把每一格框成一条读数，
-   数值在各列里齐成一竖行。值比标签重一档、单位退到最轻；着色口径同结果单元格（负余量/超占用转红）。 */
+   指标按「结果列」次序平铺进等宽格。数值列按最宽的读数留位，标签和数值均从左端起排，点线补齐间距。 */
 .lbx-rowline { display: grid; grid-template-columns: var(--lbx-rr-head-w, 148px) minmax(0, 1fr); column-gap: 14px; align-items: start; padding: 3px 2px 4px; border-top: 1px solid var(--lb-rule-soft); }
 /* 读数行是块内第一行：顶上已是 2px 顶线，再叠一条发丝线成了双线 */
 .lbx-capblk > .lbx-rowline:first-child { border-top: 0; }
@@ -610,13 +610,15 @@ html[data-theme='dark'] .sg-cell .sg-fillbar::after {
 .lbx-rr-id { font-size: var(--lb-fs); color: var(--text-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .lbx-rr-no { display: inline-block; padding: 0 5px; border-radius: var(--r-ctl, 2px); background: var(--accent-fill); color: var(--accent-on); font-weight: 700; }
 .lbx-rr-id em { font-style: normal; margin-left: 5px; font-size: calc(var(--lb-fs) - 1px); font-weight: 600; color: var(--text-muted); }
-/* 列宽下限 --lbx-rr-w 由 LbCapFoot 量最宽的一格挂上来（标签 + 数值 + 引导线），没量到前先按 168px；
-   min(…, 100%) 防极窄时一格撑破网格。标签 flex:none 不裁不缩——格宽本来就是按它量的 */
+/* 列宽下限由 LbCapFoot 按标签和数值的自然宽度测得，测量前先按 168px。 */
 .lbx-rr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(var(--lbx-rr-w, 168px), 100%), 1fr)); column-gap: 18px; row-gap: 0; min-width: 0; }
-.lbx-rr-i { display: flex; align-items: baseline; gap: 5px; min-width: 0; overflow: hidden; padding: 2px 0; }
-.lbx-rr-l { flex: none; font-size: calc(var(--lb-fs) - 1px); color: var(--text-muted); white-space: nowrap; }
-.lbx-rr-ld { flex: 1 0 8px; height: .6em; border-bottom: 1px dotted var(--lb-rule-soft); }
-.lbx-rr-v { flex: none; font-size: var(--lb-fs); font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lbx-rr-i {
+  display: grid; grid-template-columns: max-content minmax(8px, 1fr) minmax(var(--lbx-rr-value-w, 0px), max-content);
+  align-items: baseline; gap: 5px; min-width: 0; max-width: var(--lbx-rr-w); overflow: hidden; padding: 2px 0;
+}
+.lbx-rr-l { font-size: calc(var(--lb-fs) - 1px); color: var(--text-muted); white-space: nowrap; }
+.lbx-rr-ld { height: .6em; border-bottom: 1px dotted var(--lb-rule-soft); }
+.lbx-rr-v { justify-self: start; text-align: left; font-size: var(--lb-fs); font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .lbx-rr-v i { font-size: calc(var(--lb-fs) - 1px); font-weight: 400; font-style: normal; color: var(--text-faint); margin-left: 2px; }
 .lbx-rr-v.bad { color: var(--danger); }
 .lbx-rr-err { font-size: var(--lb-fs); color: var(--danger); padding-top: 2px; }

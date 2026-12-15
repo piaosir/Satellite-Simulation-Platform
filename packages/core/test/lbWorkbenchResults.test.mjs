@@ -112,6 +112,12 @@ ok('未知模块按上行口径取字段', regenDigestKeys('nope').has('opPowerW
 // —— ③ 换配置清结果（结构守门）——
 // 顶层函数体：从声明行切到第一处行首的「}」（四窗 <script setup> 都是两格缩进的写法）
 const fnBody = (src, sig) => { const i = src.indexOf('\n' + sig); if (i < 0) return ''; const j = src.indexOf('\n}\n', i + 1); return j < 0 ? '' : src.slice(i, j + 3) }
+function checkBudgetRefresh(src, nm) {
+  const body = fnBody(src, 'async function loadWaterfall() {')
+  ok(`${nm}：开图须有明确的开启记录`, /localStorage\.getItem\('[^']+\/viz\/show'\) === '1'/.test(src))
+  ok(`${nm}：版本与链路都匹配才写入图表原段及详细预算`,
+    /if \(version !== documentVersion \|\| sel\.value !== l\) return\s+chartSegments\.value = original\s+segments\.value = segs/.test(body))
+}
 for (const win of ['src/linkbudget/LinkBudgetApp.vue', 'src/ngso/NgsoLinkBudgetApp.vue']) {
   const src = read(win)
   const nm = win.split('/').pop()
@@ -121,14 +127,14 @@ for (const win of ['src/linkbudget/LinkBudgetApp.vue', 'src/ngso/NgsoLinkBudgetA
   const need = ['links.value = []', 'segments.value = []', 'sweepParamsByRow.value = {}', 'computedVals.value = {}', 'resColUnits.value = {}', "focusRowId.value = ''", 'selected.value = 0', 'resultsStale.value = false', 'invalidateSlaScan()']
   const miss = need.filter((s) => !clear.includes(s))
   ok(`${nm}：clearResults 清全结果态并复位「输入已变」`, !!clear && !miss.length, miss.join(' · '))
-  ok(`${nm}：详细预算回包核对仍是那一条才贴`, /if \(sel\.value === l\) segments\.value = segs/.test(fnBody(src, 'async function loadWaterfall() {')))
+  checkBudgetRefresh(src, nm)
 }
 {
   const src = read('src/regen/RegenLinkBudgetApp.vue')
   const apply = fnBody(src, 'function applyState(st) {')
   ok('RegenLinkBudgetApp.vue：applyState 清四个模块的结果并补清详细预算 / 聚焦行',
     /for \(const k of MODE_KEYS\) clearModuleResults\(k\)/.test(apply) && apply.includes('segments.value = []') && apply.includes("focusRowId.value = ''"))
-  ok('RegenLinkBudgetApp.vue：详细预算回包核对仍是那一条才贴', /if \(sel\.value === l\) segments\.value = segs/.test(fnBody(src, 'async function loadWaterfall() {')))
+  checkBudgetRefresh(src, 'RegenLinkBudgetApp.vue')
   ok('RegenLinkBudgetApp.vue：报告输入清单走 regenDigestParams', /paramsFor: \(l\) => regenDigestParams\(/.test(src))
   const ground = fnBody(src, 'async function computeGround(mode) {')
   ok('RegenLinkBudgetApp.vue：上 / 下行取结果处都改写成本跳时延（regenHopDelay ×2、regenHopGeometry ×2）',

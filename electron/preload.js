@@ -252,12 +252,13 @@ contextBridge.exposeInMainWorld('api', {
     compute: (p) => ipcRenderer.invoke('sunoutage:compute', p),
     // 整表批量：[{lat,lon,satLon|orbit,diameter,customFreq,sysTemp,criterion,degThreshold,year,seasons}]
     //   → [{vernal, autumnal}]，未选的季为 null（不传 seasons 即两季，SLA 那条链路行为不变）
-    computeBatch: (list) => ipcRenderer.invoke('sunoutage:computeBatch', list),
+    computeBatch: (list, options) => ipcRenderer.invoke('sunoutage:computeBatch', list, options),
+    cancel: (batchId) => ipcRenderer.invoke('sunoutage:cancel', batchId),
     exportExcel: (payload) => ipcRenderer.invoke('sunoutage:exportExcel', payload),
     exportWord: (payload) => ipcRenderer.invoke('sunoutage:exportWord', payload),
     exportIcs: (payload) => ipcRenderer.invoke('sunoutage:exportIcs', payload),
     // 太阳射电流量 F10.7 的数据时间与来源（顶栏读数）；refresh 为用户点读数时硬刷一遍全链路。
-    // 计算本身不用这两条 —— F10.7 由主进程在算的时候按分点日现取，永不等网络。
+    // 计算本身不用这两条 —— F10.7 由主进程在算的时候按 UTC 日现取，永不等网络。
     solarFlux: () => ipcRenderer.invoke('sunoutage:solarFlux'),
     solarFluxRefresh: () => ipcRenderer.invoke('sunoutage:solarFluxRefresh'),
     // 星侧太阳侵入（模型工作台「分析」页；契约见 register.js 的 sunoutage:satIntrusion）：

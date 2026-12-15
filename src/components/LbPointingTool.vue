@@ -263,8 +263,8 @@ const span = (a, b, dp) => (a == null || !isFinite(a) || b == null || !isFinite(
 .pt-r i { font-size: var(--fs-2); color: var(--text-faint); font-style: normal; }
 .pt-err { margin-top: 8px; font-size: var(--fs-3); color: var(--danger); }
 .pt-tb { width: 100%; border-collapse: collapse; font-size: var(--fs-2); }
-.pt-tb th { text-align: right; font-weight: 500; color: var(--text-faint); padding: 2px 6px; border-bottom: 1px solid var(--border); }
-.pt-tb td { text-align: right; padding: 2px 6px; color: var(--text-muted); }
+.pt-tb th { text-align: left; font-weight: 500; color: var(--text-faint); padding: 2px 6px; border-bottom: 1px solid var(--border); }
+.pt-tb td { text-align: left; padding: 2px 6px; color: var(--text-muted); }
 /* 读数可框选复制（口径同斜距工具）：只放开读数，标签 / 按钮仍不可选 */
 .pt-v, .pt-big, .pt-tb td { user-select: text; -webkit-user-select: text; cursor: text; }
 /* 英文标签列加宽（整条写进 :global —— 写成 :global(html[lang="en"]) .pt-f 会被编译器截成只剩 html[lang="en"]） */

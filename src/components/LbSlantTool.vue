@@ -136,8 +136,8 @@ function fill(scope) { if (canFill.value) emit('fill', { altKm: hNum.value, scop
 .slt-out i { font-size: var(--fs-2); color: var(--text-faint); font-style: normal; }
 .slt-aux { font-size: var(--fs-2); color: var(--text-muted); }
 .slt-tb { width: 100%; border-collapse: collapse; font-size: var(--fs-2); }
-.slt-tb th { text-align: right; font-weight: 500; color: var(--text-faint); padding: 2px 6px; border-bottom: 1px solid var(--border); }
-.slt-tb td { text-align: right; padding: 2px 6px; color: var(--text-muted); }
+.slt-tb th { text-align: left; font-weight: 500; color: var(--text-faint); padding: 2px 6px; border-bottom: 1px solid var(--border); }
+.slt-tb td { text-align: left; padding: 2px 6px; color: var(--text-muted); }
 .slt-tb tr.on td { color: var(--text); background: var(--surface); }
 /* 读数可框选复制：全局 user-select:none 是为了拖拽手感，但这些数就是拿来抄走的（口径同卫星名那处）。
    文本光标作可选的提示；只放开读数，标签/按钮仍不可选，免得框选时连带选中一堆字。 */

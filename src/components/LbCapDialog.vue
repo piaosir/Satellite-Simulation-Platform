@@ -177,14 +177,13 @@ const tipBill = computed(() => (sumPw.value ? 'max(Σ分配带宽, Σ功率等�
   border-top: 2px solid var(--lb-rule-strong); border-bottom: 1px solid var(--lb-rule);
 }
 .cd-tbl thead th i { font-style: normal; font-weight: 400; color: var(--text-faint); margin-left: .35em; }
-.cd-tbl td { padding: 1px 6px; line-height: 1.6; vertical-align: baseline; white-space: nowrap; }
-.cd-tbl .c-v { text-align: right; }
-.cd-tbl .c-k { width: 3.2em; text-align: center; }
+.cd-tbl td { text-align: left; padding: 1px 6px; line-height: 1.6; vertical-align: baseline; white-space: nowrap; }
+.cd-tbl .c-k { width: 3.2em; }
 .cd-tbl .c-k input { margin: 0; vertical-align: middle; }
-.cd-tbl .c-no { width: 2.4em; text-align: right; color: var(--text-faint); }
+.cd-tbl .c-no { width: 2.4em; color: var(--text-faint); }
 .cd-tbl .c-n { max-width: 22em; overflow: hidden; text-overflow: ellipsis; }
 .cd-tbl .c-c { max-width: 14em; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); }
-.cd-tbl .c-x { width: 5.4em; text-align: right; }
+.cd-tbl .c-x { width: 5.4em; }
 .cd-tbl .c-l { color: var(--text-muted); }
 .cd-tbl .c-err { color: var(--text-faint); }
 /* 组头：加粗 + 组间发丝线，转发器身份跟在星名后 */
@@ -209,7 +208,7 @@ const tipBill = computed(() => (sumPw.value ? 'max(Σ分配带宽, Σ功率等�
 .cd-tbl > :last-child > tr:last-child > td { border-bottom: 2px solid var(--lb-rule-strong); }
 .st-bad, .cd-tbl td.st-bad { color: var(--danger); font-weight: 600; }
 .cd-in {
-  width: 7.4em; font: inherit; font-size: var(--lb-fs); text-align: right; padding: 0 4px;
+  width: 7.4em; font: inherit; font-size: var(--lb-fs); text-align: left; padding: 0 4px;
   font-variant-numeric: tabular-nums;
   background: var(--field-bg); color: var(--text); border: 1px solid var(--field-border); border-radius: var(--r-ctl, 2px);
 }

@@ -109,9 +109,15 @@ const DEFS = {
     fml: '—', fmlEn: '—', basis: '—'
   },
   sunOutage: {
-    def: D('春分、秋分前后太阳进入收信站天线主瓣所致的年度预计中断时长，列为免责事件。',
-      'Predicted annual outage caused by the Sun entering the receive antenna main lobe around the equinoxes; listed as an excluded event.'),
+    def: D('日凌引起下行热噪声 C/N 恶化达到 1 dB 的时间。',
+      'Time with downlink thermal C/N degradation of at least 1 dB during solar transit.'),
     fml: 'ΔT_太阳 / T_系统 → C/N 恶化 ≥ 1 dB', fmlEn: 'ΔT_sun / T_sys → C/N degradation ≥ 1 dB', basis: '—'
+  },
+  sunService: {
+    def: D('日凌引起端到端 C/(N+I) 恶化达到晴空解调余量的时间。',
+      'Time with end-to-end C/(N+I) degradation reaching the clear-sky demodulation margin during solar transit.'),
+    fml: '10 lg(1 + N↓/(N+I) × ΔT/Tsys) ≥ M', fmlEn: '10 lg(1 + N↓/(N+I) × ΔT/Tsys) ≥ M',
+    basis: 'ITU-R S.1525-1'
   },
   txFreq: {
     def: D('上行载波中心频率及其占用的频段。', 'Uplink carrier centre frequency and the band it occupies.'),
@@ -149,7 +155,7 @@ export function slaDefinitions(keys, terms, lang, monthly) {
   const en = lang === 'en'
   const period = en ? (monthly ? 'Worst month' : 'Annual mean') : (monthly ? '最坏月' : '年平均')
   const inTime = en ? 'Within available time' : '可用时间内'
-  const PERIOD_OF = { propAvail: period, visAvail: period, sysAvail: period, outageMin: period, loss: inTime, sunOutage: en ? 'Annual' : '年' }
+  const PERIOD_OF = { propAvail: period, visAvail: period, sysAvail: period, outageMin: period, loss: inTime, sunOutage: en ? 'Annual' : '年', sunService: en ? 'Annual' : '年' }
   const out = []
   for (const k of keys) {
     const d = DEFS[k]
@@ -188,7 +194,7 @@ export function slaRefs(lang, o) {
 // —— 逐链路的一句话摘要（卫星 / 频段 / 载波 / 几何）——
 // 数取引擎出参（与条款同源）；取不到的键留 null，渲染器按「—」出。
 function summaryOf(l, calc) {
-  const d = l.data || {}
+  const d = { ...l.data, ...l.data?.exact }
   const c = calc || {}
   const n = (k) => num(d[k])
   return {
@@ -212,7 +218,7 @@ function scanOf(l) {
   const s = l.scan
   if (!s || !Array.isArray(s.rows) || !s.rows.length) return null
   const rows = s.rows.filter((r) => r && r.tag !== 'clear').map((r) => {
-    const d = (r && r.data) || {}
+    const d = { ...r.data, ...r.data?.exact }
     return {
       tier: num(r.tier), comp: num(r.comp), up: num(r.up), dn: num(r.dn),
       uplinkRain: num(d.uplinkRainAttenuation), downlinkRain: num(d.downlinkRainAttenuationResult),
@@ -242,11 +248,14 @@ export function buildSlaReportModel(o) {
   const monthly = !!num(o.monthly)
   const links = (o.links || []).map((l) => ({
     no: l.no, rowId: l.rowId, txName: l.txName || '', rxName: l.rxName || '',
+    // 同一 rowId 可出现在多个再生模块。保留分节来源，不能用站名或编号猜方向。
+    ...(scheme.orbitType === 'REGEN' ? { regenMode: l.regenMode || l.data?.linkType || '' } : {}),
     ok: !!l.ok, error: l.error || '',
     sla: l.sla || null,
     scan: scanOf(l),
     summary: summaryOf(l, o.calc),
-    sunOutage: l.sunOutage || null
+    sunOutage: l.sunOutage || null,
+    sunService: l.sunService || null
   }))
   const hasSla = links.some((l) => l.sla && l.sla.rows && l.sla.rows.length)
 

@@ -42,9 +42,10 @@ function ok(name, cond, extra) {
 {
   const two = sunFields(SEASONS).map((f) => f.key)
   const one = sunFields(['vernal']).map((f) => f.key)
-  ok('③ 两季 14 列 / 单季 12 列（7 输入 + 3 通用结果 + 每季 2）', two.length === 14 && one.length === 12, `${two.length} / ${one.length}`)
+  ok('③ 两季 20 列 / 单季 18 列（13 输入 + 3 通用结果 + 每季 2）', two.length === 20 && one.length === 18, `${two.length} / ${one.length}`)
   ok('③ 单季不出另一季的列', !one.includes('aDays') && !one.includes('aMax') && one.includes('vDays'))
-  ok('③ 输入列七项', INPUT_KEYS.join() === 'stationName,longitude,latitude,band,frequency,diameter,sysTemp', INPUT_KEYS.join())
+  ok('③ 站表含海拔、实测波束宽、主瓣效率、馈损及参考面', INPUT_KEYS.join() === 'stationName,longitude,latitude,altitude,band,frequency,diameter,beamwidthDeg,mainBeamEfficiency,sysTemp,noiseReference,feederLossDb,propagationLossDb,marginDb,noiseShare', INPUT_KEYS.join())
+  ok('③ 业务中断另显示余量与噪声占比', sunFields(SEASONS, 'service').filter(f => !f.ro).map(f => f.key).join() === INPUT_KEYS.join() && !two.includes('marginDb') && !two.includes('noiseShare'))
   ok('③ 结果列全 ro 且都归 res 组', sunFields(SEASONS).filter((f) => f.ro).every((f) => f.group === 'res' && f.result))
   ok('③ 每个字段的 group 都在 GRID_GROUPS 里', sunFields(SEASONS).every((f) => GRID_GROUPS.some((g) => g.key === f.group)))
   ok('③ 结果列小数位', RESULT_DIGITS.thresholdAngle === 3 && RESULT_DIGITS.vDays === 0 && RESULT_DIGITS.vMax === 1)

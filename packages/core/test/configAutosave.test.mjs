@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import assert from 'node:assert/strict'
-import { ref } from 'vue'
+import { ref, reactive, watch, nextTick } from 'vue'
 import { parse } from 'acorn'
 
 const require = createRequire(import.meta.url)
@@ -344,6 +344,128 @@ const stored = (id) => readCfg().find((x) => x.id === id)
   ok(order.indexOf('B 副本') === order.indexOf('B') + 1, '副本紧跟原项')
   eq(ws, { rows: [8, 8] }, '副本被打开')
   ok(!tree.itemById(tree.activeId.value).nameAuto, '副本名字钉死')
+}
+
+// ================= ③-h 还原时切换配置 / 延迟取档 =================
+function gate() {
+  let release
+  const wait = new Promise((resolve) => { release = resolve })
+  return { wait, release }
+}
+{
+  wipe()
+  const { api, s } = mkApi()
+  const a = storage.saveConfig(NS, { name: 'A', state: { rows: ['A'] } })
+  const b = storage.saveConfig(NS, { name: 'B', state: { rows: ['B'] } })
+  const toasts = []
+  let ws
+  const applyState = (st) => { ws = JSON.parse(JSON.stringify(st)) }
+  const serialize = () => structuredClone(ws)
+  const tree = useConfigTree({
+    ns: NS, api, storageKey: 'test/exp', autosave: true, applyState, serializeState: serialize,
+    setBaseline: () => as.attach(), guardedLeave: () => as.flush()
+  })
+  const as = useConfigAutosave({ ns: NS, api, activeId: tree.activeId, itemById: tree.itemById, serialize, timers: mkClock() })
+  const V = useConfigVersions({ ns: NS, api, tree, autosave: as, applyState, toast: (m) => toasts.push(m) })
+  const select = (c) => tree.selectConfig(tree.itemById(c.id))
+  await tree.loadConfigs()
+  await tree.ensureActive(a.id)
+
+  // 确保挂起的是指定目标的「还原前」留档。放行后检查真实 storage，避免只盯着当前屏幕。
+  async function pauseRestore(target, during) {
+    const added = gate(), resume = gate()
+    const save = api.store.addVersion
+    api.store.addVersion = async (ns, id, version) => {
+      if (version.kind === 'restore') { added.release(id); await resume.wait }
+      return save(ns, id, version)
+    }
+    await V.openVersions(target.id)
+    const restoring = V.restoreVersion({ cfgId: target.id, state: { rows: [target.name + '-old'] } })
+    eq(await Promise.race([added.wait, restoring]), target.id, '留档只用目标配置的 id')
+    await during()
+    resume.release()
+    await restoring
+    api.store.addVersion = save
+    ok(!toasts.includes('已还原历史版本'), '中止还原不提示成功')
+    eq(ws, stored(tree.activeId.value).state, '工作区与当前存档一致')
+    ok(!as.isDirty(), '切换后的自动保存基线未变')
+  }
+  await pauseRestore(a, () => select(b))
+  eq([ws, stored(a.id).state, stored(b.id).state], [b.state, a.state, b.state], 'A 留档期间切 B，工作区和两份存档不串写')
+  await pauseRestore(a, () => select(a))
+  eq(stored(a.id).state, a.state, '还原非当前项时切入目标，丢弃旧请求')
+  await pauseRestore(a, async () => { await select(b); await select(a) })
+  eq(stored(a.id).state, a.state, 'A → B → A 仍是另一轮工作区')
+  await pauseRestore(a, async () => { ws.rows.push('new'); await as.flush() })
+  eq(stored(a.id).state.rows, ['A', 'new'], '留档期间已自动保存的新改动不能被覆盖')
+
+  // 第一次 flush 尚未返回就换了工作区，不能再为 B 留档。
+  await V.openVersions(a.id)
+  const writing = V.restoreVersion({ state: { rows: ['A-old'] } })
+  tree.applyConfig(tree.itemById(b.id))
+  await writing
+  eq(storage.listVersions(NS, b.id), [], '切换后不为 B 留错误的还原前版本')
+  eq(ws, b.state, '第一次写盘后重新核对工作区')
+
+  await V.openVersions(b.id)
+  await V.restoreVersion({ cfgId: a.id, state: a.state })
+  await V.duplicateVersion({ cfgId: a.id, state: a.state })
+  ok(V.verDlg.open && tree.configs.value.length === 2, '旧对话框的还原 / 副本回包不作用于新对话框')
+  eq(ws, b.state, '旧取档结果不能写入 B')
+  ws.rows.push('edit')
+  s.fail = 'disk full'
+  await V.restoreVersion({ state: { rows: ['B-old'] } })
+  eq(ws.rows, ['B', 'edit'], '写盘失败保留尚未落盘的编辑')
+  s.fail = null
+  await as.flush()
+  eq(stored(b.id).state, ws, '失败后恢复自动保存')
+
+  // 还原非当前项的写盘已完成，但回包尚未到达：此时切入目标，不能沿用写盘前的旧列表项。
+  const committed = gate(), reply = gate(), update = api.store.updateConfigState
+  api.store.updateConfigState = async (...args) => {
+    const result = await update(...args)
+    committed.release(args[1])
+    await reply.wait
+    return result
+  }
+  await V.openVersions(a.id)
+  const pending = V.restoreVersion({ state: { rows: ['restored'] } })
+  eq(await Promise.race([committed.wait, pending]), a.id, '非当前项写盘固定目标')
+  await select(a)
+  reply.release()
+  await pending
+  eq(ws.rows, ['restored'], '切入刚还原的配置，工作区接上对应的存档')
+  ok(!as.isDirty(), '切入已还原的配置时基线同步')
+  eq(stored(b.id).state.rows, ['B', 'edit'], '写盘回包不影响原工作区的存档')
+}
+{
+  // 执行对话框的实际 setup。A 的清单 / 版本可在 B 对话框打开后才回来。
+  const script = readFileSync(new URL('../../../src/components/LbVersionsDialog.vue', import.meta.url), 'utf8').match(/<script setup>([\s\S]*?)<\/script>/)[1]
+  const setup = parse(script, { ecmaVersion: 'latest', sourceType: 'module' }).body
+    .filter((n) => n.type !== 'ImportDeclaration').map((n) => script.slice(n.start, n.end)).join('\n')
+  const props = reactive({ open: true, ns: NS, cfgId: 'A' })
+  const listA = gate(), getB = gate(), events = []
+  const store = {
+    listVersions: async (ns, id) => id === 'A' ? listA.wait : [{ id }],
+    getVersion: async (ns, id) => id === 'B' ? getB.wait : { state: { rows: [id] } }
+  }
+  const dialog = new Function('ref', 'watch', 'defineProps', 'defineEmits', 'window', setup + '\nreturn {selId, act}')
+    (ref, watch, () => props, () => (...args) => events.push(args), { api: { store } })
+  props.cfgId = 'B'
+  await nextTick()
+  listA.release([{ id: 'A' }])
+  await settle()
+  eq(dialog.selId.value, 'B', '迟到的清单不替换新配置的版本列表')
+  const stale = dialog.act('restore')
+  props.open = false
+  await nextTick()
+  props.cfgId = 'C'; props.open = true
+  await nextTick()
+  getB.release({ state: { rows: ['B'] } })
+  await stale
+  eq(events, [], '旧的取档回包不能触发还原')
+  await dialog.act('restore')
+  eq([events[0][0], events[0][1].cfgId, events[0][1].state.rows], ['restore', 'C', ['C']], '还原事件携带实际取档的配置 id')
 }
 
 // ================= ④ 配置树自动保存模式 =================

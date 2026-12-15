@@ -63,7 +63,7 @@ const loadErr = ref('')
 const kw = ref('')
 const listOpen = ref(false)     // 搜索结果下拉是否展开（选中/失焦后收起，避免「收不回去」）
 async function ensurePool() {
-  if (pool.value || loading.value) return
+  if (loading.value) return
   loading.value = true; loadErr.value = ''
   try {
     const res = await ensureSearchPool()

@@ -32,6 +32,7 @@ const FR = require('../../packages/core/utils/frames.js')
 const OP = require('../../packages/core/utils/orbitPos.js')
 const TC = require('../../packages/core/utils/textCodec.js')
 const NZ = require('../../packages/core/utils/ephemNormalize.js')
+const { ephemerisArcs } = require('../../packages/core/utils/access/accessCore.js')
 
 const MEAN_FORMATS = OMM.FORMATS
 const POINT_FORMATS = EF.WRITABLE
@@ -129,80 +130,34 @@ module.exports = function createEphemExport({ customSats, omm, getCore }) {
     if (includeEnd && out[n - 1] < toMs) out.push(Math.round(toMs))
     return out
   }
-  // 取位源：叠加表（新导入的在前）→ 本体（SGP4 / 本体表）。与 orbitPos.positionAt 同一顺序。
-  // 表源按【段】区分身份（表内的机动断点也是源切换）：源 = { tab, seg }，同一 (表, 段) 恒为同一个对象。
-  function sourcer(base, overlays, baseTab) {
-    const ov = overlays || []
-    const keys = new Map()
-    const segAt = (tab, ms) => {
-      if (!tab.sg) return 0
-      const q = Math.min(Math.max(ms, tab.t0), tab.t1)
-      let i = EI.findIndex(tab, q)
-      if (i + 1 < tab.n && q >= tab.t[i + 1]) i++
-      return tab.sg[i]
-    }
-    const keyOf = (tab, seg) => {
-      let m = keys.get(tab)
-      if (!m) { m = new Map(); keys.set(tab, m) }
-      let k = m.get(seg)
-      if (!k) {
-        const ia = tab.sg ? tab.sgA[seg] : 0, ib = tab.sg ? tab.sgB[seg] : tab.n - 1
-        k = { tab, seg, ia, ib, t0: tab.t[ia], t1: tab.t[ib] }
-        m.set(seg, k)
-      }
-      return k
-    }
-    // 段端点直接取存的那一点：插值器对「下一段首点」（与上一段末点只差 1 ms）会落回上一段的末点
-    const pointAt = (tab, i) => ({ p: [tab.p[3 * i], tab.p[3 * i + 1], tab.p[3 * i + 2]], v: tab.v ? [tab.v[3 * i], tab.v[3 * i + 1], tab.v[3 * i + 2]] : null })
-    const at = (ms) => {
-      for (const tab of ov) if (EI.evalTable(tab, ms)) return keyOf(tab, segAt(tab, ms))
-      if (baseTab) return EI.evalTable(baseTab, ms) ? keyOf(baseTab, segAt(baseTab, ms)) : base
-      return base
-    }
-    const state = (src, ms) => {
-      if (src && src.tab) {
-        // 钳进该段：段界两侧取各自段的端点状态（端点取原点，不经插值）
-        if (ms <= src.t0) { const q = pointAt(src.tab, src.ia); if (q.v) return q }
-        if (ms >= src.t1) { const q = pointAt(src.tab, src.ib); if (q.v) return q }
-        const r = EI.evalTable(src.tab, Math.min(Math.max(ms, src.t0), src.t1))
-        return r ? { p: [r.x, r.y, r.z], v: [r.vx, r.vy, r.vz] } : null
-      }
-      return base.state(ms)
-    }
-    // 切换时刻：进入一段取它的起点（落在 (上一网格点, 本网格点]），离开一段取它的终点（落在 [上一网格点, 本网格点)）。
-    // 端点恰好就在网格点上也要算：星历起止常是整分，网格也是整分——不算的话不补对侧源在这一刻的状态，
-    // 导出文件在切换处空一个步长。同刻多出来的行由 normalizeRows 定为段界（后一状态顺延 1 ms）
-    const edge = (a, b, t0, t1) => {
-      const inEnter = (x) => Number.isFinite(x) && x > t0 && x <= t1
-      const inLeave = (x) => Number.isFinite(x) && x >= t0 && x < t1
-      if (b && b.tab && inEnter(b.t0)) return b.t0 - (a && a.tab === b.tab && b.t0 - a.t1 <= NZ.NUDGE_MS ? b.t0 - a.t1 : 0)
-      if (a && a.tab && inLeave(a.t1)) return a.t1
-      return NaN
-    }
-    return { at, state, edge }
-  }
-  // times 上逐点取位（TEME）；源切换处补一对边界状态，取不到位置的空档后新起一段
-  function sampleComposite(times, S) {
+  // 每条弧段取「原网格 ∩ 本段」并补首尾。真空档两侧保留各自的时刻；
+  // 仅当两个源实际共用同一边界时，才会在同一时刻写出两个状态。
+  function sampleComposite(times, base, overlays) {
+    const start = times[0], end = times[times.length - 1]
+    const arcs = ephemerisArcs(base, overlays, start, end, NZ.NUDGE_MS) || [{ source: base, start, end }]
     const rows = []
-    let prevSrc = null, prevMs = null, prevOk = false, cutNext = false
-    for (const ms of times) {
-      const src = S.at(ms)
-      const st = S.state(src, ms)
-      if (prevOk && st && src !== prevSrc) {
-        const e = S.edge(prevSrc, src, prevMs, ms)
-        if (Number.isFinite(e)) {
-          const a = S.state(prevSrc, e), b = S.state(src, e)
-          if (a) rows.push({ ms: e, p: a.p, v: a.v })
-          if (b) rows.push({ ms: e, p: b.p, v: b.v, cut: true })
-          else cutNext = true
-        } else cutNext = true
+    let k = 0
+    for (const arc of arcs) {
+      let cut = rows.length > 0
+      const append = (ms) => {
+        let state
+        if (arc.source.__ephem) {
+          // 同刻双状态在插值表内顺延 1 ms；后一段取自己的首点。
+          const r = EI.evalTable(arc.source, Math.max(ms, arc.firstMs))
+          if (r) state = { p: [r.x, r.y, r.z], v: [r.vx, r.vy, r.vz] }
+        } else state = arc.source.state(ms)
+        if (!state) { cut = true; return }
+        rows.push({ ms, ...state, cut })
+        cut = false
       }
-      if (st) { rows.push({ ms, p: st.p, v: st.v, cut: (cutNext || (!prevOk && rows.length > 0)) && rows.length > 0 }); cutNext = false }
-      prevSrc = src; prevOk = !!st; prevMs = ms
+      append(arc.start)
+      while (k < times.length && times[k] <= arc.start) k++
+      while (k < times.length && times[k] < arc.end) append(times[k++])
+      if (arc.end > arc.start) append(arc.end)
     }
     return NZ.normalizeRows(rows, {})
   }
-  const satOf = (nz, meta) => (nz && nz.t.length >= 1 ? Object.assign({ frame: 'TEME', timeSystem: 'UTC', t: nz.t, p: nz.p, v: nz.v, spans: nz.spans, meta: {} }, meta) : null)
+  const satOf = (nz, meta) => (nz && nz.t.length >= 1 ? Object.assign({ frame: 'TEME', timeSystem: 'UTC', t: nz.t, p: nz.p, v: nz.v, spans: nz.spans, meta: { boundaries: nz.report.boundaries } }, meta) : null)
 
   // gp 项 → TEME 星（含叠加星历）
   function sampleGp(rec, times) {
@@ -217,8 +172,8 @@ module.exports = function createEphemExport({ customSats, omm, getCore }) {
         return { p: [pv.position.x, pv.position.y, pv.position.z], v: [pv.velocity.x, pv.velocity.y, pv.velocity.z] }
       }
     }
-    const S = sourcer(base, customSats.overlayTables(rec.noradId))
-    return satOf(sampleComposite(times, S), { name: rec.name || ('NORAD ' + rec.noradId), objectId: rec.objectId || '', noradId: String(rec.noradId) })
+    const nz = sampleComposite(times, base, customSats.overlayTables(rec.noradId))
+    return satOf(nz, { name: rec.name || ('NORAD ' + rec.noradId), objectId: rec.objectId || '', noradId: String(rec.noradId) })
   }
   // 定点星 → 地固系星（位置恒定、速度 0；换帧时补 ω×r）
   function sampleFix(item, times) {
@@ -244,10 +199,8 @@ module.exports = function createEphemExport({ customSats, omm, getCore }) {
       return clipped ? Object.assign(clipped, { name, noradId }) : null
     }
     // 本体表也是源（它的段与起止都是切换点）；时段外取不到位置 = 空档
-    const base = { state: () => null }
-    const S = sourcer(base, ov, tabBase)
     const tt = times || defaultTimes(tabBase, req)
-    return satOf(sampleComposite(tt, S), { name, objectId: (listed && listed.objectId) || '', noradId, interp: { method: tabBase.method, samples: tabBase.samples } })
+    return satOf(sampleComposite(tt, tabBase, ov), { name, objectId: (listed && listed.objectId) || '', noradId, interp: { method: tabBase.method, samples: tabBase.samples } })
   }
   // 点序列星没给时段 / 步长时的缺省网格：它自己的时段 + 它自己的步长
   function defaultTimes(tab, req) {

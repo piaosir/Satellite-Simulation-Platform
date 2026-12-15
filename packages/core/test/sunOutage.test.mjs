@@ -1,3 +1,4 @@
+// legacyCalculation 固定 v5 地心方向、求根和日期口径。生产路径另做站心及独立星历验收。
 // 日凌引擎回归（utils/sunOutageCalculator.js）：日内插值 + 赤纬预筛之后的结果，与改算法前逐秒全算的原版
 // 输出（fixtures/sunOutage.golden.json，2026-09-07 抓的 8 季 90 天）逐日对拍。
 // 判据：天数与日期逐日相同；起止 / 峰值时刻差 ≤ 1 s（求根容差 0.5 s 的量级）；时长差 ≤ 1 s；
@@ -25,7 +26,7 @@ for (const g of G) {
   const { days, season, thr, bw, maxDur, ...k } = g
   const tag = `${k.lat},${k.lon}→${k.satLon} ${k.diameter}m ${season}`
   const t0 = process.hrtime.bigint()
-  const r = calculateSunOutage({ ...k, degThreshold: 1, year: 2026, season, solarModel: 'legacy' })
+  const r = calculateSunOutage({ ...k, degThreshold: 1, year: 2026, season, solarModel: 'legacy', legacyCalculation: true })
   ms += Number(process.hrtime.bigint() - t0) / 1e6
   assert.equal(r.error, false, tag)
   assert.equal(r.dailyResults.length, days.length, tag + ' 天数')
@@ -47,11 +48,11 @@ for (const g of G) {
 }
 
 // 卫星在地平线下：报错，不出结果
-assert.equal(calculateSunOutage({ lat: 70, lon: 0, satLon: 180, diameter: 2.4, customFreq: 12.5, sysTemp: 150, year: 2026, season: 'vernal', solarModel: 'legacy' }).error, true)
+assert.equal(calculateSunOutage({ lat: 70, lon: 0, satLon: 180, diameter: 2.4, customFreq: 12.5, sysTemp: 150, year: 2026, season: 'vernal', solarModel: 'legacy', legacyCalculation: true }).error, true)
 
 // 长事件季：预筛不能把事件筛没，且事件日逐日连续（中间不许出现被误筛掉的空洞）
 {
-  const r = calculateSunOutage({ lat: 30, lon: 120, satLon: 110.5, diameter: 0.6, customFreq: 3.95, sysTemp: 80, year: 2026, season: 'autumnal', solarModel: 'legacy' })
+  const r = calculateSunOutage({ lat: 30, lon: 120, satLon: 110.5, diameter: 0.6, customFreq: 3.95, sysTemp: 80, year: 2026, season: 'autumnal', solarModel: 'legacy', legacyCalculation: true })
   assert.equal(r.error, false)
   assert.ok(r.totalDays >= 20, '0.6 m C 频段秋分季应有 20 天以上事件，实得 ' + r.totalDays)
   for (let i = 1; i < r.dailyResults.length; i++) {

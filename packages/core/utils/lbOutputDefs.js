@@ -76,7 +76,7 @@ const OUTPUT_GROUPS = [
       { key: 'PowerBWResult', label: '功率等效带宽', labelEn: 'Power-equivalent bandwidth', unit: 'kHz', geoSide: 'both' },
       { key: 'maxCarrierCount', label: '最大载波数', labelEn: 'Max Carrier Count', unit: '', geoSide: 'both' },
       { key: 'spectralEfficiencyResult', label: '频谱效率', labelEn: 'Spectral Efficiency', unit: 'bit/s/Hz' },
-      { key: 'symbolRateResult', label: '符号速率', labelEn: 'Symbol Rate', unit: 'kBaud' },
+      { key: 'symbolRateResult', label: '符号速率', labelEn: 'Symbol Rate', unit: 'ksps' },
       // 3GPP NTN：占用带宽 B_occ = N_RB×12×SCS，它同时【就是】这条链路的噪声带宽。
       // 与通用列 noiseBW（DVB 行 = 符号率）刻意分成两列：那一列对所有体制都有值、叫「噪声带宽」；
       // 这一列只有 3GPP 行才有值、叫「占用带宽」—— 它是物理层分配量，名字得跟着体制走。

@@ -131,7 +131,11 @@ export function loadCustomSats() {
     let gen = []
     try { gen = customConstSats(c, epoch) } catch { gen = [] }
     const frame = designFrame(c)
-    for (let i = 0; i < gen.length; i++) sats.push(fromCustom(gen[i], b + i, name, epoch, frame))
+    for (let i = 0; i < gen.length; i++) {
+      const rec = fromCustom(gen[i], b + i, name, epoch, frame)
+      if (c.id) rec.ccRef = c.id + ':' + i
+      sats.push(rec)
+    }
     base += NORAD_STEP
   }
   return { sats, names, epoch }
@@ -176,15 +180,29 @@ export async function buildSearchPool() {
 // 否则两处各自独立拉取/叠加分组，同一颗星可能命中不同来源的 OMM 记录（如某组缓存非当日）
 // → 同一颗星在两处算出不同几何，就是本函数存在的原因（曾经真实复现过）。
 let _poolPromise = null
+let customVersion = ''
+function currentCustomVersion() {
+  const day = new Date().toDateString()
+  try { return day + (localStorage.getItem(CUSTOM_KEY) || '') } catch { return day }
+}
 export function ensureSearchPool(force) {
-  if (force) _poolPromise = null
-  if (!_poolPromise) _poolPromise = buildSearchPool()
+  // 本地星座可从其他窗口编辑。跨日、换场景、删改星座后重建首段，保留原目录和导入星历，不重新联网。
+  const version = currentCustomVersion()
+  if (force || !_poolPromise) _poolPromise = buildSearchPool()
+  else if (version !== customVersion) {
+    _poolPromise = _poolPromise.then(pool => {
+      const { sats: custom, names: customNames } = loadCustomSats()
+      return { ...pool, custom, customNames, all: custom.concat(pool.all.slice(pool.custom.length)) }
+    })
+  }
+  customVersion = version
   return _poolPromise
 }
 // 按 NORAD 号在共享候选池里查（天线树 linked 星反解轨道用）。
-export async function findPoolByNorad(noradId) {
+export async function findPoolByNorad(noradId, ccRef) {
   if (noradId == null) return null
   const res = await ensureSearchPool()
+  if (ccRef) return res.custom.find(r => r.ccRef === ccRef) || null
   const id = String(noradId)
   return res.all.find((r) => String(r.noradId) === id) || null
 }
@@ -235,6 +253,7 @@ export function orbitSpecOf(rec) {
     return {
       type: 'elements',
       noradId: String(rec.noradId),
+      ...(rec.ccRef && { ccRef: rec.ccRef }),
       epoch: rec.epoch || null,
       altKm: Number(el.altKm) || 0,
       ecc: Number(el.ecc) || 0,

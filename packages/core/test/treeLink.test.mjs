@@ -542,5 +542,51 @@ const ok = (cond, msg, extra) => { console.log((cond ? 'PASS' : 'FAIL') + '  ' +
   ok(treeSetEntries(nodes, null, (m) => pool.get(m.id)).map((e) => e.noradId).join() === '41194,25544' && treeSetEntries(null, geoIds, () => ent('x')).length === 0 && treeSetEntries(nodes, geoIds).length === 0, '没给合成号映射只剩关联星；空树 / 没给取条目函数 → 空')
 }
 
+// ⑯ 自建星座的号段可以复用，天线的绑定身份不能复用。
+{
+  const { useCustomConstellations } = await import('../../../src/viz/constellation/useCustomConstellations.js')
+  const { useGrdCoverage } = await import('../../../src/viz/grd/useGrdCoverage.js')
+  const scene = () => useGrdCoverage(() => null, () => null)
+  globalThis.requestAnimationFrame = fn => setImmediate(fn)
+  globalThis.cancelAnimationFrame = clearImmediate
+  const tree = scene()
+  const params = T => ({ name: 'X', pattern: T === 1 ? 'single' : 'plane', T, P: 1, F: 0,
+    incl: 53, shape: 'circ', perigeeKm: 550, apogeeKm: 550, argp: 0, raan0: 0, m0: 0 })
+  const cc = useCustomConstellations(null, tree.linkedNorads)
+  const original = cc.add({ name: 'X', params: params(2) })
+  cc.add({ name: '邻段', params: params(1) })
+  const entry = cc.satsOf(original.id)[1]
+  const node = tree.addSatellite({ name: 'X', noradId: entry.noradId, altKm: 550 })
+  const resolve = createNoradResolver(() => ({ ccList: cc.list.value, ccFind: cc.findByNorad }))
+  const lost = n => linkMissing(n, true, resolve)
+  ok(tree.syncCustomLinks(cc.treeLink) && node.ccRef === entry.ccRef && !lost(node), '旧天线按既有合成号迁移到星座 ID + 原始序号')
+  const st = JSON.parse(JSON.stringify(tree.getState()))
+  cc.update(original.id, { params: params(10001) })
+  tree.syncCustomLinks(cc.treeLink)
+  ok(node.noradId !== entry.noradId && node.noradId === cc.satsOf(original.id)[1].noradId && !lost(node), '扩容撞段换号后仍指向同一生成序号')
+  cc.update(original.id, { params: params(1) })
+  ok(lost(node), '缩容后原序号缺失，不改指同星座的其他卫星')
+  cc.update(original.id, { params: params(2) })
+  ok(!lost(node), '原星座恢复该序号时自动恢复')
+  cc.remove(original.id)
+  const other = cc.add({ name: 'X', params: params(2) })
+  ok(other.noradBase === original.noradBase && lost(node), '同名重建可以复用已无引用的号段，不继承天线')
+  const restored = scene()
+  await restored.restoreState(st)
+  restored.syncCustomLinks(cc.treeLink)
+  const stale = restored.sats.value[0]
+  ok(resolve(stale.noradId) && stale.ccRef === entry.ccRef && lost(stale), '重开旧场景遇同名同号异星，星历仍缺失')
+  const live = grdLivePayload([stale], s => lost(s) ? null : { lon: 1, lat: 2, altKm: 3 })
+  ok(!Object.keys(live.pos).length && live.noEph[0] === stale.folder, '不写入异星的链路预算实时星位')
+  const otherStar = cc.satsOf(other.id)[1]
+  restored.updateSatellite(stale.folder, { noradId: otherStar.noradId, ccRef: otherStar.ccRef })
+  ok(!lost(stale), '用户显式重绑可恢复')
+  cc.remove(other.id)
+  const reloaded = useCustomConstellations()
+  reloaded.load()
+  const after = reloaded.add({ name: 'X', params: params(2) })
+  ok(after.noradBase !== other.noradBase, '重新载入后也避开存盘天线仍引用的合成号段')
+}
+
 console.log(`\n${pass} pass, ${fail} fail`)
 if (fail) process.exit(1)

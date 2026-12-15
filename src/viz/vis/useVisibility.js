@@ -11,7 +11,7 @@ import { ref, shallowRef, computed, watch, toRaw } from 'vue'
 import sat from '../constellation/satellite.js'
 // 航迹目标的载具位置（排得出时刻的航迹：起始 + 速度 / 航点定了时刻）；相对路径，node 单测直接 import 本文件时也解析得到
 import { trajStateAt, makeTrajState, trajEndMs } from '../../../packages/core/models/trajKinematics.mjs'
-import { propOf } from '../constellation/satPos.js'
+import { overlaysOf, propOf } from '../constellation/satPos.js'
 import { computeVisibility, accessWindows, orbitCanReach, ringCentroid, timeCoverage, accessMinDetectMs } from './visibility.js'
 import { makeCoverageGrid, createCoverageRun, buildCoverageFillBands, estimateCoverageWork, fomMeta, COVERAGE_FOMS } from './coverageGrid.js'
 import { schemeColorsRGB } from '../grd/colormap.js'
@@ -52,7 +52,8 @@ export function useVisibility({
   // ACCESS 时段过境（P2）
   const mode = ref('now')            // 'now'=瞬时可见 | 'access'=时段过境
   const horizonH = ref(24)           // 时段时窗（小时）
-  const accessResults = shallowRef([])   // 过境窗口 [{noradId,name,group,windows}]：只整份替换、从不就地改 —— 不深度代理（几千颗 × 每颗几个窗口，每次读都穿代理）
+  const accessRows = shallowRef([])   // 过境窗口 [{noradId,name,group,windows}]：整份替换、不深度代理
+  const accessResults = computed(() => accessStale.value ? [] : accessRows.value)
   const accessBusy = ref(false)
   const accessMsg = ref('')
   const accessHorizonMin = ref(24 * 60)   // 上次计算【实际使用】的时窗（分）——clamp 后的真值，供时间覆盖分母与甘特横轴（不随输入框漂移）
@@ -74,7 +75,8 @@ export function useVisibility({
   const covBands = ref(12)              // 分带档数
   const covBusy = ref(false)
   const covMsg = ref('')
-  const covData = shallowRef(null)      // 结果：{ N, cells, step, T, sampleSec, minElevDeg, satActive, fom:{...} }（重数据，整体替换、不深度响应）
+  const covResult = shallowRef(null)    // 结果：{ N, cells, step, T, sampleSec, minElevDeg, satActive, fom:{...} }（重数据，整体替换、不深度响应）
+  const covData = computed(() => covStale.value ? null : covResult.value)
 
   // ---- 航迹目标随时刻移动（2026-09-24）：航迹排得出时刻（起始 + 速度，或航点定了时刻）时，目标 = 那一刻载具所在的一点
   //      （飞行带实际高度，观测者按大地高算仰角）；排不出时刻的航迹照旧是整条航线的航点串（任一点可见即算可见）----
@@ -108,17 +110,48 @@ export function useVisibility({
   }
   const hasTarget = computed(() => !!(targetKind.value && targetId.value))
 
+  // 跟踪几何定义而非逐拍位置。航迹在仿真时钟推进时仍按计算时的时窗解释，改航点或排程才失效。
+  function polygonPoints(id) {
+    const pg = id && (getPolys() || []).find((x) => x.id === id)
+    return Array.isArray(pg?.pts) ? pg.pts.map((q) => Array.isArray(q) ? [q[0], q[1]] : [q?.lon, q?.lat]) : []
+  }
+  const targetGeometry = computed(() => {
+    const kind = targetKind.value, id = targetId.value
+    if (!kind || !id) return ''
+    if (kind === 'poly') return JSON.stringify(polygonPoints(id))
+    if (kind === 'traj') {
+      const t = (getTrajectories() || []).find((x) => x.id === id)
+      return t ? JSON.stringify([t.kind, t.t0Ms, t.speedKmh, t.cruiseAltM, t.climbRateMs, t.glideDeg, t.model?.id,
+        (t.pts || []).map((q) => [q.lat, q.lon, q.altM, q.tMs])]) : ''
+    }
+    return JSON.stringify(targetPoints())
+  })
+
   // ---- 卫星集（getSatSet 按 satSrc 吐当前生效的集）----
   const satCount = ref(0)   // recompute 里实时更新（集本体非响应式，computed 追踪不到其变化）
+  // 换星历时同号卫星会换传播体。只比较传播体及叠加表身份，避免序列化整张星历表或 SGP4 每拍更新的中间量。
+  const propIds = new WeakMap()
+  let nextPropId = 0
+  function propId(prop) {
+    if (!prop) return 0
+    const obj = toRaw(prop)
+    if (!propIds.has(obj)) propIds.set(obj, ++nextPropId)
+    return propIds.get(obj)
+  }
+  const satSignature = computed(() => JSON.stringify((getSatSet() || []).map((e) => {
+    const p = propOf(e)
+    return [e.noradId, e.ccRef, propId(p), p?.jdsatepoch, p?.__fix?.r, overlaysOf(p)?.map(propId)]
+  })))
 
   // ---- 计算可见性（单时刻）----
   function recompute() {
     if (!open.value) { results.value = []; satCount.value = 0; return }
     const src = getSatSet() || []
     satCount.value = src.length
-    if (mode.value === 'coverage') { results.value = []; return }   // 覆盖模式只看热力图，不算/不画逐星可见标记
+    // 恢复面板时卫星集仍在加载，宿主的站址/点标记库也可能尚未初始化。
+    if (!src.length || mode.value === 'coverage') { results.value = []; return }
     const tp = targetPoints()
-    if (!tp.length || !src.length) { results.value = []; return }
+    if (!tp.length) { results.value = []; return }
     const now = calcAt(), gmst = sat.gstime(now)
     const ccNow = ccTimeAt(now), ccGmst = sat.gstime(ccNow)
     // slot＝GEO 定点标注（geoSlotOfSatrec 结果缓存在 rec 上，逐拍重算只是一次属性读取），随结果行透传到表/叠加层
@@ -191,15 +224,17 @@ export function useVisibility({
   // 「计算过境」那一刻的输入快照：结果表 / 导出 Excel 的目标名、门限、卫星集一律读它，不读界面当前值
   // （否则改了目标或门限后不重算就导出，表头写着新目标、数据却是旧目标的过境——张冠李戴）。
   // 输入指纹与快照不符 → accessStale 亮「输入已变」。
-  const accessMeta = ref(null)
-  const accessSigNow = () => JSON.stringify([targetKind.value, targetId.value, Number(minElev.value) || 0, Number(horizonH.value) || 24, satSrc.value])
-  const accessStale = computed(() => !!(accessMeta.value && !accessBusy.value && accessResults.value.length && accessMeta.value.sig !== accessSigNow()))
+  const accessMeta = shallowRef(null)
+  const accessInput = computed(() => JSON.stringify([targetKind.value, targetId.value, targetGeometry.value, Number(minElev.value) || 0, Number(horizonH.value) || 24, satSrc.value]) + satSignature.value)
+  const accessStale = computed(() => !!accessMeta.value && !accessBusy.value && accessMeta.value.sig !== accessInput.value)
   function computeAccess(extra) {
+    // 连无效的新请求也必须取消旧批次，否则前一次定时器会把旧结果写回。
+    const token = ++_accToken
+    accessBusy.value = false; accessRows.value = []; accessMeta.value = null; accessScanned.value = 0
     const tp = targetPoints()
-    accessMeta.value = null
-    if (!tp.length) { accessMsg.value = '未选择分析目标。'; accessResults.value = []; return }
-    const srcAll = getSatSet() || []
-    if (!srcAll.length) { accessMsg.value = '卫星集为空'; accessResults.value = []; return }
+    if (!tp.length) { accessMsg.value = '未选择分析目标。'; return }
+    const srcAll = getSatSet()
+    if (!srcAll?.length) { accessMsg.value = srcAll ? '卫星集为空' : ''; return }
     // 移动的航迹目标：扫描时窗里每一刻取载具那一点（观测者按真实时刻缓存在 accessWindows 里）
     const mt = movingTraj()
     const mst = makeTrajState()
@@ -212,31 +247,35 @@ export function useVisibility({
     const tgtLat = crossEq ? 0 : pool.reduce((a, q) => (Math.abs(q.lat) < Math.abs(a) ? q.lat : a), pool[0].lat)
     const me = Number(minElev.value) || 0
     const src = srcAll.filter((e) => orbitCanReach(e.rec, tgtLat, me))   // 几何粗筛（不传播）
-    if (!src.length) { accessResults.value = []; accessMsg.value = '卫星集中没有轨道能覆盖该目标纬度的星'; return }
-    if (src.length > ACCESS_MAX_SATS) { accessResults.value = []; accessMsg.value = `候选 ${src.length} 颗，超过上限。`; return }
-    accessBusy.value = true; accessResults.value = []; accessMsg.value = `扫描过境… 0 / ${src.length}`
-    const token = ++_accToken
+    if (src.length > ACCESS_MAX_SATS) { accessMsg.value = `候选 ${src.length} 颗，超过上限。`; return }
+    accessBusy.value = true; accessMsg.value = `扫描过境… 0 / ${src.length}`
     const now = calcAt(), ccNow = ccTimeAt(now)
     const H = Math.max(0.5, Math.min(168, Number(horizonH.value) || 24)) * 3600
     accessHorizonMin.value = H / 60   // 钉住本次实际时窗（输入框超范围被 clamp 时，分母/横轴仍与窗口口径一致）
     accessBaseMs.value = now.getTime()   // 钉住时窗起点：绝对时刻 = 起点 + 相对分钟（cc 星的窗口也按此轴换算，与甘特同轴）
     accessScanned.value = src.length
-    accessMeta.value = { ...(extra && typeof extra === 'object' ? extra : {}), sig: accessSigNow(), targetKind: targetKind.value, targetId: targetId.value, minElev: me, tp0: { lat: tp[0].lat, lon: tp[0].lon } }
+    const sig = accessInput.value
+    accessMeta.value = {
+      ...extra, sig, targetKind: targetKind.value, targetId: targetId.value, minElev: me, tp0: { lat: tp[0].lat, lon: tp[0].lon },
+      satSrc: satSrc.value, satMembers: srcAll.map((e) => ({ noradId: String(e.noradId ?? ''), name: String(e.name || '') }))
+    }
+    if (!src.length) { accessBusy.value = false; accessMsg.value = '卫星集中没有轨道能覆盖该目标纬度的星'; return }
     // slot=GEO 定点标注，透传到过境表；eph=星历点序列表（accessWindows 经 propOf 取位）
     const ents = src.map((e) => ({ rec: e.rec, eph: e.eph, name: e.name, noradId: e.noradId, group: e.group, slot: geoSlotOfSatrec(e.rec), _cc: !!isCustomEntry(e) }))
     const BATCH = 400, out = []
     let i = 0
     const stepFn = () => {
       if (token !== _accToken) return   // 已被新的计算作废
+      if (sig !== accessInput.value) { accessBusy.value = false; accessMeta.value = null; accessMsg.value = '输入已变'; return }
       try {
         const part = accessWindows(ents.slice(i, i + BATCH), tp, { now, ccNow }, H, me, { targetsAt })   // 唯一访问引擎：自适应步长，没有固定粗扫步长
         for (const s of part) out.push(s)
-      } catch (e) { accessMsg.value = '计算失败：' + ((e && e.message) || e); accessBusy.value = false; return }
+      } catch (e) { accessMsg.value = '计算失败：' + ((e && e.message) || e); accessBusy.value = false; accessMeta.value = null; return }
       i += BATCH
       if (i < ents.length) { accessMsg.value = `扫描过境… ${i} / ${ents.length}`; setTimeout(stepFn, 0) }
       else {
         out.sort((a, b) => a.windows[0].startMs - b.windows[0].startMs)
-        accessResults.value = out; accessBusy.value = false
+        accessRows.value = out; accessBusy.value = false
         accessMsg.value = out.length ? '' : `未来 ${Math.round(H / 3600)}h 内没有过境（门限 ${me}°）`
       }
     }
@@ -247,15 +286,12 @@ export function useVisibility({
   // ---- 覆盖分析（Coverage / FOM）：撒网格 → 对每胞元跑资产集可见性 → 汇成 FOM → 分帧异步（进度+取消）→ 热力图 ----
   const COV_MAX_WORK = 2.5e8   // 散射法计算量上限（≈传播×10 + 扫描）：超过请缩小（防冻结）。~对应上千万次传播、几十秒封顶
   let _covToken = 0
+  const boundValue = (v) => v == null || String(v).trim() === '' ? NaN : Number(v)
   function covRegionValue() {
     const kind = covRegionKind.value
-    if (kind === 'bounds') return { kind: 'bounds', latMin: Number(covLatMin.value), latMax: Number(covLatMax.value), lonMin: Number(covLonMin.value), lonMax: Number(covLonMax.value) }
-    if (kind === 'poly') {
-      const pg = (getPolys() || []).find((x) => x.id === covPolyId.value)
-      const pts = pg && Array.isArray(pg.pts) ? pg.pts.map((q) => (Array.isArray(q) ? [q[0], q[1]] : [q.lon, q.lat])).filter((q) => Number.isFinite(q[0]) && Number.isFinite(q[1])) : null
-      return pts && pts.length >= 3 ? { kind: 'poly', poly: pts } : { kind: 'global' }
-    }
-    return { kind: 'global' }
+    if (kind === 'bounds') return { kind, latMin: boundValue(covLatMin.value), latMax: boundValue(covLatMax.value), lonMin: boundValue(covLonMin.value), lonMax: boundValue(covLonMax.value) }
+    if (kind === 'poly') return { kind, id: covPolyId.value, poly: polygonPoints(covPolyId.value) }
+    return { kind }
   }
   const covDomain = (d, meta) => (meta.fixedDomain ? meta.fixedDomain : null)
   const covBandsFor = (meta) => (meta.binary ? 2 : (Number(covBands.value) || 12))
@@ -274,27 +310,30 @@ export function useVisibility({
     drawCov((mode.value === 'coverage' && covData.value) ? covLayer() : null)
   }
   // 覆盖分析同口径：计算那一刻的参数指纹，参数改了不重算 → 「输入已变」
-  const covSigNow = () => JSON.stringify([covRegionKind.value, covLatMin.value, covLatMax.value, covLonMin.value, covLonMax.value, covPolyId.value, covStep.value, covHorizonH.value, covSample.value, Number(minElev.value) || 0, satSrc.value])
+  const covInput = computed(() => JSON.stringify([covRegionValue(), Number(covStep.value) || 5, Number(covHorizonH.value) || 6, Number(covSample.value) || 60, Number(minElev.value) || 0, satSrc.value]) + satSignature.value)
   const covSig = ref('')
-  const covStale = computed(() => !!(covData.value && !covBusy.value && covSig.value && covSig.value !== covSigNow()))
+  const covStale = computed(() => !!covResult.value && covSig.value !== covInput.value)
+  watch(covStale, drawCovNow)
   function computeCoverage() {
-    covSig.value = covSigNow()
+    const token = ++_covToken
+    covBusy.value = false; covResult.value = null; drawCovNow()
     const region = covRegionValue()
+    if (region.kind === 'poly' && !region.id) { covMsg.value = '未选择多边形。'; return }
     const grid = makeCoverageGrid(region, Number(covStep.value) || 5)
-    if (!grid.cells.length) { covData.value = null; covMsg.value = '该区域内没有网格单元。'; drawCovNow(); return }
-    const srcAll = getSatSet() || []
-    if (!srcAll.length) { covData.value = null; covMsg.value = '卫星集为空'; drawCovNow(); return }
+    if (grid.invalid) { covMsg.value = region.kind === 'poly' ? '多边形无效。' : '区域边界无效。'; return }
+    if (!grid.cells.length) { covMsg.value = '该区域内没有网格单元。'; return }
+    const srcAll = getSatSet()
+    if (!srcAll?.length) { covMsg.value = srcAll ? '卫星集为空' : ''; return }
     const me = Number(minElev.value) || 0
     const horizonSec = clampN(Number(covHorizonH.value) || 6, 0.1, 168) * 3600
     const sampleSec = clampN(Number(covSample.value) || 60, 5, 600)
     const T0 = Math.floor(horizonSec / sampleSec) + 1
     if (estimateCoverageWork(grid.cells.length, srcAll.length, horizonSec, sampleSec) > COV_MAX_WORK) {
-      covData.value = null
       covMsg.value = `计算量过大（${grid.cells.length.toLocaleString('en-US')} 格 × ${srcAll.length.toLocaleString('en-US')} 星 × ${T0.toLocaleString('en-US')} 采样）。`
-      drawCovNow(); return
+      return
     }
-    covBusy.value = true; covData.value = null; covMsg.value = `覆盖计算… 0 / ${T0}`; drawCovNow()
-    const token = ++_covToken
+    covSig.value = covInput.value
+    covBusy.value = true; covMsg.value = `覆盖计算… 0 / ${T0}`
     const now = calcAt(), ccNow = ccTimeAt(now)
     // rec＝传播体：覆盖核只读 e.rec（orbitCanReach 对星历表按「不剔除」、posAt 认表），星历点序列星放 propOf 的表
     const ents = srcAll.map((e) => ({ rec: propOf(e), name: e.name, noradId: e.noradId, group: e.group, _cc: !!isCustomEntry(e) }))
@@ -304,12 +343,13 @@ export function useVisibility({
     const BATCH = clampN(Math.round(3e6 / perSample), 1, 60)
     const stepFn = () => {
       if (token !== _covToken) return   // 已被新一次计算 / 取消作废
+      if (covSig.value !== covInput.value) { covBusy.value = false; covMsg.value = '输入已变'; return }
       let done
       try { done = run.stepBatch(BATCH) } catch (e) { covBusy.value = false; covMsg.value = '计算失败：' + ((e && e.message) || e); return }
       if (done < T) { covMsg.value = `覆盖计算… ${done} / ${T}`; setTimeout(stepFn, 0) }
       else {
-        covData.value = run.finalize(); covBusy.value = false
-        covMsg.value = covData.value.satActive ? '' : '卫星集中没有轨道能覆盖该区域的星'
+        covResult.value = run.finalize(); covBusy.value = false
+        covMsg.value = covResult.value.satActive ? '' : '卫星集中没有轨道能覆盖该区域的星'
         drawCovNow()
       }
     }
@@ -317,7 +357,7 @@ export function useVisibility({
   }
   function cancelCoverage() { _covToken++; covBusy.value = false; covMsg.value = '' }
   // 清除覆盖：作废在算的 + 丢结果 + 抹热力图（保留区域/网格/时窗等参数，可重新计算）
-  function clearCoverage() { _covToken++; covBusy.value = false; covData.value = null; covMsg.value = ''; drawCovNow() }
+  function clearCoverage() { _covToken++; covBusy.value = false; covResult.value = null; covMsg.value = ''; drawCovNow() }
   // 图例 / KPI（随 FOM/配色/数据变，不触发重算）
   const covLegend = computed(() => {
     const d = covData.value
@@ -367,7 +407,8 @@ export function useVisibility({
   // 在算的覆盖不取消、热力图不撤 —— 原先这里作废令牌、清热力图，切走一下几十秒的覆盖计算就白算了，进度读数还停在半截
   function close() { open.value = false; hoveredId.value = ''; refresh() }
 
-  watch([minElev, targetKind, targetId], () => { recompute(); refresh(); persist() })
+  watch([minElev, targetKind, targetId, targetGeometry], () => { if (open.value) { recompute(); refresh() } })
+  watch([minElev, targetKind, targetId], persist)
   watch(satSrc, () => persist())   // 来源变：解析与重算在宿主（异步取星历），这里只存
   watch([accessTz, followTimeline, accOrder], () => persist()) // 时区/行序显示偏好：纯呈现层，只存不算
   watch([iconSize, showName, nameSize, nameBold, iconColor, showLines], () => { refresh(); persist() })   // 星下点样式/连线变：只重绘（不重算）+ 存
@@ -393,7 +434,7 @@ export function useVisibility({
         if (typeof d.nameBold === 'boolean') nameBold.value = d.nameBold
         if (typeof d.iconColor === 'string' && /^#[0-9a-f]{6}$/i.test(d.iconColor)) iconColor.value = d.iconColor
         if (typeof d.showLines === 'boolean') showLines.value = d.showLines
-        if (typeof d.satSrc === 'string' && /^(|[gst]:[\w-]+)$/.test(d.satSrc)) satSrc.value = d.satSrc   // 宿主 watch 到非空值即解析；死 id 由宿主回退
+        if (typeof d.satSrc === 'string' && /^(|[gst]:[\w-]+)$/.test(d.satSrc)) satSrc.value = d.satSrc
         if (['now', 'access', 'coverage'].includes(d.mode)) mode.value = d.mode   // 记住上次模式（别每次都回瞬时可见）
         followTimeline.value = d.followTimeline === true
         if (d.accessTz != null) accessTz.value = normTzMode(d.accessTz, accessTz.value)
@@ -401,10 +442,9 @@ export function useVisibility({
         const c = d.cov
         if (c && typeof c === 'object') {
           if (['global', 'bounds', 'poly'].includes(c.regionKind)) covRegionKind.value = c.regionKind
-          if (Number.isFinite(c.latMin)) covLatMin.value = c.latMin
-          if (Number.isFinite(c.latMax)) covLatMax.value = c.latMax
-          if (Number.isFinite(c.lonMin)) covLonMin.value = c.lonMin
-          if (Number.isFinite(c.lonMax)) covLonMax.value = c.lonMax
+          for (const [k, field] of Object.entries({ latMin: covLatMin, latMax: covLatMax, lonMin: covLonMin, lonMax: covLonMax })) {
+            if (k in c) field.value = Number.isFinite(c[k]) ? c[k] : ''
+          }
           if (typeof c.polyId === 'string') covPolyId.value = c.polyId
           if (Number.isFinite(c.step)) covStep.value = c.step
           if (Number.isFinite(c.horizonH)) covHorizonH.value = c.horizonH
@@ -424,7 +464,7 @@ export function useVisibility({
         iconSize: Number(iconSize.value) || 12, showName: !!showName.value, nameSize: Number(nameSize.value) || 10, nameBold: !!nameBold.value, iconColor: iconColor.value,
         showLines: !!showLines.value, satSrc: satSrc.value,
         cov: {
-          regionKind: covRegionKind.value, latMin: Number(covLatMin.value), latMax: Number(covLatMax.value), lonMin: Number(covLonMin.value), lonMax: Number(covLonMax.value),
+          regionKind: covRegionKind.value, latMin: boundValue(covLatMin.value), latMax: boundValue(covLatMax.value), lonMin: boundValue(covLonMin.value), lonMax: boundValue(covLonMax.value),
           polyId: covPolyId.value, step: Number(covStep.value) || 5, horizonH: Number(covHorizonH.value) || 6, sample: Number(covSample.value) || 60,
           fom: covFom.value, scheme: covScheme.value, alpha: Number(covAlpha.value) || 0.82, bands: Number(covBands.value) || 12
         }

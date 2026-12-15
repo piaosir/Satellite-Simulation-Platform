@@ -72,6 +72,12 @@ function positionAt(obj, dateOrMs) {
       if (r) return { position: { x: r.x, y: r.y, z: r.z }, velocity: { x: r.vx, y: r.vy, z: r.vz } }
     }
   }
+  return positionAtSource(obj, dateOrMs)
+}
+
+// 时间段已明确取位源时，源切换两侧各取本段的状态。
+function positionAtSource(obj, dateOrMs) {
+  if (!obj) return null
   if (isEphem(obj)) {
     const r = EI.evalTable(obj, toMs(dateOrMs))
     if (!r) return null
@@ -101,4 +107,4 @@ function validSpan(obj) {
   return { t0, t1 }
 }
 
-module.exports = { positionAt, propagatorLabel, isEphem, validSpan, setOverlayResolver, bumpOverlays, overlayVersion, overlaysOf, overlayAt, normId }
+module.exports = { positionAt, positionAtSource, propagatorLabel, isEphem, validSpan, setOverlayResolver, bumpOverlays, overlayVersion, overlaysOf, overlayAt, normId }

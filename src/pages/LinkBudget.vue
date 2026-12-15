@@ -1,6 +1,7 @@
 <script setup>
 import { reactive, ref, computed, onMounted, watch } from 'vue'
 import { logMsg } from '../stores/log'
+import { isUnitAdaptive } from '../shared/lbUnitMode.js'
 
 const hasApi = typeof window !== 'undefined' && !!window.api
 
@@ -23,6 +24,7 @@ const form = reactive({
 const data = ref(null)
 const error = ref('')
 const computing = ref(false)
+let generation = 0, lastResult = null
 
 async function compute() {
   if (!hasApi) {
@@ -30,6 +32,7 @@ async function compute() {
     return
   }
   computing.value = true
+  const request = ++generation
   const satParams = {
     satelliteName: form.satelliteName,
     frequencyBand: form.frequencyBand
@@ -49,16 +52,18 @@ async function compute() {
   }
   try {
     const r = await window.api.computeLink(satParams, linkParams)
+    if (request !== generation) return
     if (r && r.success) {
       data.value = r.data
+      lastResult = { results: r.data, params: satParams, effectiveInputs: r.effectiveInputs, solveMode: 'margin' }
       error.value = ''
     } else {
       error.value = (r && r.message) || '计算失败'
     }
   } catch (e) {
-    error.value = String(e)
+    if (request === generation) error.value = String(e)
   } finally {
-    computing.value = false
+    if (request === generation) computing.value = false
   }
 }
 
@@ -111,11 +116,13 @@ async function saveHistory() {
 async function exportReport(format) {
   if (!hasApi || !data.value) return
   try {
+    if (!lastResult) {
+      clearTimeout(timer)
+      await compute()
+      if (!lastResult) { toast(error.value || '尚无计算结果。'); return }
+    }
     const r = await window.api.report.export({
-      format,
-      results: data.value,
-      params: { satelliteName: form.satelliteName, frequencyBand: form.frequencyBand },
-      meta: { title: '卫星链路预算报告' }
+      format, ...lastResult, adaptUnits: isUnitAdaptive()
     })
     if (r && r.ok) toast('已导出：' + r.filePath)
     else if (r && !r.canceled) toast('导出失败：' + (r.error || '未知错误'))
@@ -126,6 +133,8 @@ async function exportReport(format) {
 
 let timer
 watch(form, () => {
+  generation++
+  lastResult = null
   clearTimeout(timer)
   timer = setTimeout(compute, 200)
 })
@@ -220,9 +229,8 @@ onMounted(compute)
 .grid label > i { color: var(--text-faint); font-style: normal; width: 34px; }
 .wf-title { font-size: var(--fs-5); margin-top: 22px; }
 .wf { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: var(--fs-3); }
-.wf td { padding: 4px 0; border-top: 1px solid var(--border); }
-.wf .val { text-align: right; }
-.wf .unit { text-align: right; width: 46px; color: var(--text-faint); }
+.wf td { text-align: left; padding: 4px 0; border-top: 1px solid var(--border); }
+.wf .unit { width: 46px; color: var(--text-faint); }
 .preview { width: 210px; flex: none; padding: 16px 16px; background: var(--surface); }
 .pv-label { font-size: var(--fs-3); color: var(--text-faint); letter-spacing: var(--ls-tight); }
 .pv-big { display: flex; align-items: baseline; gap: 6px; margin: 8px 0 2px; }
@@ -230,7 +238,7 @@ onMounted(compute)
 .pv-big em { font-style: normal; font-size: var(--fs-4); color: var(--text-muted); }
 .pv-sub { font-size: var(--fs-3); color: var(--text-muted); margin-bottom: 16px; }
 .pv-rows { display: flex; flex-direction: column; gap: 8px; font-size: var(--fs-3); }
-.pv-rows > div { display: flex; justify-content: space-between; }
+.pv-rows > div { display: grid; grid-template-columns: 6em 1fr; gap: 6px; }
 .pv-rows > div > span { color: var(--text-muted); }
 .pv-rows .sep { border-top: 1px solid var(--border); padding-top: 8px; margin-top: 2px; }
 .pv-state {

@@ -13,7 +13,7 @@ const heads = (segment) => Array.isArray(segment.heads) && segment.heads.length 
   : segment.cols === 3 ? (en.value ? ['Uplink', 'Downlink', 'Total'] : ['上行', '下行', '合计'])
     : segment.cols === 2 ? (en.value ? ['Uplink', 'Downlink'] : ['上行', '下行']) : [en.value ? 'Value' : '数值']
 const valueFields = (segment) => ['up', 'down', 'total'].slice(0, segment.cols || 1)
-const widths = (cols) => cols === 3 ? [43, 15, 15, 15, 12] : cols === 2 ? [52, 18, 18, 12] : [65, 23, 12]
+const widths = (s) => s.unitHeading ? [36, 15, 15, 15, 19] : s.cols === 3 ? [43, 15, 15, 15, 12] : s.cols === 2 ? [52, 18, 18, 12] : [65, 23, 12]
 const isGroup = (row) => ['head', 'shead'].includes(row.kind)
 const isKey = (row) => ['base', 'sub', 'chk', 'kpi', 'margin'].includes(row.kind)
 const negative = (row, field) => row.kind === 'margin' && S(row[field]) !== '—' && Number(row[field]) < 0
@@ -49,19 +49,19 @@ const tables = computed(() => [...inputTables.value.map((s) => ({ ...s, input: t
   <template v-for="(segment, si) in tables" :key="si">
     <h2 v-if="segment.input && si === 0 && inputTitle" class="rp-h2">{{ inputTitle }}</h2>
     <h2 v-if="!segment.input && si === inputTables.length && resultTitle" class="rp-h2">{{ resultTitle }}</h2>
-    <table class="rp-budget-table">
-      <colgroup><col v-for="(width, ci) in widths(segment.cols || 1)" :key="ci" :style="{ width: width + '%' }"></colgroup>
+    <table class="rp-budget-table" :class="{ 'rp-budget-short': segment.rows?.length <= 12 }">
+      <colgroup><col v-for="(width, ci) in widths(segment)" :key="ci" :style="{ width: width + '%' }"></colgroup>
       <thead><tr>
         <th class="rp-budget-heading"><h3><span v-if="segment.no" class="rp-group-no">§{{ segment.no }} </span>{{ segment.title }}</h3></th>
         <th v-for="(head, hi) in heads(segment)" :key="hi" class="num">{{ head }}</th>
-        <th class="unit">{{ en ? 'Units' : '单位' }}</th>
+        <th class="unit">{{ segment.unitHeading || (en ? 'Units' : '单位') }}</th>
       </tr></thead>
       <tbody>
         <tr v-for="(row, ri) in segment.rows || []" :key="ri" :class="{ 'rp-budget-subgroup': isGroup(row), 'rp-budget-key': isKey(row), 'rp-budget-margin': row.kind === 'margin' }">
           <th v-if="isGroup(row)" :colspan="2 + (segment.cols || 1)">{{ row.label }}</th>
           <template v-else>
             <td class="lbl"><span v-if="row.sign" class="rp-budget-sign">{{ row.sign }} </span>{{ row.label }}</td>
-            <td v-for="(field, vi) in valueFields(segment)" :key="vi" class="num" :class="{ 'rp-negative': negative(row, field) }">{{ S(row[field]) }}</td>
+            <td v-for="(field, vi) in valueFields(segment)" :key="vi" class="num" :class="{ 'rp-negative': negative(row, field) }">{{ row[field] === '' && !segment.input ? '' : S(row[field]) }}</td>
             <td class="unit">{{ row.unit || '' }}</td>
           </template>
         </tr>

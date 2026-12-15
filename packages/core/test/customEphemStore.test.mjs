@@ -473,6 +473,21 @@ section('分段索引过 IPC')
   ok(diff === 0, '★ 渲染端与主进程 buildTable 逐位一致（' + checked + ' 个时刻，其中 ' + nulls + ' 个 null）', String(diff))
   ok(nulls > 100, '缝里真的有一大片 null（否则上一条是空跑）', String(nulls))
   customSats.removeGroup(rSeg.group.id)
+
+  // 同刻相接的两段，存取后仍用原历元做 Lagrange 插值；单独读入第二段作为对照。
+  const adjacent = oem.replace(seg(4200, 4800), seg(600, 1200))
+  const group = customSats.importFile('共用端点组', adjacent).group
+  ephemStore.clearCache()
+  const main = customSats.ephemLookup(group.id)
+  const rendered = tableFrom(structuredClone(customSats.ephemTable(group.id).sats[0]))
+  const second = ephI.buildTable(ephF.parseEphemeris(adjacent.replace(seg(0, 600), '')).sats[0])
+  const edge = T0 + 600000
+  ok([main, rendered].every(t => t.boundaries.length === 1 && t.boundaries[0] === edge), '同刻双状态的原历元经存储和 IPC 保留')
+  const ref = ephI.evalTable(second, edge + 15000)
+  for (const q of [ephI.evalTable(main, edge + 15000), evalRt(rendered, edge + 15000)]) {
+    ok(Math.hypot(q.x - ref.x, q.y - ref.y, q.z - ref.z) < 1e-9, '段首附近与独立第二段的插值一致')
+  }
+  customSats.removeGroup(group.id)
 }
 
 /* ===== ⑱ 星历组「双击聚焦」依赖的数据契约 ===== */

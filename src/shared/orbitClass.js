@@ -53,6 +53,11 @@ export function foldInclination(inclDeg) {
   return Math.min(i, 180 - i)
 }
 
+// 大偏心率同步星在区制表里归 HEO，日凌检索仍按同步周期取候选。
+export function isSynchronousPeriod(periodMin) {
+  return _fin(periodMin) && Math.abs(periodMin - T_SIDEREAL_MIN) <= GSO_PERIOD_TOL_MIN
+}
+
 // 主判据。见文件顶部有序规则说明。
 export function classifyOrbit(p) {
   p = p || {}
@@ -70,7 +75,7 @@ export function classifyOrbit(p) {
   if (!_fin(pEff) && _fin(aEff) && aEff > 0) pEff = TWO_PI * Math.sqrt(Math.pow(aEff, 3) / MU) / 60
 
   const iEff = foldInclination(p.inclDeg)
-  const isGSO = _fin(pEff) && Math.abs(pEff - T_SIDEREAL_MIN) <= GSO_PERIOD_TOL_MIN
+  const isGSO = isSynchronousPeriod(pEff)
 
   if (eSafe >= HEO_ECC_MIN) return 'HEO'                                       // 1 大椭圆
   if (isGSO && eSafe <= GEO_ECC_MAX && iEff < GEO_INCL_MAX_DEG) return 'GEO'   // 2 地球静止

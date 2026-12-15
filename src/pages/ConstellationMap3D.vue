@@ -206,7 +206,7 @@ import { sameSat as sameSatBy, indexOfSat as indexOfSatBy, findSat as findSatBy,
 import { makeSatSetItem } from '../shared/satconMiniExport.js'
 import { walkerCode, orbitPeriodMin, validateWalker } from '../viz/constellation/walker.js'
 import OD from '../viz/constellation/orbitDesign.js'   // 轨道向导求解器（九种类型 -> 六根数）
-import { classifyOrbit } from '../shared/orbitClass.js'
+import { classifyOrbit, isSynchronousPeriod } from '../shared/orbitClass.js'
 import { fmtGeoSlot, geoSlotOfSatrec, geoSlotOfOmm, isGeoSatrec, geoLonAtEpoch } from '../shared/geoSlot.js'
 import { byLang, curLang } from '../shared/i18n/lang.js'   // 空名占位是界面语汇，却画在打了 skip 的名字位上（呈现层翻不到），故在这里按语言出字
 import { pointFallbackName, stationFallbackName } from '../shared/markerNames.js'   // 无名标记兜底名（全平台一个口径）
@@ -445,7 +445,7 @@ const satPerf = useSatPerfTable()
 let covGridLast = null
 const vis = useVisibility({
   getStations: () => stations.value, getPoints: () => points.value, getTrajectories: () => trajectories.value,
-  getPolys: () => polys.value, getSatSet: () => (vis.satSrc.value ? visSatCache : renderEntries),
+  getPolys: () => polys.value, getSatSet: () => (vis.satSrc.value ? visSelectedEntries() : visDisplayedEntries()),
   calcAt: () => calcAt(), ccTimeAt: (t) => ccTimeAt(t), isCustomEntry: (e) => isCustomEntry(e),
   refresh: () => { redrawSats(); commitGeometry() },
   // 覆盖分析 FOM 热力图【专用通道】：spec={id,fillBands,alpha} 画到 3D 球 + 2D 平面图；spec=null 清除（互不干扰 GRD 覆盖）。
@@ -916,6 +916,7 @@ function accSegTitle(w) {
 // 只摆一个孤零零的百分数会被当成松口径的「够不够得着」误读（那是覆盖面积，恒偏大）。
 const visCnt = computed(() => {
   const m = vis.mode.value
+  if (visSatBlocked.value || (m === 'coverage' && vis.covStale.value) || (m === 'access' && vis.accessStale.value)) return { text: '', title: '', on: false }
   if (m === 'coverage') {
     if (!vis.covData.value) return { text: vis.covBusy.value ? '计算中' : '未计算', title: '', on: false }
     const k = vis.covKpi.value
@@ -959,20 +960,15 @@ async function exportAccessExcel() {
   if (!rows || !rows.length) { appAlert('先点「计算过境」生成结果'); return }
   if (!(window.api && window.api.visAccess)) { appAlert('需在桌面客户端中运行'); return }
   // 目标 / 门限 / 卫星集一律取「计算过境」那一刻的快照（vis.accessMeta），不取界面当前值
-  const meta = vis.accessMeta.value || {}
-  const tk = meta.targetKind != null ? meta.targetKind : vis.targetKind.value, tid = meta.targetId != null ? meta.targetId : vis.targetId.value
-  let tgtName = byLang('目标', 'Target')
-  if (tk === 'station') tgtName = ((stations.value.find((x) => x.id === tid) || {}).name) || byLang('地球站', 'Earth station')
-  else if (tk === 'point') { const p = points.value.find((x) => x.id === tid); tgtName = p ? (p.name || fmtLL(p.lat, p.lon)) : byLang('点标记', 'Point') }
-  else if (tk === 'poly') tgtName = ((polys.value.find((x) => x.id === tid) || {}).name) || byLang('未命名多边形', 'Unnamed polygon')
-  const tp0 = meta.tp0 || (vis.targetPoints()[0] || null)
-  const L = satSetLabel.value, base = vis.accessBaseMs.value, k = vis.accessKpi.value
+  const meta = vis.accessMeta.value
+  const { targetKind: tk, targetName: tgtName, tp0 } = meta
+  const base = vis.accessBaseMs.value, k = vis.accessKpi.value
   const payload = {
     lang: curLang(),     // 导出文件的表头 / 表题 / 表注跟界面语言（report.buildVisAccessExcel）
     defaultName: byLang('过境窗口_', 'Pass Windows_') + String(tgtName).replace(/[\\/:*?"<>|]/g, '_'),
     target: { name: String(tgtName), kind: tk, lat: tp0 ? tp0.lat : null, lon: tp0 ? tp0.lon : null },
-    satSet: meta.satLabel || ((L.kind ? L.kind + ' · ' : '') + L.name), scanned: vis.accessScanned.value,
-    minElevDeg: meta.minElev != null ? meta.minElev : (Number(vis.minElev.value) || 0),
+    satSet: meta.satLabel, satSrc: meta.satSrc, satMembers: meta.satMembers, scanned: vis.accessScanned.value,
+    minElevDeg: meta.minElev,
     baseMs: base, horizonMin: k.horizonMin,
     tzMode: visAltTz.value, tzOffsetMin: tzOffMin(visAltTz.value, base), tzTag: visTzTag(base),
     kpi: { pct: k.pct, coveredMin: k.coveredMin, maxGapMin: k.maxGapMin, gapCount: k.gapCount, sats: k.sats, passes: k.passes },
@@ -985,10 +981,21 @@ async function exportAccessExcel() {
   if (r && r.ok !== false && !r.canceled) { const p = r.path || r.filePath; if (p) showExported(p) }
   else if (r && !r.ok && !r.canceled) reportError('导出失败', r.error || '未知错误')
 }
-// 「计算过境」：把卫星集名一并钉进快照（导出 Excel 的摘要写它）
+// 目标、卫星集都按扫描时的名称导出。只有「当前显示」才用地图的混合标签。
 function runAccess() {
-  const L = satSetLabel.value
-  vis.computeAccess({ satLabel: (L.kind ? L.kind + ' · ' : '') + L.name })
+  const src = vis.satSrc.value, tk = vis.targetKind.value, tid = vis.targetId.value
+  let targetName = byLang('目标', 'Target')
+  if (tk === 'station') targetName = stations.value.find((x) => x.id === tid)?.name || byLang('地球站', 'Earth station')
+  else if (tk === 'point') { const p = points.value.find((x) => x.id === tid); targetName = p ? (p.name || fmtLL(p.lat, p.lon)) : byLang('点标记', 'Point') }
+  else if (tk === 'poly') targetName = polys.value.find((x) => x.id === tid)?.name || byLang('未命名多边形', 'Unnamed polygon')
+  else if (tk === 'traj') targetName = trajectories.value.find((x) => x.id === tid)?.name || byLang('航迹', 'Trajectory')
+  let satLabel
+  if (!src) {
+    const L = satSetLabel.value
+    satLabel = (L.kind ? L.kind + ' · ' : '') + L.name
+  } else if (src[0] === 's') satLabel = satGroups.find(src.slice(2))?.name || ''
+  else satLabel = src === 'g:custom' ? byLang('自定义卫星', 'Custom satellites') : setName(src)
+  vis.computeAccess({ targetName, satLabel })
 }
 async function toggleGrd() {
   grdOpen.value = !grdOpen.value
@@ -1184,7 +1191,8 @@ function grdNodeOf(folder) { return folder ? (grdSats.value.find((x) => x.folder
 // ★ 只认 ephAllOwn（不含「对应已有卫星」的替身）：替身顶着目标星的号，却只有导入表、身份键是 ephem:…，
 //   按号认到它，挂点 / 姿态律就对不上 norad:… 那份绑定，时段外也没有星位（见 rebuildEphAll）
 let _beMap = new Map(), _beSrcE = null, _beSrcP = null, _beSrcX = null, _bePoolIdx = null
-function bodyEntryOf(noradId) {
+function bodyEntryOf(noradId, ccRef) {
+  if (ccRef) return liveEntryOf(noradId, ccRef)
   if (noradId == null || noradId === '') return null
   if (_beSrcE !== entries || _beSrcP !== searchPool || _beSrcX !== ephAllOwn) { _beSrcE = entries; _beSrcP = searchPool; _beSrcX = ephAllOwn; _beMap = new Map(); _bePoolIdx = null }
   const id = String(noradId)
@@ -1205,7 +1213,7 @@ function bodyEntryOf(noradId) {
 function satKeyOf(e) { return e && e._grdFolder ? grdSatKey(e._grdFolder) : coreSatKeyOf(e) }
 function grdSatKeyOfNode(node, en) {
   if (!node) return null
-  if (node.noradId) { const e = en !== undefined ? en : bodyEntryOf(node.noradId); return satKeyOf(e || { noradId: node.noradId, name: node.satName }) }
+  if (node.noradId) { const e = en !== undefined ? en : bodyEntryOf(node.noradId, node.ccRef); return satKeyOf(e || { noradId: node.noradId, name: node.satName }) }
   return grdSatKey(node.folder)
 }
 // bodyRt 的时刻上下文：tMs 为场景时刻（太阳按它）；拿不到位置返回 null。
@@ -1215,7 +1223,7 @@ function grdBodyCtx(node, meta, tMs, en) {
   const d = new Date(tMs)
   try {
     let rec = null, dp = d
-    if (node && node.noradId) { rec = en !== undefined ? en : bodyEntryOf(node.noradId); if (rec && isCustomEntry(rec)) dp = ccTimeAt(d) }
+    if (node && node.noradId) { rec = en !== undefined ? en : bodyEntryOf(node.noradId, node.ccRef); if (rec && isCustomEntry(rec)) dp = ccTimeAt(d) }
     else if (node && node.elements) rec = orbitSatrec(node)
     if (rec) {
       const pv = posAt(rec, dp)
@@ -1255,7 +1263,7 @@ function grdAttAxes(meta, st) {
   if (_attMap.has(ck)) return _attMap.get(ck)
   let r = null
   try {
-    const en = node && node.noradId ? bodyEntryOf(node.noradId) : null
+    const en = node && node.noradId ? bodyEntryOf(node.noradId, node.ccRef) : null
     const key = grdSatKeyOfNode(node, en) || grdSatKey(meta.folder)
     const ctx = key ? grdBodyCtx(node, meta, tMs, en) : null
     const mid = key ? grdMountIdFor(key, antKey, st) : ''
@@ -1319,7 +1327,7 @@ function grdBodyAttSeed(meta) {
   if (!meta || !meta.folder) return null
   try {
     const node = grdNodeOf(meta.folder)
-    const en = node && node.noradId ? bodyEntryOf(node.noradId) : null
+    const en = node && node.noradId ? bodyEntryOf(node.noradId, node.ccRef) : null
     const key = grdSatKeyOfNode(node, en) || grdSatKey(meta.folder)
     const tMs = calcAt().getTime()
     const ctx = key ? grdBodyCtx(node, meta, tMs, en) : null
@@ -1537,7 +1545,7 @@ function satcovInBeamNow(ctx, key) {
   const beams = ctx.beams.filter(b => !Array.isArray(selected) || selected.includes(b.bi))
   const dirOpts = { pol: ctx.settings.pol, gainOffset: 0, pathLoss: 'none' }
   const node = grdNodeOf(ctx.meta?.folder)
-  const source = node && (node.noradId ? bodyEntryOf(node.noradId) : treeGeoCache.get(node.folder))
+  const source = node && (node.noradId ? bodyEntryOf(node.noradId, node.ccRef) : treeGeoCache.get(node.folder))
   const P = [0, 0, 0]
   // 快照与在场集对不上（刚换组/刚筛选，还没走过一拍）→ 就地传播一遍，宁可慢一次也不能少算星
   const fresh = _tickEcef && _tickEcefN === renderEntries.length
@@ -1589,7 +1597,7 @@ function satcovSourceRec(ctx) {
   const node = folder ? grdSats.value.find((x) => x.folder === folder) : null
   if (!node) return null
   if (node.noradId) {
-    const en = bodyEntryOf(node.noradId)   // 在场 → 全量目录 → 自定义星座（按数组引用记表，瞬时表逐拍问不再线性扫全量池）
+    const en = bodyEntryOf(node.noradId, node.ccRef)   // 在场 → 全量目录 → 自定义星座（按数组引用记表，瞬时表逐拍问不再线性扫全量池）
     if (en) return { ...en, _cc: !!isCustomEntry(en) }
   } else if (node.elements) {
     try { return { rec: orbitSatrec(node), _cc: false } } catch { return null }
@@ -2064,10 +2072,18 @@ function resetGroupColor(key) {
   delete groupColors[key]
   recalcHasColor(); refreshPositions()
 }
-const customConst = useCustomConstellations(() => rebuildRenderSet())
+const customConst = useCustomConstellations(() => rebuildRenderSet(), function *referencedNorads() {
+  yield *grd.linkedNorads()
+  for (const group of satGroups.list.value) for (const member of group.sats) yield member.id
+})
 const customList = customConst.list
 // 「卫星组」：保存的命名卫星子集（来自筛选结果 / Ctrl 多选），可在星座列表下方重新显示
 const satGroups = useSatGroups()
+watch([customConst.list, customConst.scenarioEpoch], () => {
+  // 包括暂停播放、空渲染集和隐藏星座。先按稳定身份同步换段后的号码，随后立即重算性能表及链路预算的实时快照。
+  const changed = grd.syncCustomLinks(customConst.treeLink)
+  if (changed || grdSats.value.some(n => n.ccRef)) relinkTick()
+})
 // —— 卫星组配色：NORAD → [r,g,b] 查表，插在逐点取色链最前（satGrpColor > e.color > groupRgb > 默认）。
 // 常驻生效：不论这颗星此刻以哪个内置分组 / 筛选态渲染，组里给过色就按组色画 —— 组着色的意义就是在全集里认出它们。
 // 组内逐颗覆盖色优先于任何组色；一星入多组时列表靠前的组先到先得。查表非响应式（每拍逐星查，不能背代理开销）。
@@ -2082,6 +2098,7 @@ function rebuildSatGrpColor() {
 // 组增删改（含成员/配色变动）→ 重建查表并即时重绘。sync：load/改色当拍生效，后续 rebuildRenderSet 读到的必是新表
 watch(satGroups.list, () => { rebuildSatGrpColor(); recalcHasColor(); refreshPositions(); if (setsSeeded) { registerSets(); ensureSetsLoaded() } }, { deep: true, flush: 'sync' })
 watch(customConst.list, () => { if (setsSeeded) registerSets() }, { deep: true })
+watch([customConst.list, customConst.scenarioEpoch], () => { sgCustomTick.value++ }, { flush: 'sync' })
 function satGrpSetColor(g, hex) { satGroups.setColor(g.id, hex) }
 function satGrpResetColor(g) { satGroups.setColor(g.id, '') }
 function satGrpColorSats(g, ids, hex) { if (g && (ids || []).length) satGroups.colorSats(g.id, ids, hex) }
@@ -2152,8 +2169,7 @@ const resolverVer = ref(0)
 // 链路节点「全部卫星」）一律用它 —— 替身顶着目标星的号，却只有导入表（时段外无星位）、身份键是 ephem:…、也没有 rec；
 // 目标星本尊在全量池 / 已载内置组里，池没就绪时宁可解不出（null），换池 resolverVer++ 后重解
 let ephAll = [], ephAllOwn = []
-let ephAllVer = 0   // 点序列表缓存的版本（每次重建 +1）：卫星组里有点序列星时进它的解析签名（表换了 / 载上了就重解）
-function rebuildEphAll() { ephAll = [...ephTables.values()].flat(); ephAllOwn = ephAll.filter((x) => !x._bound); ephAllVer++; resolverVer.value++ }
+function rebuildEphAll() { ephAll = [...ephTables.values()].flat(); ephAllOwn = ephAll.filter((x) => !x._bound); ephAllVer.value++; resolverVer.value++ }
 // 组 id → 在途的那次载入 { p }：图层载入与关联星补载（ensureLinkedEphTables）撞在一起时共用一次 IPC；
 // 途中被作废（组内容换了）的那次载完不入缓存
 const ephPending = new Map()
@@ -2215,6 +2231,7 @@ async function refreshEphemOverlays() {
   const tableOf = async (gid, key) => { await ephemEntriesOf(gid); const m = ephRawTab.get(gid); return m ? m.get(String(key)) || null : null }
   await applyEphemOverlays(b, tableOf)
   if (seq !== _ovlSeq) return
+  visOverlayTick.value++
   // 叠加换了：聚焦几何要重同步（Worker 里那份传播体上的戳要换）、轨道圈缓存重建；补一拍全场
   poolEntries = null; ringDirty = true
   resolverVer.value++
@@ -2753,7 +2770,7 @@ function computeSatcovFocusGeometry() {
     if (node.kind === 'elevline' || !satVisible(node)) continue
     const keys = (node.antennas || []).map((a) => grd.keyOf(node.folder, a.name)).filter((k) => satcov.selected.value.includes(k))
     if (!keys.length) continue
-    const en = node.noradId ? liveEntryOf(node.noradId) : null
+    const en = node.noradId ? liveEntryOf(node.noradId, node.ccRef) : null
     if (node.noradId && !en) continue                    // 关联星不在当前星历：它的波束不画，特效也不按存盘旧位置画
     // 天线树虚拟星在星座里有条目（合成号）：去重按条目身份认 —— 它正被点选着时（几何已在 lanes 里）不再画第二遍。几何口径不变
     const tge = node.noradId ? null : treeGeoCache.get(String(node.folder))
@@ -2912,6 +2929,7 @@ function rebuildRenderSet() {
   if (wizardSolo()) {
     // 「仅预览」：向导开着时地图上只有正在生成的星座 —— 其它可见集一律让路
     renderEntries = customConst.previewEntries()
+    visRenderTick.value++
     renderHasColor = true
     satCount.value = renderEntries.length
     refreshPositions()
@@ -2955,16 +2973,17 @@ function rebuildRenderSet() {
     for (const e of list) { if (!e._bound) real.push(e); else { const live = boundLiveOf(e); if (live) real.push(live) } }
   }
   if (vis.has('q')) add(filterEntries)
-  for (const id of vis) if (id[0] === 's') { const c = sgEntries.get(id.slice(2)); if (c) add(c.entries) }
+  for (const id of vis) if (id[0] === 's') { const c = currentSatGroup(id.slice(2)); if (c) add(c.entries) }
   for (const id of vis) if (id[0] === 'g') { const list = groupEntries.get(id.slice(2)) || []; add(list, satSets.hiddenOf(id)); for (const e of list) real.push(e) }
   entries = real
   // 「卫星天线树」里的关联星排在最后：别的可见集里已有同号对象就用那一份（选中集按对象认星，不能因为多开了这一集换了对象）；
   // 都没有才补 liveEntryOf 那一份（在场 → 全量池 → 点序列 → 自定义星座）。不进 real（它们不是「已加载的那批」）。
   // 放在 entries = real 之后：解析按这一版在场集来。与虚拟星同一口径：不看树上卫星行的小眼睛
-  if (treeOn) add(treeSetEntries(grdSats.value, treeGeoIdMap.value, (m) => liveEntryOf(m.id), 'linked'))
+  if (treeOn) add(treeSetEntries(grdSats.value, treeGeoIdMap.value, (m) => liveEntryOf(m.id, m.node.ccRef), 'linked'))
   entSetVer.value++   // 树上「关联星缺失」重判（见 linkMissSet）；本函数只在挂载后（有 scene）走到这里，声明早已就位
   resolverVer.value++   // 关联星解析换了源：依赖星位的 computed 重算
   renderEntries = out
+  visRenderTick.value++
   renderHasColor = out.some(isCustomEntry) || hasGroupColorOverrides() || satGrpColor.size > 0
   satCount.value = out.length
   dataTime.value = latestDataTime()
@@ -3184,6 +3203,7 @@ function ensureGroup(key, reload) {
     groupCounts.value = { ...groupCounts.value, [key]: list.length }
     // 行内展开的名录跟着这一版走（联网版到了 / 导入替换）：快照作废，正展开着这一组就当场重读（SatList 按 id 保留勾选）
     if (merged) { grpListCache.delete('all'); grpListCache.delete('other') } else grpListCache.delete(key)
+    bumpVisBuiltin(key)
     if (expTag.value === 'g:' + key || (merged && (expTag.value === 'g:all' || expTag.value === 'g:other'))) expLoad(expTag.value)
     rebuildRenderSet(); redrawSats()
     logMsg(`${label}：加载 ${list.length} 颗卫星（星历 ${at ? fmtDate(new Date(at)) : '—'}）`)
@@ -3210,22 +3230,39 @@ function ensureGroup(key, reload) {
 }
 // 卫星组：成员 NORAD → 全量池里的 entries（池就绪前先空着，就绪后 poolTick 变 → 重解）。
 // 导入的点序列星（合成号 800000 段）不进全量池：池里找不到的成员再到点序列表里认（ephOwnByIds，所在组没载就先载）。
-// 签名：成员 + 池版本；组里有点序列星时再带上点序列表的版本（表换了 / 后载上了要重解，免得一直指着作废的表）
+// 地图与可见性共用成员解析。异步等待期间星历、成员都可能换版，提交前必须核对请求时的签名。
 const EPHEM_NORAD_BASE = 800000, EPHEM_NORAD_END = 900000   // 与 electron/services/customSats.js 的 EPHEM_NORAD_BASE 同段；900000 起是自定义星座合成号
 const isEphNorad = (id) => { const n = Number(id); return n >= EPHEM_NORAD_BASE && n < EPHEM_NORAD_END }
-const satGroupSig = (g) => g.sats.map((x) => x.id).join(',') + '|' + poolTick.value + (g.sats.some((x) => isEphNorad(x.id)) ? '|e' + ephAllVer : '')
+const ephAllVer = ref(0), sgCustomTick = ref(0)
+function satGroupSig(g) {
+  const ids = g.sats.map((x) => x.id)
+  const synth = ids.some((id) => Number(id) >= EPHEM_NORAD_END)
+  return JSON.stringify([ids, poolTick.value, ids.some(isEphNorad) && ephAllVer.value, synth && sgCustomTick.value, synth && treeGeoTick.value])
+}
+function currentSatGroup(id) {
+  const g = satGroups.find(id), c = sgEntries.get(id)
+  return c && g && c.sig === satGroupSig(g) ? c : null
+}
 async function ensureSatGroupEntries(id) {
   const g = satGroups.find(id); if (!g) return []
   const sig = satGroupSig(g)
   const c = sgEntries.get(id)
   if (c && c.sig === sig) return c.entries
-  if (sgPending.has(id)) return sgPending.get(id)
-  const p = (async () => {
+  if (c) sgEntries.delete(id)
+  const pending = sgPending.get(id)
+  if (pending?.sig === sig && pending.g === g) return pending.p
+  const job = { sig, g }
+  sgPending.set(id, job)
+  job.p = (async () => {
     await ensureSearchPool()
+    if (sgPending.get(id) !== job || satGroups.find(id) !== g) return []
     const want = new Set(g.sats.map((x) => String(x.id))), hit = [], seen = new Set()
     for (const en of searchSource()) { const nid = String(en.noradId); if (want.has(nid) && !seen.has(nid)) { seen.add(nid); hit.push(en) } }
     const left = [...want].filter((nid) => !seen.has(nid))
     if (left.length) for (const en of await ephOwnByIds(left)) { const nid = String(en.noradId); if (!seen.has(nid)) { seen.add(nid); hit.push(en) } }
+    if (sgPending.get(id) !== job || satGroups.find(id) !== g) return []
+    // 首次载入目录或点序列表也会翻版。按新版本重新取一次，不能给旧结果贴上新签名。
+    if (sig !== satGroupSig(g)) return ensureSatGroupEntries(id)
     sgEntries.set(id, { sig: satGroupSig(g), entries: hit })
     if (satSets.isVisible('s:' + id)) {
       rebuildRenderSet(); redrawSats()
@@ -3233,9 +3270,8 @@ async function ensureSatGroupEntries(id) {
       if (miss > 0) status.value = `${g.name}：显示 ${hit.length} 颗（另有 ${miss} 颗未在当前星历中找到）`
     }
     return hit
-  })().finally(() => sgPending.delete(id))
-  sgPending.set(id, p)
-  return p
+  })().finally(() => { if (sgPending.get(id) === job) sgPending.delete(id) })
+  return job.p
 }
 // 导入组：gp 组读该组的 OMM 记录建 satrec；点序列组读采样表（ephemEntriesOf 自带缓存）
 async function ensureImportEntries(id) {
@@ -3429,6 +3465,7 @@ function onOmmReplaced(key) {
       // 图上开着的：旧条目留到新那版 put 进来再整批换（中途不空一下）；关着的：直接作废，下次打开按新数据载
       if (satSets.isVisible('g:' + k)) { ensureGroup(k, true); continue }
       retire(groupEntries.get(k)); groupEntries.delete(k); groupFetchedAt.delete(k); delete counts[k]
+      bumpVisBuiltin(k)
     }
     groupCounts.value = counts
     loadGroupCounts()   // 图上关着（没载入）的组也换成新颗数
@@ -3530,7 +3567,7 @@ function pickExtraSats(opts) {
   // 图上链路里的卫星（不一定在点云 / 聚焦集里）：建链时也要点得中
   for (const l of links.value) if (l.show !== false) for (const n of l.nodes) if (n.k === 'sat') push(linkSatEntry(n.key))
   if (!flat2d && vis.open.value && vis.mode.value !== 'coverage' && vis.results.value.length) {
-    const src = vis.satSrc.value ? visSatCache : renderEntries
+    const src = (vis.satSrc.value ? visSelectedEntries() : visDisplayedEntries()) || []
     const byId = new Map()
     for (const e of src) byId.set(String(e.noradId), e)
     for (const r of vis.results.value) if (Number.isFinite(r.subLat)) push(byId.get(String(r.noradId)) || satEntryById('n:' + r.noradId), { lat: r.subLat, lon: r.subLon, altKm: r.altKm })
@@ -3539,7 +3576,7 @@ function pickExtraSats(opts) {
     if (node.kind === 'elevline') continue
     const drawn = satVisible(node)
     if (!flat2d && drawn && node.iconShow !== false) {
-      const e = node.noradId ? liveEntryOf(node.noradId) : treeGeoCache.get(String(node.folder))
+      const e = node.noradId ? liveEntryOf(node.noradId, node.ccRef) : treeGeoCache.get(String(node.folder))
       const p = e && satLivePos(node)
       if (p && p.altKm > 0) out.push({ lat: p.lat, lon: p.lon, altKm: 0, ref: e })
     }
@@ -3549,7 +3586,7 @@ function pickExtraSats(opts) {
       continue
     }
     const cov = satcov.selected.value.length && satVisible(node) && (node.antennas || []).some((a) => satcov.selected.value.includes(grd.keyOf(node.folder, a.name)))
-    if (drawn || cov) push(liveEntryOf(node.noradId))
+    if (drawn || cov) push(liveEntryOf(node.noradId, node.ccRef))
   }
   return out
 }
@@ -4498,7 +4535,7 @@ function treeExpItems() {
     if (m.virtual) {
       sub = treeVirtSub(treeGeoById.get(m.id), m.node)
     } else {
-      const e = liveEntryOf(m.id), slot = e && e.rec ? geoSlotOfSatrec(e.rec) : ''
+      const e = liveEntryOf(m.id, m.node.ccRef), slot = e && e.rec ? geoSlotOfSatrec(e.rec) : ''
       sub = slot ? `${slot} · NORAD ${m.id}` : `NORAD ${m.id}`
     }
     const name = m.name || (m.virtual ? String(m.folder) : 'NORAD ' + m.id)
@@ -4615,48 +4652,79 @@ async function expResolve(sats, tagOverride) {
 }
 // ===================== 可见性分析·卫星集来源解析 =====================
 // vis.satSrc 非空时把所选来源解析成 entries 缓存（与 renderEntries 同构），瞬时/过境/覆盖三模式共用。
-// 解析与「行内展开→聚焦」同口径（grpSatList 名录 + expResolve）：内置分组走该组星历快路径、
-// 自定义卫星走 custom.csv、卫星组按 NORAD 回全量池（含合成星，group 前缀 cc 自动双历元）。
+// 命名卫星组与地图共用 ensureSatGroupEntries。其余来源与「行内展开→聚焦」同口径。
 let visSatCache = []
-const visSatBusy = ref(false)
+const visRenderTick = ref(0), visOverlayTick = ref(0), visBuiltinTicks = ref({})
+function bumpVisBuiltin(key) { visBuiltinTicks.value[key] = (visBuiltinTicks.value[key] || 0) + 1 }
+const visSatKey = computed(() => {
+  const src = vis.satSrc.value
+  if (!src) return ''
+  const key = src.slice(2)
+  if (src[0] === 's') {
+    const g = satGroups.find(key)
+    return src + '|' + (g ? satGroupSig(g) : 'deleted')
+  }
+  if (src === TREE_SET) {
+    const ids = treeSetMembers(grdSats.value, treeGeoIdMap.value).map((m) => [m.id, m.node.ccRef])
+    return JSON.stringify([src, ids, treeGeoTick.value, sgCustomTick.value, ephAllVer.value, poolTick.value, visRenderTick.value])
+  }
+  return JSON.stringify([src, visBuiltinTicks.value[key], poolTick.value])
+})
+const visSatReady = ref('')
+const visDisplayReady = computed(() => {
+  void visRenderTick.value
+  for (const id of satSets.visible.value) if (id[0] === 's' && !currentSatGroup(id.slice(2))) return false
+  return true
+})
+const visSatBusy = computed(() => vis.satSrc.value ? visSatReady.value !== visSatKey.value : !visDisplayReady.value)
+// 直接比较当前版本，连 watch 回调执行前的同一拍也读不到旧组。null 表示解析中，[] 表示确实没有卫星。
+function visSelectedEntries() {
+  void visOverlayTick.value
+  return visSatReady.value === visSatKey.value ? visSatCache : null
+}
+function visDisplayedEntries() {
+  void visOverlayTick.value; void visRenderTick.value
+  return visSatBusy.value ? null : renderEntries
+}
 const visSatErr = ref('')
+const visSatBlocked = computed(() => visSatBusy.value || !!visSatErr.value)
 let visSatSeq = 0
 async function visSatResolve() {
-  const src = String(vis.satSrc.value || ''), seq = ++visSatSeq
-  visSatErr.value = ''
-  if (!src) { visSatCache = []; visSatBusy.value = false; vis.recompute(); redrawSats(); commitGeometry(); return }
-  if (src[0] === 's' && !satGroups.find(src.slice(2))) { vis.satSrc.value = ''; return }   // 组已删 → 回退当前显示（watch 再走空分支）
-  visSatBusy.value = true
+  const src = vis.satSrc.value, key = visSatKey.value, seq = ++visSatSeq
+  visSatCache = []; visSatReady.value = ''; visSatErr.value = ''
+  vis.recompute(); redrawSats(); commitGeometry()
+  if (!src) return
+  // 删除组不可静默改算地图集。保留来源直到用户另选，允许同一组随后从文件恢复。
+  if (src[0] === 's' && !satGroups.find(src.slice(2))) { visSatErr.value = '卫星组不存在。'; visSatReady.value = key; return }
   let ents = [], err = ''
   try {
-    const roster = src === TREE_SET
-      ? treeSetMembers(grdSats.value, treeGeoIdMap.value).map((m) => ({ noradId: m.id, name: m.name }))
-      : src[0] === 's'
-        ? (satGroups.find(src.slice(2)).sats || []).map((s) => ({ noradId: s.id, name: s.name }))
-        : (await grpSatList(src.slice(2))).map((it) => ({ noradId: it.id, name: it.name }))
-    if (seq !== visSatSeq) return
-    ents = await expResolve(roster, src)
+    if (src[0] === 's') ents = await ensureSatGroupEntries(src.slice(2))
+    else if (src === TREE_SET) {
+      await awaitLinkEph()
+      if (seq !== visSatSeq || key !== visSatKey.value) return
+      ents = treeSetEntries(grdSats.value, treeGeoIdMap.value, (m) => m.virtual ? treeGeoById.get(m.id) : liveEntryOf(m.id, m.node.ccRef))
+    } else {
+      const roster = (await grpSatList(src.slice(2))).map((it) => ({ noradId: it.id, name: it.name }))
+      if (seq !== visSatSeq || key !== visSatKey.value) return
+      ents = await expResolve(roster, src)
+    }
   } catch (e) { err = (e && e.message) || String(e) }
-  if (seq !== visSatSeq) return
+  if (seq !== visSatSeq || key !== visSatKey.value) return
   visSatCache = ents
   visSatErr.value = err ? ('加载失败：' + err) : (ents.length ? '' : '该卫星集在当前星历中没有找到卫星')
-  visSatBusy.value = false
+  visSatReady.value = key
   vis.recompute(); redrawSats(); commitGeometry()
 }
-watch(() => vis.satSrc.value, visSatResolve)
-// 正在分析「卫星天线树」：树上增删 / 改星就重解（TREE_SET 声明在后，getter 里写字面量免 TDZ）
-watch(() => (vis.satSrc.value === 't:tree' ? treeGeoTick.value : -1), (v) => { if (v >= 0) visSatResolve() })
-// 正被分析的卫星组被删 → 回退「当前显示」，不留死 id
-watch(() => satGroups.list.value.length, () => {
-  const src = String(vis.satSrc.value || '')
-  if (src[0] === 's' && !satGroups.find(src.slice(2))) vis.satSrc.value = ''
+watch(visSatKey, visSatResolve)
+watch(satGroups.list, () => {
+  for (const id of sgEntries.keys()) if (!satGroups.find(id)) sgEntries.delete(id)
+  for (const id of sgPending.keys()) if (!satGroups.find(id)) sgPending.delete(id)
 })
-// 正被分析的卫星组里有导入点序列星（800000 段，只在点序列表里认得到）：导入组清单晚到（挂载时先解析、清单后读）或换了 → 重解一次
-watch(importGroups, () => {
-  const src = String(vis.satSrc.value || '')
-  const g = src[0] === 's' ? satGroups.find(src.slice(2)) : null
-  if (g && g.sats.some((s) => isEphNorad(s.id))) visSatResolve()
+watch([sgCustomTick, ephAllVer, treeGeoTick], () => {
+  for (const id of satSets.visible.value) if (id[0] === 's') ensureSatGroupEntries(id.slice(2))
 })
+// 挂载时导入组清单可能晚于卫星组解析。
+watch(importGroups, () => { ephAllVer.value++ })
 // 聚焦所选：这批所在的卫星集没开就打开（别的集不动）→ 把它们设为选中星（画轨道/星下点/足迹 + 信息卡逐颗列出）→ 地球转到它们那一面。
 // 单颗与双击一颗完全同效；多颗只是把同一套动作施加到一批上，不是另一种行为。
 // 选中集不截断（信息卡、存为组、加入组都按全部算）；画多少细节由 focusLod 分档决定。
@@ -8982,7 +9050,7 @@ const satModalPos = computed(() => {
   if (!m) return { lon: 0, lat: 0, altKm: 0 }
   if (m.noradId) {
     liveTick.value   // 触发依赖：实时/时间轴每秒自增
-    const p = satLivePos({ noradId: m.noradId })   // 解不出 → null
+    const p = satLivePos({ noradId: m.noradId, ccRef: m.ccRef })   // 解不出 → null
     if (p && Number.isFinite(p.lon)) return { lon: +p.lon.toFixed(3), lat: +p.lat.toFixed(3), altKm: +p.altKm.toFixed(1) }
     // 此刻解不出（星历里没有 / 越出时段 / 池还没就绪）：三格留空 —— 不拿存储值冒充活位置（地图 / 覆盖此刻都当它没有星位）。
     // 只影响显示：提交（satPatchFrom）照旧读 m.lon/lat/altKm
@@ -9072,7 +9140,7 @@ function openAddSat(hideViz = false) {
 // 编辑已有卫星（含预置星）：名称/位置/关联/图标与标签大小都可改
 function editSat(node, hideViz = false) {
   startSatEditor(hideViz, false)
-  satModal.value = { folder: node.folder, name: node.satName, lon: node.lon, lat: node.lat, altKm: node.altKm, color: node.elevColor, noradId: node.noradId, kind: node.kind, posMode: node.elements ? 'orbit' : 'fixed', elements: node.elements ? { ...node.elements } : defaultElements(), iconSize: node.iconSize || 10, labelSize: node.labelSize || 4, iconShow: node.iconShow !== false, labelShow: node.labelShow !== false, labelBold: !!node.labelBold, hideViz }
+  satModal.value = { folder: node.folder, name: node.satName, lon: node.lon, lat: node.lat, altKm: node.altKm, color: node.elevColor, noradId: node.noradId, ccRef: node.ccRef, kind: node.kind, posMode: node.elements ? 'orbit' : 'fixed', elements: node.elements ? { ...node.elements } : defaultElements(), iconSize: node.iconSize || 10, labelSize: node.labelSize || 4, iconShow: node.iconShow !== false, labelShow: node.labelShow !== false, labelBold: !!node.labelBold, hideViz }
   satLiveSig = satPosSig(satModal.value)
   satPick.value = false; satSearchKw.value = ''; satSearchRes.value = []
 }
@@ -9089,7 +9157,7 @@ let satLiveRaf = 0          // 每帧至多提交一次：滑块拖动期间不�
 // 位置输入签名：只取【用户能改的那一路】——关联星看 noradId、模拟星看根数、固定星看经纬高。
 // 拖字号滑块时签名不变 → 补丁里就不带位置字段，天线覆盖与壳层都不必重算（关联星/模拟星的实时星历
 // 每帧都不一样，位置字段一旦进补丁，updateSatellite 必然判成「星挪了」而逐帧重投影）。
-const satPosSig = (m) => JSON.stringify(m.noradId ? ['linked', String(m.noradId)] : m.posMode === 'orbit' ? ['orbit', m.elements] : ['fixed', m.lon, m.lat, m.altKm])
+const satPosSig = (m) => JSON.stringify(m.noradId ? ['linked', String(m.noradId), m.ccRef] : m.posMode === 'orbit' ? ['orbit', m.elements] : ['fixed', m.lon, m.lat, m.altKm])
 // 显示项补丁（名称 / 仰角线样式 / 图标与卫星名），不含位置
 function satViewPatch(m) {
   return { satName: (m.name || '卫星').trim() || '卫星', elevColor: m.color || '#66ddff', iconSize: Number(m.iconSize) || 10, labelSize: Number(m.labelSize) || 4, iconShow: m.iconShow !== false, labelShow: m.labelShow !== false, labelBold: !!m.labelBold }
@@ -9099,7 +9167,7 @@ function satViewPatch(m) {
 function satPatchFrom(m, alert) {
   let lon = Number(m.lon), lat = Number(m.lat), altKm = Number(m.altKm)
   // 关联星：取当前星历解算的位置作为存储回退值（无星座时按此投影），而非草稿里的陈旧值
-  if (m.noradId) { const p = satLivePos({ noradId: m.noradId }); if (p && Number.isFinite(p.lon)) { lon = p.lon; lat = p.lat; altKm = p.altKm } }
+  if (m.noradId) { const p = satLivePos({ noradId: m.noradId, ccRef: m.ccRef }); if (p && Number.isFinite(p.lon)) { lon = p.lon; lat = p.lat; altKm = p.altKm } }
   // 轨道根数模拟星：校验根数 → 试建 satrec → 取当前星下点作为静态回退位置（lon/lat/altKm）
   const orbit = !m.noradId && m.posMode === 'orbit'
   let elements = null
@@ -9123,7 +9191,7 @@ function satPatchFrom(m, alert) {
   if (!validLon(lon) || !validLat(lat) || !(altKm > 0)) return null   // 非法输入不保存
   // 所有星（含预置）都可改名称/位置/关联/仰角线。预置星 kind 保持 'preset'（仍属平台数据、不在树里删）；
   // 自定义/星座/模拟星按定位方式切换 custom/linked/orbit。是否随时间跟踪由 noradId / elements 决定，与 kind 无关。
-  const patch = { ...satViewPatch(m), lon, lat, altKm, noradId: m.noradId || null, elements: orbit ? elements : null }
+  const patch = { ...satViewPatch(m), lon, lat, altKm, noradId: m.noradId || null, ccRef: m.noradId ? m.ccRef || null : null, elements: orbit ? elements : null }
   if (m.kind !== 'preset') patch.kind = m.noradId ? 'linked' : (orbit ? 'orbit' : 'custom')
   return patch
 }
@@ -9136,7 +9204,7 @@ function commitSatLive() {
   // 新建星：第一次提交就把它建出来，之后 m.folder 有了，与编辑走同一条
   if (!m.folder) {
     const patch = satPatchFrom(m, true); if (!patch) return
-    const created = grd.addSatellite({ name: m.name, lon: patch.lon, lat: patch.lat, altKm: patch.altKm, noradId: m.noradId, elements: patch.elements, color: m.color, iconSize: m.iconSize, labelSize: m.labelSize, iconShow: m.iconShow, labelShow: m.labelShow, labelBold: m.labelBold })
+    const created = grd.addSatellite({ name: m.name, lon: patch.lon, lat: patch.lat, altKm: patch.altKm, noradId: m.noradId, ccRef: patch.ccRef, elements: patch.elements, color: m.color, iconSize: m.iconSize, labelSize: m.labelSize, iconShow: m.iconShow, labelShow: m.labelShow, labelBold: m.labelBold })
     if (!created) return
     if (shellUi.side === 'beams') bsPickSat(created)
     m.folder = created.folder; m.kind = created.kind; satLiveSig = satPosSig(m)
@@ -9294,12 +9362,12 @@ async function ensureLinkedFolder(en) {
   if (hit) return { node: hit, fresh: false }
   if (!liveEntryOf(id)) await awaitLinkEph()        // 挂载后几秒星历源还在建：等它一下再判（同 createGaussFor）
   if (!liveEntryOf(id)) { status.value = `关联卫星 NORAD ${id} 不在当前星历中`; return null }
-  const pos = satLivePos({ noradId: id })
+  const pos = satLivePos({ noradId: id, ccRef: en.ccRef })
   if (!pos || !(pos.altKm > 0)) { status.value = '关联卫星当前无星历'; return null }   // 高度校验同 satPatchFrom
   const again = linkedNodesOf(grdSats.value, id, treeGeoIdMap.value)[0] // 等星历那会儿别处可能已经建了一颗
   if (again) return { node: again, fresh: false }
   const m = { ...defaultSatDraft(), name: en.name || '', noradId: id }
-  const created = grd.addSatellite({ name: m.name, lon: pos.lon, lat: pos.lat, altKm: pos.altKm, noradId: id, elements: null, color: m.color, iconSize: m.iconSize, labelSize: m.labelSize, iconShow: true, labelShow: true, labelBold: m.labelBold })
+  const created = grd.addSatellite({ name: m.name, lon: pos.lon, lat: pos.lat, altKm: pos.altKm, noradId: id, ccRef: en.ccRef, elements: null, color: m.color, iconSize: m.iconSize, labelSize: m.labelSize, iconShow: true, labelShow: true, labelBold: m.labelBold })
   if (!created) return null
   afterSatEdit()
   return { node: created, fresh: true }
@@ -9925,7 +9993,7 @@ function saveElevModal() {
 function satLivePos(node, strict = false) {
   if (!node) return null
   if (node.noradId) {
-    const en = liveEntryOf(node.noradId)   // 自定义星座合成星(含隐藏)：关联后按合成星历实时跟踪
+    const en = liveEntryOf(node.noradId, node.ccRef)   // 自定义星座合成星(含隐藏)：关联后按合成星历实时跟踪
     if (!en) return null
     try {
       const now = isCustomEntry(en) ? ccTimeAt() : calcAt(); const pv = posAt(en, now)
@@ -9972,10 +10040,11 @@ function toggleSatPick() { satPick.value = !satPick.value }
 // ★ 天线树虚拟星的条目（_grdFolder，合成号）不收：把树节点关联到它自己 / 别的树星的合成号＝一颗永远「缺失」的关联星
 function pickEntryIntoModal(en) {
   if (!satModal.value || !en || en._grdFolder) return
-  const p = satLivePos({ noradId: en.noradId })   // 借助同一解算路径取该星当前星下点/高度（解不出 → null）
+  const p = satLivePos({ noradId: en.noradId, ccRef: en.ccRef })   // 借助同一解算路径取该星当前星下点/高度（解不出 → null）
   if (p && Number.isFinite(p.lon)) { satModal.value.lon = +p.lon.toFixed(3); satModal.value.lat = +p.lat.toFixed(3); satModal.value.altKm = +p.altKm.toFixed(1) }
   if (!satModal.value.name || satModal.value.name === satModal.value.autoName) satModal.value.name = en.name
   satModal.value.noradId = String(en.noradId)
+  satModal.value.ccRef = en.ccRef || null
   satPick.value = false
   applySatLive()   // 点选/搜索选星＝位置与关联当场落到地图上
 }
@@ -10355,14 +10424,16 @@ function ephemCtxGeom(e) {
   if (geo && pv && pv.position) {
     try { slot = sat.degreesLong(sat.eciToGeodetic(pv.position, sat.gstime(new Date(tab.t0))).longitude) } catch { slot = NaN }
   }
-  return { geo, slot, altKm, inclDeg }
+  const period = m.periodMin > 0 ? m.periodMin : 2 * Math.PI * Math.sqrt((altKm + RE) ** 3 / MU_KM3S2) / 60
+  return { geo, slot, altKm, inclDeg, gso: isSynchronousPeriod(period) }
 }
 function satCtxPayload(e) {
   if (!e) return null
   const rec = e.rec || null
-  let geo = false, slot = NaN, altKm = NaN, inclDeg = NaN
+  let geo = false, gso = false, slot = NaN, altKm = NaN, inclDeg = NaN
   if (rec) {
     geo = isGeoSatrec(rec)
+    gso = isSynchronousPeriod(2 * Math.PI / rec.no)
     slot = geo ? geoLonAtEpoch(rec) : NaN
     if (rec.no > 0) {   // 平均运动 rad/min → 半长轴 → 平均高度（近圆近似，雨衰 NGSO 几何 / 离线退路用）
       const n = rec.no / 60
@@ -10371,13 +10442,13 @@ function satCtxPayload(e) {
     }
   } else if (e.eph) {
     const g = ephemCtxGeom(e)
-    if (g) { geo = g.geo; slot = g.slot; altKm = g.altKm; inclDeg = g.inclDeg }
+    if (g) { geo = g.geo; gso = g.gso; slot = g.slot; altKm = g.altKm; inclDeg = g.inclDeg }
   }
   if (!Number.isFinite(altKm) || !Number.isFinite(inclDeg)) { altKm = NaN; inclDeg = NaN }   // 半份几何（只有倾角）同样不送
   const node = e._grdFolder ? null : (e.noradId ? linkedNodesOf(grdSats.value, e.noradId, treeGeoIdMap.value)[0] : null)
   const folder = e._grdFolder || (node && node.folder) || ''
   return {
-    id: satIdOf(e), name: String(e.name || ''), noradId: e.noradId != null ? String(e.noradId) : '', geo,
+    id: satIdOf(e), name: String(e.name || ''), noradId: e.noradId != null ? String(e.noradId) : '', geo, gso,
     slotLon: Number.isFinite(slot) ? Math.round(slot * 1000) / 1000 : null, folder: String(folder),
     altKm: Number.isFinite(altKm) ? Math.round(altKm * 10) / 10 : null, inclDeg: Number.isFinite(inclDeg) ? Math.round(inclDeg * 1000) / 1000 : null
   }
@@ -10392,7 +10463,7 @@ const ctxAna = computed(() => {
   // 否则日凌 / 雨衰那一行站名留空、显示并导出成列缺省值「北京」，C/I 则沿用上一个站名
   const eoName = !eo ? '' : String(eo.name || '').trim() ||
     (m.ent.kind === 'point' ? pointFallbackName(points.value.indexOf(eo)) : stationFallbackName(stations.value.indexOf(eo)))
-  const site = eo && Number.isFinite(Number(eo.lat)) && Number.isFinite(Number(eo.lon)) ? { name: eoName, lat: Number(eo.lat), lon: Number(eo.lon) } : null
+  const site = eo && Number.isFinite(Number(eo.lat)) && Number.isFinite(Number(eo.lon)) ? { name: eoName, lat: Number(eo.lat), lon: Number(eo.lon), altM: eo.altM } : null
   const under = m.sid ? satEntryById(m.sid) : null
   if (!under && !site) return out
   const s = satCtxPayload(under || selEntry)
@@ -10400,7 +10471,7 @@ const ctxAna = computed(() => {
   const add = (kind, zh, en, ctx) => out.items.push({ kind, label: byLang(zh, en), ctx })
   if (site) {
     // 站进链路预算改走「链路」视图（图上建好链路再导入，STK Chain 范式）；这里只留单站分析
-    if (s && s.geo) add('suntool', '日凌预报', 'Sun outage forecast', { sat: s, sites: [site] })
+    if (s && (s.geo || s.gso)) add('suntool', '日凌预报', 'Sun outage forecast', { sat: s, sites: [site] })
     add('rain', '雨衰计算', 'Rain attenuation', { sat: s, sites: [site] })
     add('ci', '干扰分析（C/I）', 'Interference (C/I)', { sat: s && s.geo ? s : null, sites: [site] })
   } else if (s.geo) {
@@ -10410,6 +10481,7 @@ const ctxAna = computed(() => {
     add('ci', '干扰分析（C/I）', 'Interference (C/I)', { sat: s })
   } else {
     add('ngso', 'NGSO 链路预算', 'NGSO link budget', { sat: s })
+    if (s.gso) add('suntool', '日凌预报', 'Sun outage forecast', { sat: s })
     add('rain', '雨衰计算', 'Rain attenuation', { sat: s })
   }
   return out
@@ -11020,7 +11092,7 @@ function lnkTreeSet() {
   return lnkMemo(TREE_SET, [sig, treeGeoList, resolverVer.value], () => {
     const entries = [], missing = []
     for (const m of ms) {
-      const e = m.virtual ? (treeGeoById.get(m.id) || null) : liveEntryOf(m.id)
+      const e = m.virtual ? (treeGeoById.get(m.id) || null) : liveEntryOf(m.id, m.node.ccRef)
       if (e) entries.push(e)
       else if (!m.virtual) missing.push({ id: m.id, name: m.name })
     }
@@ -12705,6 +12777,7 @@ async function restoreSettings() {
   if (grdApiOk && s.grd) {
     await grd.loadIndex(false)
     await grd.restoreState(s.grd)
+    grd.syncCustomLinks(customConst.treeLink)
     if (s.grdOpen) grdOpen.value = true
     // 对星壳层状态在 grd 树恢复【之后】才能还原（restoreState 里要 ensureAntLoaded 那些天线）
     if (s.satcov) await satcov.restoreState(s.satcov)
@@ -14202,6 +14275,7 @@ onMounted(async () => {
   // 文件管理导入/删除自定义卫星 → 若正看 custom/all/other 分组则重载；并重建全量搜索库纳入新星。
   watch(() => fileBridge.customSatTick, async () => {
     invalidateEphTables(); impEntries.clear()   // 组内容可能整份换掉：缓存一律作废，可见的导入集重新加载
+    grpListCache.delete('custom'); bumpVisBuiltin('custom')
     await refreshCustomImportCount()
     refreshEphemOverlays()
     registerSets(); applySetsChanged()
@@ -15565,7 +15639,7 @@ onBeforeUnmount(() => {
             <!-- 瞬时可见（now）：KPI + 极坐标 sky 图 + 结果表 -->
             <template v-if="vis.mode.value === 'now'">
               <div v-if="!vis.hasTarget.value" class="tip">未选择分析目标。</div>
-              <template v-else>
+              <template v-else-if="!visSatBlocked">
                 <div class="vis-sum">
                   <span>可见 <b>{{ vis.kpi.value.count }}</b> <s>/ {{ vis.satCount.value.toLocaleString('en-US') }}</s></span>
                   <span v-if="vis.kpi.value.top">最高 <b>{{ vis.kpi.value.top.elevDeg.toFixed(1) }}°</b> <em :title="vis.kpi.value.top.name" data-i18n-skip>{{ vis.kpi.value.top.name }}</em></span>
@@ -15614,10 +15688,10 @@ onBeforeUnmount(() => {
             <template v-else-if="vis.mode.value === 'access'">
               <div v-if="!vis.hasTarget.value" class="tip">未选择分析目标。</div>
               <template v-else>
-                <div class="srow"><label>时窗</label><input class="ci vis-elev" type="number" step="1" min="0.5" max="168" :value="vis.horizonH.value" @input="e => vis.horizonH.value = e.target.value" /><span class="u nw">小时</span><button type="button" :disabled="vis.accessBusy.value" class="sm btn" :class="{ dis: vis.accessBusy.value }" title="扫描卫星集在此时窗内对目标的全部过境（卫星越多越慢；上限 20000 颗）" @click="runAccess()">计算过境</button><span v-if="vis.accessStale.value" class="vis-stale" title="目标、门限、时窗或卫星集已改，过境结果仍是上次计算的">输入已变</span></div>
+                <div class="srow"><label>时窗</label><input class="ci vis-elev" type="number" step="1" min="0.5" max="168" :value="vis.horizonH.value" @input="e => vis.horizonH.value = e.target.value" /><span class="u nw">小时</span><button type="button" :disabled="visSatBlocked || vis.accessBusy.value" class="sm btn" :class="{ dis: visSatBlocked || vis.accessBusy.value }" title="扫描卫星集在此时窗内对目标的全部过境（卫星越多越慢；上限 20000 颗）" @click="runAccess()">计算过境</button><span v-if="vis.accessStale.value" class="vis-stale" title="目标、门限、时窗或卫星集已改">输入已变</span></div>
                 <div v-if="vis.accessResults.value.length && !vis.accessBusy.value" class="srow acc-exp"><button type="button" class="sm btn" title="按《三线表模板》导出 .xlsx：摘要 / 过境明细 / 逐星汇总，AOS·LOS·峰值均含 UTC 与本地两套时刻" @click="exportAccessExcel()">导出 Excel</button><span class="tip inl">{{ vis.accessResults.value.reduce((n, s) => n + s.windows.length, 0) }} 次过境</span></div>
                 <div v-if="vis.accessBusy.value" class="tip">{{ vis.accessMsg.value || '扫描过境窗口…' }}</div>
-                <div v-else-if="vis.accessMsg.value" class="tip">{{ vis.accessMsg.value }}</div>
+                <div v-else-if="!vis.accessStale.value && vis.accessMsg.value" class="tip">{{ vis.accessMsg.value }}</div>
                 <template v-else-if="vis.accessResults.value.length">
                   <!-- 时间覆盖（严口径）：全部窗口合并去重后的可见时长 ÷ 实际时窗；最长中断含时窗首尾 -->
                   <div class="vis-sum">
@@ -15704,7 +15778,7 @@ onBeforeUnmount(() => {
               <div class="srow"><label>网格步长</label><input class="ci cov-num" type="number" step="0.5" min="0.5" max="30" title="网格胞元间隔（度）：越小越细，耗时越长" :value="vis.covStep.value" @input="e => vis.covStep.value = e.target.value" /><span class="u">°</span></div>
               <div class="srow"><label>时窗</label><input class="ci cov-num" type="number" step="1" min="0.5" max="168" :value="vis.covHorizonH.value" @input="e => vis.covHorizonH.value = e.target.value" /><span class="u">小时</span></div>
               <div class="srow"><label>采样</label><input class="ci cov-num" type="number" step="10" min="10" max="600" title="时间步长（秒）：采样数=时窗÷步长，越大越快；覆盖统计 30–120s 足够" :value="vis.covSample.value" @input="e => vis.covSample.value = e.target.value" /><span class="u">秒</span></div>
-              <div class="srow"><button type="button" class="sm btn" :title="vis.covBusy.value ? '点击取消当前计算' : '布设网格 → 逐胞元计算资产集（当前显示的卫星）覆盖 → FOM 热力图（网格越细、卫星越多耗时越长）'" @click="vis.covBusy.value ? vis.cancelCoverage() : vis.computeCoverage()">{{ vis.covBusy.value ? '取消' : '计算覆盖' }}</button><button type="button" v-if="vis.covData.value && !vis.covBusy.value" class="sm btn" title="清除覆盖热力图（保留区域/网格/时窗等参数，可重新计算）" @click="vis.clearCoverage()">清除覆盖</button><span v-if="vis.covStale.value" class="vis-stale" title="区域、网格、时窗、采样、门限或卫星集已改，热力图仍是上次计算的">输入已变</span><span v-if="vis.covMsg.value" class="tip inl cov-msg">{{ vis.covMsg.value }}</span></div>
+              <div class="srow"><button type="button" class="sm btn" :disabled="visSatBlocked && !vis.covBusy.value" :title="vis.covBusy.value ? '点击取消当前计算' : '计算所选卫星集的网格覆盖'" @click="vis.covBusy.value ? vis.cancelCoverage() : vis.computeCoverage()">{{ vis.covBusy.value ? '取消' : '计算覆盖' }}</button><button type="button" v-if="vis.covData.value && !vis.covBusy.value" class="sm btn" title="清除覆盖热力图（保留区域/网格/时窗等参数，可重新计算）" @click="vis.clearCoverage()">清除覆盖</button><span v-if="vis.covStale.value" class="vis-stale" title="区域、网格、时窗、采样、门限或卫星集已改">输入已变</span><span v-if="!vis.covStale.value && vis.covMsg.value" class="tip inl cov-msg">{{ vis.covMsg.value }}</span></div>
               <template v-if="vis.covData.value">
                 <div class="srow"><label>指标</label>
                   <select :value="vis.covFom.value" @change="e => vis.covFom.value = e.target.value">

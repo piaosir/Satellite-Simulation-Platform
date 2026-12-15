@@ -9,7 +9,7 @@
 //      时窗内两站从不曾同时可见 → 单星无法中继（infeasible）。SGP4/SDP4 由周期自动选（<225min / ≥225min）。
 //   ② 手动虚拟圆轨道（type:'circular'，仅高度+倾角，无相位）→ 闭式球面：无从定义共同时刻，退回
 //      每站各自「≥ 自身最低仰角」的最大斜距 closedFormWorstSlant(高度, 最低仰角)，与历元/RAAN 无关、
-//      可复现、与星座3D 页一致；可见性由「纬度 vs 倾角」闭式判定。
+//      可复现、与星座3D 页一致；两站的可见球冠须在轨道可达的纬度带内有公共点。
 //
 // 静止/快照星（orbit.type==='snapshot'，仅星下点）→ 固定点静态几何。
 //
@@ -100,7 +100,7 @@ function buildSatrec(spec) {
     }
     const tab = ephemInterp.buildTable({
       t: s.t, p: s.p, v: s.v || null, frame: s.frame || 'TEME',
-      spans: s.spans || null, interp: s.interp || {}
+      spans: s.spans || null, boundaries: s.boundaries || [], interp: s.interp || {}
     });
     if (!tab) throw new Error('星历点序列没有有效采样点');
     if (spec.noradId != null) tab.satnum = String(spec.noradId);
@@ -131,13 +131,20 @@ const fmtUtcMin = (ms) => new Date(ms).toISOString().slice(0, 16).replace('T', '
 // 星历点序列的采样时段与分析时窗相交：无交集给一句可读诊断，有交集返回收窄后的 [startMs, endMs]。
 // satrec 一路原样返回（SGP4 没有时段限制）。
 function ephemSpanClip(satrec, startMs, endMs) {
-  if (!satrec || !satrec.__ephem) return { startMs, endMs };
-  const a = Math.max(startMs, satrec.t0), b = Math.min(endMs, satrec.t1);
-  if (!(b > a)) {
+  const spans = access.accessSpans(satrec, orbitPos.overlaysOf(satrec), startMs, endMs);
+  if (!spans) return { startMs, endMs };
+  if (!spans.length) {
     return { reason: '星历时段 ' + fmtUtcMin(satrec.t0) + ' → ' + fmtUtcMin(satrec.t1) +
       ' 与分析时段 ' + fmtUtcMin(startMs) + ' → ' + fmtUtcMin(endMs) + ' 不重叠' };
   }
-  return { startMs: a, endMs: b };
+  return { startMs: spans[0][0], endMs: spans[spans.length - 1][1], spans };
+}
+
+// 给各有效段分别布点，短于步长的弧段也保留首尾。无星历限制时沿用原采样格。
+function* spanSamples(start, end, step, includeEnd) {
+  let t = start;
+  for (; t < end; t += step) yield t;
+  if (includeEnd || t === end) yield end;
 }
 
 // ============================================================================
@@ -402,6 +409,39 @@ function solveStaticGeometry(opts) {
 // ============================================================================
 // 6. 闭式球面最差（圆轨道 / 手动虚拟圆轨道）—— 每站去耦，最差 = 各站最低仰角处的最大斜距
 // ============================================================================
+// 无相位圆轨道：两站能看到的星下点各成一个球冠。两球冠均小于半球，其交集沿
+// 短大圆弧连通。先取两站连线上的一个公共点，若它在倾角带外，交集想进入带内
+// 必须穿过该侧的边界纬圈，在那里比较两个可见经度弧即可。无需采样或假定历元。
+function circularCapsOverlap(altKm, inclDeg, tx, rx) {
+  const known = x => x != null && x !== '' && Number.isFinite(Number(x));
+  if (![tx.latDeg, tx.lonDeg, rx.latDeg, rx.lonDeg].every(known)) return true; // 旧调用无站址
+  const cap = st => {
+    const el = Math.max(0, Number(st.minElevDeg) || 0) * DEG;
+    const rho = stationGeoRadiusKm(st.latDeg, st.altKm) / (RE_KM + altKm);
+    return { lat: geocentricLatDeg(st.latDeg) * DEG, radius: Math.acos(Math.min(1, rho * Math.cos(el))) - el };
+  };
+  const a = cap(tx), b = cap(rx);
+  const delta = Math.acos(Math.cos((tx.lonDeg - rx.lonDeg) * DEG));
+  const hav = Math.sin((a.lat - b.lat) / 2) ** 2 + Math.cos(a.lat) * Math.cos(b.lat) * Math.sin(delta / 2) ** 2;
+  const d = 2 * Math.asin(Math.sqrt(Math.min(1, hav)));
+  const eps = 1e-12; // 弧度，球面三角舍入
+  if (d > a.radius + b.radius + eps) return false;
+  const band = Math.asin(Math.abs(Math.sin(inclDeg * DEG)));
+  const t = Math.min(d, a.radius);
+  const z = d < eps ? Math.sin(a.lat)
+    : (Math.sin(d - t) * Math.sin(a.lat) + Math.sin(t) * Math.sin(b.lat)) / Math.sin(d);
+  if (Math.abs(z) <= Math.sin(band) + eps) return true;
+  const edge = Math.sign(z) * band;
+  const width = ({ lat, radius }) => {
+    if (Math.abs(lat - edge) > radius + eps) return -Infinity;
+    const den = Math.cos(lat) * Math.cos(edge);
+    if (den < eps) return Math.PI;
+    const x = (Math.cos(radius) - Math.sin(lat) * Math.sin(edge)) / den;
+    return Math.acos(Math.max(-1, Math.min(1, x)));
+  };
+  return width(a) + width(b) >= delta - eps;
+}
+
 // altKm/inclDeg 定轨道；tx/rx 含 minElevDeg、freqGHz，若带 latDeg 则做「纬度 vs 倾角」可见性判定。
 function closedFormWorst(altKm, inclDeg, tx, rx, elements, opts) {
   const h = Math.max(0, Number(altKm) || 0);
@@ -430,6 +470,9 @@ function closedFormWorst(altKm, inclDeg, tx, rx, elements, opts) {
     const who = !up.feasible ? `发信站(纬度${Number(tx.latDeg).toFixed(1)}°，最大可见仰角${up.maxEl.toFixed(1)}°<最低${up.minEl}°)`
                              : `收信站(纬度${Number(rx.latDeg).toFixed(1)}°，最大可见仰角${dn.maxEl.toFixed(1)}°<最低${dn.minEl}°)`;
     return { feasible: false, method: '闭式球面', reason: `轨道倾角 ${Number(inclDeg).toFixed(1)}° / 高度 ${h.toFixed(0)}km 下，${who} 永不可见`, elements };
+  }
+  if (!circularCapsOverlap(h, inclDeg, tx, rx)) {
+    return { feasible: false, method: '闭式球面', reason: '轨道覆盖带内两站无共同可见区域', elements };
   }
   // 速度 / 多普勒：圆轨道闭式估算（无相位无法做真 range-rate）
   const txFreq = Number(tx.freqGHz) > 0 ? Number(tx.freqGHz) : 14;
@@ -476,8 +519,7 @@ function coupledTypicalMoment(satrec, tx, rx, opts) {
   // 星历点序列：扫描时窗与采样时段取交，无交集直接报「不重叠」（扫也扫不出东西，取位全是 null）
   const clip = ephemSpanClip(satrec, t0.getTime(), t0.getTime() + horizonHours * 3600 * 1000);
   if (clip.reason) return { feasible: false, reason: clip.reason };
-  const startMs = clip.startMs;
-  const endMs = clip.endMs;
+  const spans = clip.spans || [[clip.startMs, clip.endMs]];
   // 采样步长：周期的 1/3000 与「时窗均分 2 万点」取较大（既密采近地点快段、又封顶总传播次数）。
   // 周期估不出（星历表凑不出两次升交点）时按绕地最小周期算 —— 该式对周期单调递增，取下界即取最细步长。
   const periodSec = (stat.periodMin > 0 ? stat.periodMin : MIN_ORBIT_PERIOD_MIN) * 60;
@@ -523,19 +565,21 @@ function coupledTypicalMoment(satrec, tx, rx, opts) {
   //   → 稳定可复现的最大多普勒（峰值径向速率是轨道周期性复现量，与搜索起点 t0 无关，多次计算复现）。
   let best = null, bestCost = Infinity;
   let maxRRUp = 0, maxRRDn = 0;
-  for (let tms = startMs; tms <= endMs; tms += stepMs) {
+  let bestSpan;
+  for (const span of spans) for (const tms of spanSamples(span[0], span[1], stepMs, !!clip.spans)) {
     const s = sampleAt(tms);
     const c = costOf(s);
-    if (c < bestCost) { bestCost = c; best = s; }
+    if (c < bestCost) { bestCost = c; best = s; bestSpan = span; }
     if (s) {
       if (inView(s.u, txMin)) { const rr = Math.abs(rangeRateKmS(s.pv, txEcf, s.d, s)); if (rr > maxRRUp) maxRRUp = rr; }
       if (inView(s.v, rxMin)) { const rr = Math.abs(rangeRateKmS(s.pv, rxEcf, s.d, s)); if (rr > maxRRDn) maxRRDn = rr; }
     }
   }
   if (!best) {
-    return { feasible: false, method, reason: `搜索时窗 ${horizonHours}h 内发信站与收信站从不曾同时可见（单星无法中继此链路，可增大搜索时窗或改选卫星）`, elements: stat, search: { t0ISO: t0.toISOString(), horizonHours } };
+    return { feasible: false, method, reason: `搜索时窗 ${horizonHours}h 内两站无共视`, elements: stat, search: { t0ISO: t0.toISOString(), horizonHours } };
   }
   // 局部细化：粗解 ±1 步内以 stepMs/60 细扫，把 t* 精化到互视窗边（正压最低仰角那一刻）
+  const [startMs, endMs] = bestSpan;
   const fine = Math.max(200, stepMs / 60);
   for (let tms = best.tms - stepMs; tms <= best.tms + stepMs; tms += fine) {
     if (tms < startMs || tms > endMs) continue;
@@ -561,9 +605,13 @@ function coupledTypicalMoment(satrec, tx, rx, opts) {
   };
   let winStart = best.tms, winEnd = best.tms, winClipped = false;
   { let t = best.tms; while (t - stepMs >= startMs && bothVisible(t - stepMs)) t -= stepMs;
-    if (t - stepMs >= startMs) winStart = refineEdge(t, t - stepMs); else { winStart = startMs; winClipped = true; } }
+    if (t - stepMs >= startMs) winStart = refineEdge(t, t - stepMs);
+    else if (!bothVisible(startMs)) winStart = refineEdge(t, startMs);
+    else { winStart = startMs; winClipped = true; } }
   { let t = best.tms; while (t + stepMs <= endMs && bothVisible(t + stepMs)) t += stepMs;
-    if (t + stepMs <= endMs) winEnd = refineEdge(t, t + stepMs); else { winEnd = endMs; winClipped = true; } }
+    if (t + stepMs <= endMs) winEnd = refineEdge(t, t + stepMs);
+    else if (!bothVisible(endMs)) winEnd = refineEdge(t, endMs);
+    else { winEnd = endMs; winClipped = true; } }
   const mutualWindow = {
     startISO: new Date(winStart).toISOString(), endISO: new Date(winEnd).toISOString(),
     durationMin: (winEnd - winStart) / 60000, clipped: winClipped
@@ -714,17 +762,17 @@ function spaceAccessWindows(spec, origin) {
   const { stateAt, periodMin, spans, t0, t1 } = spec;
   const ranges = spans || [[t0, t1]];
   const state = {};
-  const sample = (ms, s) => {
-    if (!stateAt(ms, state)) return false;
+  const sample = (ms, s, arc) => {
+    if (!stateAt(ms, state, arc)) return false;
     s.g[0] = segmentRadiusSquared(origin, state, ATM_TOP_KM) - 1 + 1e-12;
     s.gd[0] = NaN;
     s.sf[0] = 0;
     return true;
   };
   // Clearance defines visibility, but its maximum is not necessarily peak elevation.
-  const visible = ranges.flatMap(([start, end]) =>
-    access.scanWindows(sample, start, end, { stepMinMs: access.baseStepMs(periodMin) }).windows
-      .map(w => [w.start, w.end]));
+  const visible = ranges.flatMap(([start, end, arc]) =>
+    access.scanWindows((ms, s) => sample(ms, s, arc), start, end, { stepMinMs: access.baseStepMs(periodMin) }).windows
+      .map(w => [w.start, w.end, arc]));
   const acc = access.elevWindows({ ...spec, spans: visible, thrDeg: -90 });
   for (const w of acc.windows) {
     w.truncStart = ranges.some(([a]) => a === w.startMs);
@@ -782,13 +830,13 @@ function solveAccessWindows(opts) {
   const t0 = opts.t0ISO ? new Date(opts.t0ISO) : anchorDate(satrec);
   const searchStart = t0.getTime(), searchEnd = searchStart + horizonHours * 3600000;
   const accessOverlays = orbitPos.overlaysOf(satrec);
-  const spans = access.accessSpans(satrec, accessOverlays, searchStart, searchEnd);
+  const spans = access.accessSpans(satrec, accessOverlays, searchStart, searchEnd, true);
   const clip = spans ? { startMs: searchStart, endMs: searchEnd } : ephemSpanClip(satrec, searchStart, searchEnd);
   if (clip.reason) return { feasible: false, method, reason: clip.reason, windows: [] };
   if (spans && !spans.length) return { feasible: false, method, reason: '星历有效弧段与分析时段不重叠', windows: [] };
   // 卫星地固系状态（km、km/s）：取位走平台权威入口 orbitPos（SGP4 / 星历点序列 / 叠加星历）
-  const stateAt = (tMs, s) => {
-    const pv = propagateAt(satrec, tMs);
+  const stateAt = (tMs, s, arc) => {
+    const pv = arc ? orbitPos.positionAtSource(arc.source, Math.max(tMs, arc.firstMs)) : propagateAt(satrec, tMs);
     if (!pv || !pv.position) return false;
     access.temeToEcef(pv.position, pv.velocity, sat.gstime(tMs / 86400000 + 2440587.5), s);
     return true;
@@ -925,7 +973,17 @@ function _islSpanClip(A, B, startMs, endMs, tagA, tagB) {
         fmtUtcMin(recB.t0) + ' → ' + fmtUtcMin(recB.t1) + ' 不重叠'
       : '星历时段与分析时段不重叠' };
   }
-  return { startMs: s2, endMs: e2 };
+  if (!cA.spans && !cB.spans) return { startMs: s2, endMs: e2, ranges: [[s2 / 1000, e2 / 1000]] };
+  // 扫描两端有效段的交集；仅外包时段相交，不能说明存在可供双方取位的时刻。
+  const left = cA.spans || [[startMs, endMs]], right = cB.spans || [[startMs, endMs]];
+  const ranges = [];
+  for (let i = 0, j = 0; i < left.length && j < right.length;) {
+    const a = Math.max(left[i][0], right[j][0]), b = Math.min(left[i][1], right[j][1]);
+    if (b > a) ranges.push([a / 1000, b / 1000]);
+    if (left[i][1] <= right[j][1]) i++; else j++;
+  }
+  if (!ranges.length) return { reason: '两星星历有效时段不重叠' };
+  return { startMs: s2, endMs: e2, ranges, limited: true };
 }
 // 端点周期（min）：星历表估不出周期时用绕地最小周期当下界（步长公式对周期单调递增，取下界即取最细
 // 步长）；快照星（elements 为 null，位置时不变）沿用 1440，步长不变。
@@ -933,6 +991,17 @@ function _islPerMin(nd) {
   const el = nd && nd.elements;
   if (!el) return 1440;
   return el.periodMin > 0 ? el.periodMin : MIN_ORBIT_PERIOD_MIN;
+}
+
+// 已知星历缺口时，成段求交并按真实时长累计；距离曲线和最差工况使用同一时间口径。
+function islWindows(ranges, stepSec, sampleAt, blockRadiusKm, maxRangeKm) {
+  const fVis = (ts) => {
+    const s = sampleAt(ts);
+    if (!s) return NaN;
+    const clear = s.minCenterKm - blockRadiusKm;
+    return maxRangeKm ? Math.min(clear, maxRangeKm - s.rangeKm) : clear;
+  };
+  return ranges.flatMap(([from, to]) => findWindows(fVis, from, to, { coarseStep: stepSec, tol: 1, findPeak: false }));
 }
 
 function solveIslWorstCase(opts) {
@@ -988,7 +1057,8 @@ function solveIslWorstCase(opts) {
   //   → 稳定可复现的最大多普勒。峰值径向速率是轨道周期性复现量，与搜索起点 t0 无关，多次计算复现。
   let worst = null, minR = Infinity, nVis = 0, nTot = 0, nGeoVis = 0, minGeoRange = Infinity;
   let maxAbsRR = 0, rrAtPeak = 0, prevVis = null;
-  for (let ts = startS; ts <= endS + 1e-6; ts += stepSec) {
+  for (const [from, to] of clip.ranges) for (const ts of spanSamples(from, to, stepSec, clip.limited)) {
+    if (ts === from) prevVis = null;
     const s = sampleAt(ts);
     if (!s) { prevVis = null; continue; }
     nTot++;
@@ -1007,7 +1077,6 @@ function solveIslWorstCase(opts) {
   // 乘上未收窄的 horizon 就是两个分母混用（实测「请求 24h、表只有 6h」会报出整整一天可见）。
   // 未收窄时表达式逐位等于原值。
   const windowMinutes = spanClipped ? (endS - startS) / 60 : horizonHours * 60;
-  const visibleFrac = nTot > 0 ? nVis / nTot : 0;
 
   if (!worst) {
     // 两种不可行分开报：压根不互视 vs 互视但始终超出最大工作距离（后者告诉用户最近能到多少）
@@ -1020,6 +1089,10 @@ function solveIslWorstCase(opts) {
       search: { t0ISO: t0.toISOString(), horizonHours, stepSec, atmMarginKm, blockRadiusKm, freqGHz, maxRangeKm }
     };
   }
+  // 分段采样不再等权。可见时长按有效段内的窗口累计，空档仍计入分析时段。
+  const raw = islWindows(clip.ranges, stepSec, sampleAt, blockRadiusKm, maxRangeKm);
+  const totalVisibleMin = raw.reduce((minutes, w) => minutes + (w.end - w.start) / 60, 0);
+  const visibleFrac = clip.limited ? Math.min(1, totalVisibleMin / windowMinutes) : nVis / nTot;
   if (worst.s.rangeKm < 1) {
     return {
       feasible: false, method: '闭式球面·示意', representative: true,
@@ -1065,23 +1138,18 @@ function solveIslWorstCase(opts) {
 
   // 可用窗口：f(t) = min(最近点离地心 − R_block, 最大工作距离 − 星间距离)，>0 即可用。
   // 两个条件取小，任一不满足就变号——窗口边界因此既可能是「刚出遮挡」也可能是「刚进工作距离」。
-  const fVis = (ts) => {
-    const s = sampleAt(ts);
-    if (!s) return NaN;
-    const clear = s.minCenterKm - blockRadiusKm;
-    return maxRangeKm ? Math.min(clear, maxRangeKm - s.rangeKm) : clear;
-  };
-  const raw = findWindows(fVis, startS, endS, { coarseStep: stepSec, tol: 1, findPeak: false });
   const windows = raw.map((w) => {
     let wMax = 0;
-    for (let ts = w.start; ts <= w.end; ts += stepSec) { const s = sampleAt(ts); if (s && s.visible && s.rangeKm > wMax) wMax = s.rangeKm; }
+    for (const ts of spanSamples(w.start, w.end, stepSec, clip.limited)) {
+      const s = sampleAt(ts);
+      if (s && s.visible && s.rangeKm > wMax) wMax = s.rangeKm;
+    }
     return {
       startISO: new Date(w.start * 1000).toISOString(), endISO: new Date(w.end * 1000).toISOString(),
       durationMin: (w.end - w.start) / 60, maxRangeKm: wMax || null,
       clipped: (w.start <= startS + 1e-3) || (w.end >= endS - 1e-3)
     };
   });
-  const totalVisibleMin = windows.reduce((s, w) => s + w.durationMin, 0);
 
   return {
     feasible: true, method, representative,
@@ -1125,12 +1193,17 @@ function sampleIslRangeSeries(opts) {
 
   const samples = [];
   let maxR = -Infinity, minR = Infinity, maxVisR = -Infinity, minVisR = Infinity, nVis = 0;
-  for (let ts = startS; ts <= endS + 1e-6; ts += stepSec) {
+  const sampleAt = (ts) => {
     const d = new Date(ts * 1000);
     const pA = _islPosEcefAt(A.node, d), pB = _islPosEcefAt(B.node, d);
-    if (!pA || !pB) continue;
-    const los = _islLos(pA, pB, blockRadiusKm);
+    return pA && pB ? _islLos(pA, pB, blockRadiusKm) : null;
+  };
+  for (const [from, to] of clip.ranges) for (const ts of spanSamples(from, to, stepSec, clip.limited)) {
+    const los = sampleAt(ts);
+    if (!los) continue;
+    const cut = ts === from && samples.length > 0;
     samples.push({
+      ...(cut ? { cut: true } : {}),
       tMs: Math.round(ts * 1000),
       rangeKm: los.rangeKm,
       grazAltKm: los.minCenterKm - RE_KM,
@@ -1145,13 +1218,17 @@ function sampleIslRangeSeries(opts) {
     }
   }
   if (!samples.length) return { ok: false, reason: '轨道传播失败：时窗内取不到任何样本' };
+  const visibleFrac = clip.limited
+    ? Math.min(1, islWindows(clip.ranges, baseStep, sampleAt, blockRadiusKm, 0)
+      .reduce((sec, w) => sec + (w.end - w.start), 0) / (endS - startS))
+    : nVis / samples.length;
 
   return {
     ok: true, method, representative,
     search: { t0ISO: t0.toISOString(), endISO: new Date(endS * 1000).toISOString(), horizonHours, stepSec, atmMarginKm, blockRadiusKm },
     samples,
     stats: {
-      count: samples.length, visibleCount: nVis, visibleFrac: samples.length ? nVis / samples.length : 0,
+      count: samples.length, visibleCount: nVis, visibleFrac,
       maxRangeKm: maxR === -Infinity ? null : maxR,
       minRangeKm: minR === Infinity ? null : minR,
       maxVisibleRangeKm: maxVisR === -Infinity ? null : maxVisR,
@@ -1200,6 +1277,7 @@ module.exports = {
   closedFormWorstSlant,
   maxElevForCircular,
   stationGeoRadiusKm,
+  circularCapsOverlap,
   geocentricLatDeg,
   visMetricsFor,
   rangeRateKmS,

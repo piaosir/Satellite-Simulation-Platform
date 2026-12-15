@@ -3,29 +3,24 @@
 // 金标准 test/sunOutage.test.mjs 对拍的是定轨档，本文件只管新增的两档、ctx 缓存与返回形状。
 // ★ 本文件不许放宽金标准，也不许改夹具——定轨档路径逐位不变是这次改造的前提。
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { gunzipSync } from 'node:zlib'
 import { createRequire } from 'node:module'
-import { fileURLToPath } from 'node:url'
-import path from 'node:path'
 import { parseOMMCsv } from '../../../src/viz/constellation/tle.js'
+import { geoLonAtEpoch } from '../../../src/shared/geoSlot.js'
+import { observerOf } from '../utils/access/accessCore.mjs'
 
-const HERE = path.dirname(fileURLToPath(import.meta.url))
 const require = createRequire(import.meta.url)
-const { calculateSunOutage, calculateSunOutageSeasons, solarFluxAt, solarTempAt, solarTempLegacy, equinoxDateOf, couplingAt, sunEcefAt, sunDiamDegAt } = require('../utils/sunOutageCalculator.js')
+const { calculateSunOutage, calculateSunOutageSeasons, solarFluxAt, solarTempAt, solarTempLegacy, equinoxDateOf, couplingAt, sunTopocentricAt, sunDiamDegAt } = require('../utils/sunOutageCalculator.js')
 const { orbitSource, jdToMs } = require('../utils/orbitSource.js')
 const sat = require('../vendor/satellite.js')
 
 const sec = (s) => { const [h, m, x] = s.split(':').map(Number); return h * 3600 + m * 60 + x }
 const SIDEREAL_SEC = 86164.0905          // 一个恒星日：经度差 → 时角差的换算
 
-// —— 取一颗受控 GEO：随包内置的 GEO 组快照（568 条，历元 2026-09-15/16）——
-const csv = gunzipSync(readFileSync(path.join(HERE, '../../../resources/omm/csv_geo.csv.gz'))).toString('utf8')
-const pool = parseOMMCsv(csv)
-// CelesTrak 把中星编目成 ZHONGXING-6C（不是 CHINASAT 6C）；找不到就退回第一颗近赤道 GEO
-const omm = pool.find((s) => s.name === 'ZHONGXING-6C')
-  || pool.find((s) => Math.abs(Number(s.incl)) < 0.1 && Math.abs(Number(s.meanMotion) - 1.00273896) < 0.02)
-assert.ok(omm, 'GEO 快照里找不到可用的受控 GEO')
+// 保留原漂移界使用的 9 月 16 日根数和暴露问题的 11 月 26 日根数。
+// 分别摘自 4912e32、e6f34ac 的 resources/omm/csv_geo.csv.gz，独立于随包目录的更新。
+const [omm, later] = parseOMMCsv(`OBJECT_NAME,OBJECT_ID,EPOCH,MEAN_MOTION,ECCENTRICITY,INCLINATION,RA_OF_ASC_NODE,ARG_OF_PERICENTER,MEAN_ANOMALY,EPHEMERIS_TYPE,CLASSIFICATION_TYPE,NORAD_CAT_ID,ELEMENT_SET_NO,REV_AT_EPOCH,BSTAR,MEAN_MOTION_DOT,MEAN_MOTION_DDOT
+ZHONGXING-6C,2019-012A,2026-09-16T07:28:42.354912,1.00269682,.00142053,0.0493,315.9550,106.5058,175.4334,0,U,44067,999,2765,0,-.34E-5,0
+ZHONGXING-6C,2019-012A,2026-11-26T12:25:27.623712,1.00274895,.000173,0.0462,15.9615,116.6411,249.6459,0,U,44067,999,2836,0,-.324E-5,0`)
 
 const specOf = (s, over) => Object.assign({
   type: 'omm', noradId: s.noradId, epoch: s.epoch,
@@ -37,8 +32,7 @@ const SPEC = specOf(omm)
 
 // 历元处星下点经度（与 src/shared/geoSlot.js geoLonAtEpoch 同一算法）
 const recEp = sat.omm2satrec(omm)
-const dEp = new Date(Date.parse(omm.epoch))
-const SLOT = sat.degreesLong(sat.eciToGeodetic(sat.propagate(recEp, dEp).position, sat.gstime(dEp)).longitude)
+const SLOT = geoLonAtEpoch(recEp)
 
 // 北京 / Ku / 2.4 m，2026 秋分（分点 09-23，与历元只差 7 天）
 const BASE = { lat: 39.9042, lon: 116.4074, diameter: 2.4, band: 'Ku', customFreq: 12.5, sysTemp: 150, year: 2026, season: 'autumnal', degThreshold: 1 }
@@ -76,7 +70,7 @@ const BASE = { lat: 39.9042, lon: 116.4074, diameter: 2.4, band: 'Ku', customFre
   const STN = [Nn * Math.cos(la) * Math.cos(lo), Nn * Math.cos(la) * Math.sin(lo), Nn * (1 - E2) * Math.sin(la)]   // 与引擎 stationXYZ 同式（高 0）
   const topoDec = (x, y, z) => Math.atan2(z - STN[2], Math.hypot(x - STN[0], y - STN[1])) / D2R                      // 站心赤纬（°）
   const decSlot = topoDec(R_GEO_KM * Math.cos(SLOT * D2R), R_GEO_KM * Math.sin(SLOT * D2R), 0)
-  const sunDec = (ms) => { const s = sunEcefAt(ms); return Math.asin(s[2] / Math.hypot(s[0], s[1], s[2])) / D2R }
+  const sunDec = (ms) => { const s = sunTopocentricAt(ms, BASE.lat, BASE.lon); return Math.asin(s[2] / Math.hypot(s[0], s[1], s[2])) / D2R }
   const msOf = (date, hms) => Date.parse(date + 'T' + hms + 'Z')
   const FREQ = BASE.customFreq, THB = 20.98547 / (FREQ * BASE.diameter)
 
@@ -123,6 +117,33 @@ const BASE = { lat: 39.9042, lon: 116.4074, diameter: 2.4, band: 'Ku', customFre
   assert.ok(worstDbExcess <= 0, `峰值恶化差 ${worstDb.toFixed(3)} dB 超出 max|D′|·Δδ 上界 ${worstDbExcess.toFixed(3)} dB`)
   console.log(`  星历 vs 定轨：共有 ${shared} 天，峰值时刻差 ≤ ${worstDt}s（扣掉经度漂移后残差 ${worstResid.toFixed(0)}s）、` +
     `恶化差 ≤ ${worstDb.toFixed(3)} dB（站心南北偏差 |Δδ| ≤ ${maxDdec.toFixed(4)}°，夹角差残差 ≤ ${worstGeoResid.toFixed(4)}°）`)
+}
+
+// 11 月根数反推至 10 月，实际站心方向已偏离历元定轨方向。逐秒直接求两种输入
+// 各自的峰值，不使用引擎的插值表、搜索窗或峰值时间来选取比较范围。
+{
+  const rec = sat.omm2satrec(later)
+  const rad = Math.PI / 180, lon = geoLonAtEpoch(rec) * rad
+  const station = observerOf(BASE.lat, BASE.lon, 0)
+  const fixed = { x: 42164.17 * Math.cos(lon), y: 42164.17 * Math.sin(lon), z: 0 }
+  for (const params of [{ orbit: specOf(later) }, { satLon: lon / rad }]) {
+    const result = calculateSunOutage({ ...BASE, ...params })
+    assert.equal(result.error, false)
+    assert.equal(result.dailyResults.length, 5)
+    for (const day of result.dailyResults) {
+      const midnight = Date.parse(day.date + 'T00:00:00Z')
+      let best = -Infinity, peak
+      for (let second = 2 * 3600; second <= 4 * 3600; second++) {
+        const t = midnight + second * 1000, d = new Date(t)
+        const p = params.orbit ? sat.eciToEcf(sat.propagate(rec, d).position, sat.gstime(d)) : fixed
+        const x = p.x - station.ox, y = p.y - station.oy, z = p.z - station.oz
+        const sun = sunTopocentricAt(t, BASE.lat, BASE.lon)
+        const dot = (x * sun[0] + y * sun[1] + z * sun[2]) / (Math.hypot(x, y, z) * Math.hypot(...sun))
+        if (dot > best) { best = dot; peak = second }
+      }
+      assert.equal(sec(day.peakTimeUTC), peak, day.date + ' ' + result.satSource)
+    }
+  }
 }
 
 /* ── 插值保真：60 s 细表插值 vs 逐秒 propagate ─────────────────────────
@@ -237,15 +258,22 @@ const BASE = { lat: 39.9042, lon: 116.4074, diameter: 2.4, band: 'Ku', customFre
   const OLD_TOP = ['error', 'seasonName', 'equinoxDate', 'beamWidth', 'thresholdAngle', 'satAz', 'satEl',
     'frequency', 'totalDays', 'startDate', 'endDate', 'maxDurationSec', 'maxDurationStr',
     'peakRecord', 'dailyResults', 'model']
-  const NEW_TOP = ['satSource', 'satLonEff', 'coverageDays']
+  const NEW_TOP = ['satSource', 'satLonEff', 'coverageDays', 'partialDays', 'scanDays',
+    'totalExactSec', 'dayCount', 'eventCount', 'status']
   const OLD_MODEL = ['degThreshold', 'sysTemp', 'solarTemp', 'solarTempSource', 'f107', 'diameter',
     'beamWidth3dB', 'sunDiameter', 'boresightDeg']
   const NEW_MODEL = ['satSource', 'noradId', 'epoch', 'epochAgeDays', 'inclDeg', 'ephemSpan', 'criterion', 'thresholdAngleSource',
     // v5.3 太阳亮温：模型档 + F10.7 的出处（IPC 层查好传进来，引擎只回显）
-    'solarModel', 'f107Source', 'f107At', 'f107FetchedAt', 'f107Low', 'f107High']
+    'solarModel', 'f107Source', 'f107At', 'f107FetchedAt', 'f107Low', 'f107High', 'f107Product',
+    'altitudeM', 'pointingAzDeg', 'pointingElDeg', 'feederLossDb', 'noiseReference', 'noiseShare',
+    'mainBeamEfficiency', 'patternKind', 'ringCount', 'apertureEfficiency', 'propagationLossDb', 'marginDb', 'fluxBound',
+    'referenceMs', 'eopSource', 'dut1', 'eopVersion', 'ephemWarnings', 'propagationFailed']
   const OLD_DAY = ['date', 'dateBJT', 'startTimeUTC', 'endTimeUTC', 'peakTimeUTC', 'startTimeBJT', 'endTimeBJT',
     'peakTimeBJT', 'durationSec', 'durationStr', 'peakSeparation', 'peakCNdeg', 'thresholdDeg',
-    'intensity', 'intensityClass', 'isPeak']
+    'intensity', 'intensityClass', 'isPeak', 'startMs', 'peakMs', 'endMs', 'durationExactSec',
+    'peakDate', 'peakDateBJT', 'endDate', 'endDateBJT', 'peakSeparationExact', 'peakCNdegExact',
+    'peakServiceDeg', 'satAz', 'satEl', 'epochAgeDays', 'orbitKind', 'eopSource', 'solarTemp', 'f107',
+    'f107Source', 'f107At', 'f107FetchedAt', 'f107Low', 'f107High', 'f107Product']
 
   const r = calculateSunOutage({ ...BASE, satLon: SLOT })
   assert.deepEqual(Object.keys(r).sort(), [...OLD_TOP, ...NEW_TOP].sort())
@@ -254,7 +282,7 @@ const BASE = { lat: 39.9042, lon: 116.4074, diameter: 2.4, band: 'Ku', customFre
   assert.equal(r.model.satSource, 'slot')
   assert.equal(r.model.noradId, null)
   assert.equal(r.model.ephemSpan, null)
-  assert.equal(r.coverageDays, 61)
+  assert.equal(r.coverageDays, 184)
   assert.equal(r.satLonEff, SLOT)
 
   // 星历档：逐日多一列 satLon
@@ -301,7 +329,7 @@ const fakeSource = (lonDeg, span) => ({
   assert.equal(fake.error, false)
   assert.equal(fake.satSource, 'ephemeris')
   assert.equal(fake.totalDays, slot.totalDays, '假源天数应与定轨档相同')
-  assert.equal(fake.coverageDays, 61)
+  assert.equal(fake.coverageDays, 184)
   for (let i = 0; i < slot.dailyResults.length; i++) {
     const a = slot.dailyResults[i], b = fake.dailyResults[i]
     assert.equal(b.date, a.date)
@@ -337,7 +365,7 @@ const fakeSource = (lonDeg, span) => ({
     const q = probe.dailyResults.find((z) => z.date === d.date)
     assert.ok(Math.abs(sec(d.peakTimeUTC) - sec(q.peakTimeUTC)) <= 1, d.date + ' 区间内的天应与全程一致')
   }
-  console.log(`  覆盖区间：61 天里 ${r.coverageDays} 天有星历；截到 ${r2.coverageDays} 天时事件由 ${probe.totalDays} 天减到 ${r2.totalDays} 天，区间内逐日不变`)
+  console.log(`  覆盖区间：184 天里 ${r.coverageDays} 天有星历；截到 ${r2.coverageDays} 天时事件由 ${probe.totalDays} 天减到 ${r2.totalDays} 天，区间内逐日不变`)
 }
 
 /* ── 10. 性能读数（只打印，不断言——机器差异大） ─────────────────────── */

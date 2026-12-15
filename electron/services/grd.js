@@ -10,7 +10,7 @@ const sampler = require('../../packages/core/utils/grdSampler.js');
 module.exports = function createGrd(saveDir) {
   saveDir = saveDir ? path.resolve(saveDir) : saveDir;   // 规范化（统一分隔符），使路径前缀校验稳健
   const CACHE_CAP = 4;                 // 最多常驻 4 个天线的二进制（每个约几十 MB；性能优先）
-  const cache = new Map();             // binPath → { mtimeMs, loaded, buf }
+  const cache = new Map();             // binPath → { stat, loaded, buf }
 
   function resolveRaw(file) {
     if (!saveDir) throw new Error('未配置导入存储目录');
@@ -31,18 +31,25 @@ module.exports = function createGrd(saveDir) {
       const tmp = binPath + '.tmp';
       fs.writeFileSync(tmp, buf);
       fs.renameSync(tmp, binPath);                   // 原子落盘，避免半成品
+      // overwrite 会删除旧二进制。即使新文件与旧文件处在同一时间片，预编译和直接采样都必须丢弃旧内存视图。
+      cache.delete(binPath);
     }
     return binPath;
   }
 
   // 载入 .grdbin（LRU 缓存）。注意保留 buf 引用，使 typed-array 视图有效。
   function loadCached(binPath) {
-    const st = fs.statSync(binPath);
+    const st = fs.statSync(binPath, { bigint: true });
     const hit = cache.get(binPath);
-    if (hit && hit.mtimeMs === st.mtimeMs) { cache.delete(binPath); cache.set(binPath, hit); return hit.loaded; }
+    // 其他实例原子替换了同一路径时，还需核对文件身份及变更时间。
+    const old = hit && hit.stat;
+    if (old && old.dev === st.dev && old.ino === st.ino && old.size === st.size &&
+        old.ctimeNs === st.ctimeNs && old.mtimeNs === st.mtimeNs) {
+      cache.delete(binPath); cache.set(binPath, hit); return hit.loaded;
+    }
     const buf = fs.readFileSync(binPath);
     const loaded = sampler.loadBin(buf);
-    cache.set(binPath, { mtimeMs: st.mtimeMs, loaded, buf });
+    cache.set(binPath, { stat: st, loaded, buf });
     while (cache.size > CACHE_CAP) { const k = cache.keys().next().value; cache.delete(k); }
     return loaded;
   }

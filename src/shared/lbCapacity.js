@@ -34,6 +34,7 @@
 //          单价（万元/MHz/年）。组键见 capKeySat / capKeyMode / capKeyIsl。
 // 2026-11-14：弹窗与报告不再展示可用 / 剩余行；保留存量资源参数与计算，供占用率继续使用。
 import { pickUnit } from './adaptUnits.js'
+import metrics from '../../packages/core/utils/budgetMetrics.js'
 
 export const CAP_PBW = Object.freeze({ SUM: 'sum', LIST: 'list', NONE: 'none' })
 const N_MAX = 1000000
@@ -43,6 +44,36 @@ const fin = (v) => {
   const n = typeof v === 'number' ? v : parseFloat(v)
   return Number.isFinite(n) ? n : NaN
 }
+
+// 信息速率即 η × B。优先使用内核未舍入值，避免带宽与效率各自舍入后再相乘。
+export function capacityKbpsOf(data) {
+  if (!data) return NaN
+  const info = metrics.resultNumber(data, 'infoRateResult')
+  if (info != null || Object.hasOwn(data.exact || {}, 'infoRateResult')) return info ?? NaN
+  const bw = metrics.resultNumber(data, 'allocBandwidthResult')
+  const eta = metrics.resultNumber(data, 'spectralEfficiencyResult')
+  return bw != null && eta != null ? bw * eta : NaN
+}
+
+// 单载波百分比始终以整只转发器为分母。租用资源分母只在 finishGroup 里使用。
+function singleCarrier(data, pbw, capKbps, bwKHz, pbwKHz) {
+  const single = { capKbps, bwKHz }
+  if (pbw === CAP_PBW.NONE) return single
+  single.pbwKHz = pbwKHz
+  if (!data) return single
+  const { powerCarrierLimit, bandwidthCarrierLimit } = metrics.resourceMetrics(data)
+  return {
+    ...single, powerCarrierLimit, bandwidthCarrierLimit,
+    maxCarrierCount: metrics.resultNumber(data, 'maxCarrierCount'),
+    powerPct: metrics.resultNumber(data, 'powerUsageRatio'),
+    bwPct: metrics.resultNumber(data, 'bandwidthUsageRatio'),
+    recommendedW: metrics.resultNumber(data, 'paRecommendation'),
+    operatingW: metrics.resultNumber(data, 'selectedPowerWResult')
+  }
+}
+
+// 缺测不等于零。只要一条已列入链路缺数，这一列就不能再作为合计交付。
+const sum = (a, b) => a == null || b == null ? null : a + b
 
 // —— 组键（转发器身份）——
 // 卫星 id 里不会有「:」「>」（'sat' + 流水号 / 分享包派生的 id），故前缀与连接符可以直接拼、拆
@@ -138,15 +169,21 @@ export function buildCapModel(items, params, opts = {}) {
       g = { key, name: it.gname || '', tpBwMHz: null, rows: [], n: 0, capKbps: 0, bwKHz: 0, pbwKHz: pbw === CAP_PBW.SUM ? 0 : null }
       map.set(key, g)
     }
-    const tb = fin(it.tpBwMHz)
+    const read = (key, fallback) => it.data && (Object.hasOwn(it.data, key) || Object.hasOwn(it.data.exact || {}, key))
+      ? metrics.resultNumber(it.data, key) : fin(fallback)
+    const tb = pbw === CAP_PBW.NONE ? null : read('transponderBandwidthResult', it.tpBwMHz)
     if (!(g.tpBwMHz > 0) && tb > 0) g.tpBwMHz = tb
     const on = capIncluded(it.cap)
     const n = capCount(it.cap)
     const ok = !!it.ok
-    const cap = fin(it.capKbps), bw = fin(it.bwKHz), pb = pbw === CAP_PBW.NONE ? NaN : fin(it.pbwKHz)
+    const cap = it.data ? capacityKbpsOf(it.data) : fin(it.capKbps)
+    const bw = read('allocBandwidthResult', it.bwKHz)
+    const pb = pbw === CAP_PBW.NONE ? null : read('PowerBWResult', it.pbwKHz)
+    const valid = v => ok && Number.isFinite(v) ? v : null
     const r = {
       no: it.no, rowId: it.rowId, name: it.name || '', carrier: it.carrier || '',
       on, n, ok, error: ok ? '' : (it.error || ''),
+      single: ok ? singleCarrier(it.data, pbw, valid(cap), valid(bw), valid(pb)) : null,
       capKbps: ok && Number.isFinite(cap) ? cap * n : null,
       bwKHz: ok && Number.isFinite(bw) ? bw * n : null,
       pbwKHz: ok && Number.isFinite(pb) ? pb * n : null,
@@ -157,9 +194,9 @@ export function buildCapModel(items, params, opts = {}) {
     if (!ok) { counts.failed++; continue }
     counts.on++
     g.n += n
-    if (r.capKbps != null) g.capKbps += r.capKbps
-    if (r.bwKHz != null) g.bwKHz += r.bwKHz
-    if (pbw === CAP_PBW.SUM && r.pbwKHz != null) g.pbwKHz += r.pbwKHz
+    g.capKbps = sum(g.capKbps, r.capKbps)
+    g.bwKHz = sum(g.bwKHz, r.bwKHz)
+    if (pbw === CAP_PBW.SUM) g.pbwKHz = sum(g.pbwKHz, r.pbwKHz)
   }
   const groups = [...map.values()]
   for (const g of groups) finishGroup(g, tpOf(g.key), pbw, availDefault)
@@ -169,14 +206,14 @@ export function buildCapModel(items, params, opts = {}) {
     let anyFee = false, allFee = true
     for (const g of groups) {
       total.n += g.n
-      total.capKbps += g.capKbps
-      total.bwKHz += g.bwKHz
-      total.billKHz += g.billKHz
+      total.capKbps = sum(total.capKbps, g.capKbps)
+      total.bwKHz = sum(total.bwKHz, g.bwKHz)
+      total.billKHz = sum(total.billKHz, g.billKHz)
       if (g.feeWan != null) { total.feeWan += g.feeWan; anyFee = true } else if (g.n > 0) allFee = false
     }
     // 有一组列入了载波却没给单价，合计年费就只是部分之和——不报，免得读成整网的费用
     if (!anyFee || !allFee) total.feeWan = null
-    total.effBpsHz = total.bwKHz > 0 ? total.capKbps / total.bwKHz : null
+    total.effBpsHz = total.capKbps != null && total.bwKHz > 0 ? total.capKbps / total.bwKHz : null
     total.unitCostWan = total.feeWan != null && total.capKbps > 0 ? total.feeWan / (total.capKbps / 1000) : null
   }
   return { pbw, groups, total, counts }
@@ -194,20 +231,21 @@ function finishGroup(g, tp, pbw, availDefault) {
   } else {
     g.availPwDef = null; g.availPwUser = false; g.availPwKHz = null
   }
-  g.remBwKHz = g.availBwKHz != null ? g.availBwKHz - g.bwKHz : null
-  g.remPwKHz = (pbw === CAP_PBW.SUM && g.availPwKHz != null) ? g.availPwKHz - g.pbwKHz : null
-  g.bwPct = g.availBwKHz > 0 ? g.bwKHz / g.availBwKHz * 100 : null
-  g.pwPct = (pbw === CAP_PBW.SUM && g.availPwKHz > 0) ? g.pbwKHz / g.availPwKHz * 100 : null
+  g.remBwKHz = g.bwKHz != null && g.availBwKHz != null ? g.availBwKHz - g.bwKHz : null
+  g.remPwKHz = (g.pbwKHz != null && g.availPwKHz != null) ? g.availPwKHz - g.pbwKHz : null
+  g.bwPct = g.bwKHz != null && g.availBwKHz > 0 ? g.bwKHz / g.availBwKHz * 100 : null
+  g.pwPct = (g.pbwKHz != null && g.availPwKHz > 0) ? g.pbwKHz / g.availPwKHz * 100 : null
   // 逐行的占用：GSO 对着本组的可用资源；NGSO 只逐行列功率，没有可用功率，按整只转发器折算
   const pwRef = pbw === CAP_PBW.SUM ? g.availPwKHz : (pbw === CAP_PBW.LIST ? tpKHz : null)
   for (const r of g.rows) {
     r.bwPct = (r.bwKHz != null && g.availBwKHz > 0) ? r.bwKHz / g.availBwKHz * 100 : null
     r.pwPct = (r.pbwKHz != null && pwRef > 0) ? r.pbwKHz / pwRef * 100 : null
   }
-  g.effBpsHz = g.bwKHz > 0 ? g.capKbps / g.bwKHz : null       // kbit/s / kHz = bit/s/Hz（带宽加权）
-  g.billKHz = pbw === CAP_PBW.SUM ? Math.max(g.bwKHz, g.pbwKHz) : g.bwKHz
+  g.effBpsHz = g.capKbps != null && g.bwKHz > 0 ? g.capKbps / g.bwKHz : null
+  g.billKHz = pbw !== CAP_PBW.SUM ? g.bwKHz
+    : g.bwKHz != null && g.pbwKHz != null ? Math.max(g.bwKHz, g.pbwKHz) : null
   g.price = (tp && tp.price >= 0) ? tp.price : null
-  g.feeWan = g.price != null ? g.price * g.billKHz / 1000 : null
+  g.feeWan = g.price != null && g.billKHz != null ? g.price * g.billKHz / 1000 : null
   g.unitCostWan = (g.feeWan != null && g.capKbps > 0) ? g.feeWan / (g.capKbps / 1000) : null
 }
 
@@ -252,31 +290,35 @@ export function capReportBlock(model, { lang = 'zh', adaptive = false, noOf = nu
   const multi = !!model.total
   const pbwSum = model.pbw === CAP_PBW.SUM
   const wrap = (unit) => (unit ? (en ? ` (${unit})` : `（${unit}）`) : '')
-  const B = (v) => capFx(v != null ? v * u.bw.f : v, CAP_DEC.bw)
-  const C = (v) => capFx(v != null ? v * u.cap.f : v, CAP_DEC.cap)
-  const anyAvail = groups.some((g) => g.availBwKHz != null)
-  const anyPrice = groups.some((g) => g.price != null)
+  const pbw = model.pbw !== CAP_PBW.NONE
   const t = model.total
   const members = groups.map((g) => g.rows.filter((r) => r.on && r.ok).map((r) => ({ rowId: r.rowId, n: r.n })))
-  const rows = []
-  const add = (label, unit, vals, tot) => rows.push([label + wrap(unit), ...vals, ...(multi ? [tot == null ? '—' : tot] : [])])
+  const rows = [], rawRows = []
+  // 两份矩阵行一一对应。表格文本按账本档位排版，Excel 用同档原值和显示格式。
+  const add = (label, unit, key, decimals, total = false, factor = 1) => {
+    const raw = groups.map(g => g[key])
+    if (multi) raw.push(total ? t[key] : null)
+    const values = raw.map(v => Number.isFinite(v) ? v * factor : null)
+    rawRows.push([null, ...values])
+    rows.push([label + wrap(unit), ...values.map(v => capFx(v, decimals))])
+  }
   if (typeof noOf === 'function') {
     rows.push([L('链路', 'Links'), ...members.map((ms) => capMembersText(ms.map((m) => ({ no: noOf(m.rowId), n: m.n })))), ...(multi ? [''] : [])])
+    rawRows.push(Array(rows[0].length).fill(null))
   }
-  add(L('载波数', 'Carriers'), '', groups.map((g) => String(g.n)), t ? String(t.n) : null)
-  add(L('容量', 'Capacity'), u.cap.unit, groups.map((g) => C(g.capKbps)), t ? C(t.capKbps) : null)
-  add(L('分配带宽', 'Allocated BW'), u.bw.unit, groups.map((g) => B(g.bwKHz)), t ? B(t.bwKHz) : null)
-  if (pbwSum) add(L('功率等效带宽', 'Power BW'), u.bw.unit, groups.map((g) => B(g.pbwKHz)), null)
-  if (anyAvail) {
-    add(L('带宽占用率', 'Bandwidth Usage'), '%', groups.map((g) => capFx(g.bwPct, CAP_DEC.pct)), null)
-    if (pbwSum) add(L('功率占用率', 'Power Usage'), '%', groups.map((g) => capFx(g.pwPct, CAP_DEC.pct)), null)
-  }
-  add(L('频谱效率', 'Spectral Efficiency'), 'bit/s/Hz', groups.map((g) => capFx(g.effBpsHz, CAP_DEC.eff)), t ? capFx(t.effBpsHz, CAP_DEC.eff) : null)
-  add(L('结算带宽', 'Settled bandwidth'), u.bw.unit, groups.map((g) => B(g.billKHz)), t ? B(t.billKHz) : null)
-  if (anyPrice) {
-    add(L('单价', 'Unit price'), L('万元/MHz/年', '10k CNY/MHz/yr'), groups.map((g) => capFx(g.price, CAP_DEC.fee)), null)
-    add(L('年费', 'Annual fee'), L('万元/年', '10k CNY/yr'), groups.map((g) => capFx(g.feeWan, CAP_DEC.fee)), t ? capFx(t.feeWan, CAP_DEC.fee) : null)
-    add(L('单位容量成本', 'Cost per capacity'), L('万元/Mbit/s/年', '10k CNY/Mbit/s/yr'), groups.map((g) => capFx(g.unitCostWan, CAP_DEC.unitCost)), t ? capFx(t.unitCostWan, CAP_DEC.unitCost) : null)
+  if (pbw && groups.some(g => g.tpBwMHz > 0)) add(L('转发器带宽', 'Transponder BW'), 'MHz', 'tpBwMHz', 3)
+  add(L('载波数', 'Carriers'), '', 'n', 0, true)
+  add(L('容量', 'Capacity'), u.cap.unit, 'capKbps', CAP_DEC.cap, true, u.cap.f)
+  add(L('分配带宽', 'Allocated BW'), u.bw.unit, 'bwKHz', CAP_DEC.bw, true, u.bw.f)
+  if (pbwSum) add(L('功率等效带宽', 'Power BW'), u.bw.unit, 'pbwKHz', CAP_DEC.bw, false, u.bw.f)
+  if (groups.some(g => g.availBwKHz != null)) add(L('带宽占用率', 'Bandwidth Usage'), '%', 'bwPct', CAP_DEC.pct)
+  if (pbwSum && groups.some(g => g.availPwKHz != null)) add(L('功率占用率', 'Power Usage'), '%', 'pwPct', CAP_DEC.pct)
+  add(L('频谱效率', 'Spectral Efficiency'), 'bit/s/Hz', 'effBpsHz', CAP_DEC.eff, true)
+  add(L('结算带宽', 'Settled bandwidth'), u.bw.unit, 'billKHz', CAP_DEC.bw, true, u.bw.f)
+  if (groups.some(g => g.price != null)) {
+    add(L('单价', 'Unit price'), L('万元/MHz/年', '10k CNY/MHz/yr'), 'price', CAP_DEC.fee)
+    add(L('年费', 'Annual fee'), L('万元/年', '10k CNY/yr'), 'feeWan', CAP_DEC.fee, true)
+    add(L('单位容量成本', 'Cost per capacity'), L('万元/Mbit/s/年', '10k CNY/Mbit/s/yr'), 'unitCostWan', CAP_DEC.unitCost, true)
   }
   const c = model.counts
   const note = en
@@ -286,7 +328,7 @@ export function capReportBlock(model, { lang = 'zh', adaptive = false, noOf = nu
     note,
     head: [L('参数', 'Parameter'), ...groups.map((g) => g.name || '—'), ...(multi ? [L('合计', 'Total')] : [])],
     members,
-    rows
+    rows, rawRows
   }
 }
 

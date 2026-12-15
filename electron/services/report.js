@@ -5,103 +5,53 @@ const {
   HeadingLevel, WidthType, AlignmentType, BorderStyle
 } = require('docx')
 const ExcelJS = require('exceljs')
-const { numericReading } = require('./reportEngineering')
+const { numericReading, paginateEngineeringSheet, MAX_COLUMNS, matrixColumns, fitReferenceRows, writeReferenceHeader } = require('./reportEngineering')
 const adaptiveUnits = require('../../packages/core/utils/adaptiveUnits.js')
 // 列宽/行高自适应：各表的宽高常数按「常见内容」定，遇到长站名 / 长标签 / 英文导出会被截断，
 // 故写盘前整本过一遍，只把装不下的列与行放大到刚好装下（只增不减，版式不变）。
 const { autofitBook, maxLineUnits } = require('./reportAutofit')
 
-// 报告字段表：标签 / 结果键 / 单位
-const ROWS = [
-  ['—— 几何', null, ''],
-  ['仰角', 'elevationResult', '°'],
-  ['方位角', 'azimuthResult', '°'],
-  ['斜距', 'slantRangeResult', 'km'],
-  ['单向时延', 'linkDelayResult', 'ms'],
-  ['—— 上行链路', null, ''],
-  ['发信地球站 EIRP', 'stationEIRPResult', 'dBW'],
-  ['上行自由空间损耗', 'uplinkFSLResult', 'dB'],
-  ['上行降雨衰减 (P.618)', 'uplinkRainAttenuation', 'dB'],
-  ['上行大气气体吸收衰减', 'uplinkAtmosphericAttenuationResult', 'dB'],
-  ['上行云雾衰减', 'uplinkCloudAttenuation', 'dB'],
-  ['上行氧气吸收衰减', 'uplinkOxygenAttenuationResult', 'dB'],
-  ['上行水汽吸收衰减', 'uplinkWaterVapourAttenuationResult', 'dB'],
-  ['上行对流层闪烁衰落深度', 'uplinkScintillationResult', 'dB'],
-  ['上行总大气衰减', 'uplinkTotalAttenuationResult', 'dB'],
-  ['上行其他路径损耗', 'uplinkMiscLossResult', 'dB'],
-  ['上行总路径损耗', 'uplinkTotalPathLossResult', 'dB'],
-  ['上行天空噪声温度', 'uplinkSkyTemperatureResult', 'K'],
-  ['上行 C/(N+I)', 'uplinkCN', 'dB'],
-  ['—— 卫星', null, ''],
-  ['卫星饱和 EIRP', 'EIRPsResult', 'dBW'],
-  ['卫星接收 G/T', 'satelliteGTResult', 'dB/K'],
-  ['饱和功率通量密度 SFD', 'SFDsResult', 'dBW/m²'],
-  ['转发器带宽', 'transponderBandwidthResult', 'MHz'],
-  ['—— 下行链路', null, ''],
-  ['下行自由空间损耗', 'downlinkFSLResult', 'dB'],
-  ['下行降雨衰减 (P.618)', 'downlinkRainAttenuationResult', 'dB'],
-  ['下行大气气体吸收衰减', 'downlinkAtmosphericAttenuationResult', 'dB'],
-  ['下行云雾衰减', 'downlinkCloudAttenuation', 'dB'],
-  ['晴空接收系统 G/T', 'gOverTeResult', 'dB/K'],
-  ['下行氧气吸收衰减', 'downlinkOxygenAttenuationResult', 'dB'],
-  ['下行水汽吸收衰减', 'downlinkWaterVapourAttenuationResult', 'dB'],
-  ['下行对流层闪烁衰落深度', 'downlinkScintillationResult', 'dB'],
-  ['下行总大气衰减', 'downlinkTotalAttenuationResult', 'dB'],
-  ['下行其他路径损耗', 'downlinkMiscLossResult', 'dB'],
-  ['下行总路径损耗', 'downlinkTotalPathLossResult', 'dB'],
-  ['下行天空噪声温度', 'downlinkSkyTemperatureResult', 'K'],
-  ['工作点下行总大气衰减', 'downlinkAppliedAttenuationResult', 'dB'],
-  ['工作点接收系统 G/T 劣化量', 'appliedGtLossResult', 'dB'],
-  ['下行 C/(N+I)', 'downlinkCN', 'dB'],
-  ['—— 合成与余量', null, ''],
-  ['合成 C/(N+I)', 'carrierTotalCN', 'dB'],
-  ['门限 C/N', 'thresholdCN', 'dB'],
-  ['链路余量', 'linkmargin', 'dB'],
-  ['系统可用度', 'systemAvailabilityResult', '%'],
-  ['—— 通信参数', null, ''],
-  ['信息比特率', 'infoRateResult', 'kbit/s'],
-  ['调制方式', 'modulationResult', ''],
-  ['FEC 码率', 'fecResult', ''],
-  ['符号速率', 'symbolRateResult', 'kBd'],
-  ['频谱效率', 'spectralEfficiencyResult', 'bit/s/Hz']
-]
+const { prepareBudgetDetails, splitColumns, briefRows } = require('./reportBudget')
+const { resultNumber: rawResult } = require('../../packages/core/utils/budgetMetrics')
 
-function val(results, key) {
-  if (!key) return ''
-  const v = results && results[key]
-  return v === undefined || v === null || v === '-' ? '—' : String(v)
+function brief(payload) {
+  const { params = {}, meta = {} } = payload
+  const en = payload.lang === 'en'
+  return {
+    title: meta.title || (en ? 'Satellite Link Budget Report' : '卫星链路预算报告'),
+    sheet: en ? 'Link Budget' : '链路预算',
+    head: en ? ['Parameter', 'Value', 'Unit'] : ['环节', '数值', '单位'],
+    context: [(en ? 'Satellite ' : '卫星 ') + (params.satelliteName || '—'),
+      (en ? 'Band ' : '频段 ') + (params.frequencyBand || '—'),
+      new Date().toLocaleString(en ? 'en-US' : 'zh-CN')].join(' · '),
+    basis: (en ? 'Model ' : '模型 ') + 'ITU-R P.618 / P.676 / P.837 / P.838 / P.840 / P.839'
+  }
 }
 
-function cell(text, align, bold) {
-  return new TableCell({
-    width: { size: 33, type: WidthType.PERCENTAGE },
+function briefRow(values, header = false, section = false) {
+  return new TableRow({ tableHeader: header, cantSplit: true, children: values.map((value, i) => new TableCell({
+    width: { size: [62, 22, 16][i], type: WidthType.PERCENTAGE },
+    margins: { left: 70, right: 70 },
     children: [new Paragraph({
-      alignment: align === 'right' ? AlignmentType.RIGHT : AlignmentType.LEFT,
-      children: [new TextRun({ text: String(text), bold: !!bold, size: 20 })]
+      keepNext: header || section, alignment: i === 1 ? AlignmentType.RIGHT : AlignmentType.LEFT,
+      children: [new TextRun({ text: String(value ?? ''), bold: header || section, size: 20 })]
     })]
-  })
+  })) })
 }
 
 async function buildWord(payload) {
-  const { results = {}, params = {}, meta = {} } = payload
-  const header = new TableRow({ children: [cell('环节', 'left', true), cell('数值', 'right', true), cell('单位', 'left', true)] })
-  const body = ROWS.map(([label, key, unit]) => {
-    const isSection = key === null
-    return new TableRow({ children: [cell(label, 'left', isSection), cell(val(results, key), 'right'), cell(unit)] })
-  })
+  const b = brief(payload)
   const doc = new Document({
     styles: wordStyles(),
     sections: [{
       children: [
-        new Paragraph({ text: meta.title || '卫星链路预算报告', heading: HeadingLevel.HEADING_1 }),
-        new Paragraph({ children: [new TextRun({
-          text: `卫星：${params.satelliteName || '—'}    频段：${params.frequencyBand || '—'}    生成时间：${new Date().toLocaleString()}`,
-          size: 18, color: '666666'
-        })] }),
+        new Paragraph({ text: b.title, heading: HeadingLevel.HEADING_1 }),
+        new Paragraph({ children: [new TextRun({ text: b.context, size: 18, color: '666666' })] }),
         new Paragraph({ text: '' }),
-        new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows: [header, ...body] }),
+        new Table({ width: { size: 100, type: WidthType.PERCENTAGE },
+          rows: [briefRow(b.head, true), ...briefRows(payload).map((r) => briefRow([r.label, r.value, r.unit], false, r.section))] }),
         new Paragraph({ text: '' }),
-        new Paragraph({ children: [new TextRun({ text: '模型：ITU-R P.618 / P.676 / P.837 / P.838 / P.840 / P.839', size: 16, color: '999999' })] })
+        new Paragraph({ children: [new TextRun({ text: b.basis, size: 16, color: '999999' })] })
       ]
     }]
   })
@@ -109,27 +59,33 @@ async function buildWord(payload) {
 }
 
 async function buildExcel(payload) {
-  const { results = {}, params = {}, meta = {} } = payload
+  const b = brief(payload)
   const wb = new ExcelJS.Workbook()
-  const ws = wb.addWorksheet('链路预算')
+  const ws = wb.addWorksheet(b.sheet)
   ws.mergeCells('A1:C1')
-  ws.getCell('A1').value = meta.title || '卫星链路预算报告'
+  ws.getCell('A1').value = b.title
   ws.getCell('A1').font = { name: FNT, size: 14, bold: true }
-  ws.getCell('A2').value = `卫星 ${params.satelliteName || '—'} · 频段 ${params.frequencyBand || '—'} · ${new Date().toLocaleString()}`
+  ws.mergeCells('A2:C2')
+  ws.getCell('A2').value = b.context
   ws.addRow([])
-  const head = ws.addRow(['环节', '数值', '单位'])
-  head.font = { name: FNT, bold: true }
-  ROWS.forEach(([label, key, unit]) => {
-    const row = ws.addRow([label, val(results, key), unit])
-    row.font = { name: FNT, bold: key === null }
-  })
-  ws.columns = [{ width: 30 }, { width: 16 }, { width: 12 }]
-  autofitBook(wb)
+  ws.addRow(b.head).font = { name: FNT, bold: true }
+  ws._engineeringKeep = []
+  for (const r of briefRows(payload, { excel: true })) {
+    const row = ws.addRow([r.label, null, r.unit])
+    if (r.section) ws._engineeringKeep.push([row.number, row.number + 1])
+    else numericReading(row.getCell(2), r.value, r.raw)
+    row.font = { name: FNT, bold: !!r.section }
+  }
+  ws.columns = [{ width: 27 }, { width: 11 }, { width: 8 }]
+  fitReferenceRows(ws, 1)
+  ws.pageSetup = { ...ws.pageSetup, paperSize: 9, orientation: 'portrait', fitToWidth: 1, fitToHeight: 0,
+    printTitlesRow: '1:4', printArea: 'A1:C' + ws.rowCount }
+  paginateEngineeringSheet(ws)
   return applyBookFont(wb).xlsx.writeBuffer()
 }
 
 // ===== 链路预算工作台的表格件（供交付级报告复用）=====
-// 这一段维护三样东西：链路汇总的指标矩阵（summaryRows / adaptSummaryUnits，横表与纵表都由它转置而来）、
+// 这一段维护三样东西：链路汇总的指标矩阵（summaryRows / summaryMetrics，横表与纵表都由它转置而来）、
 // 瀑布段的三线表表体（writeSegmentBlocks，与屏幕「详细预算」同一份 segments），以及 NGSO / 再生式的
 // 「几何关系」STK 版式表。报告的装配在文件末尾的 buildReportWorkbook。
 // 标签中英文由 lang('zh'|'en') 控制；瀑布段的标签翻译在 packages/core 的 waterfallBuilder.js 的 WF_DICT
@@ -185,7 +141,7 @@ const STR = {
     laserDist: '星间距离 (km)', laserTxPower: '发射光功率 (dBm)', laserPrx: '接收光功率 (dBm)',
     laserPreq: '所需接收功率 (dBm)', laserDoppler: '相干多普勒 (GHz)', dataRate: '信息比特率 (kbit/s)',
     // 端到端（第四窗）汇总列头：链是一串节点，指标按「构成 → 段结算 → 链级性能 → 时延」四段排
-    e2eNodes: '节点数', e2eHops: '跳数', e2eSegs: '段数', e2eWeakest: '最弱段',
+    e2eNodes: '节点数', e2eHops: '跳数', e2eSegs: '段数', e2eWeakest: '最小余量段',
     e2eWeakCN: '最弱段 C/(N+I) (dB)', e2eMargin: '端到端余量 (dB)', e2eBer: '端到端 BER',
     e2eOutage: '年中断 (min)', e2ePropDelay: '传播时延 (ms)', e2eProcDelay: '处理时延 (ms)', e2eDelay: '端到端时延 (ms)',
     geo: {
@@ -233,7 +189,7 @@ const STR = {
     laserDist: 'Inter-Sat Range (km)', laserTxPower: 'Tx Optical Power (dBm)', laserPrx: 'Rx Optical Power (dBm)',
     laserPreq: 'Required Rx Power (dBm)', laserDoppler: 'Coherent Doppler (GHz)', dataRate: 'Information bit rate (kbit/s)',
     // End-to-end (fourth workbench) summary column heads
-    e2eNodes: 'Nodes', e2eHops: 'Hops', e2eSegs: 'Segments', e2eWeakest: 'Weakest Segment',
+    e2eNodes: 'Nodes', e2eHops: 'Hops', e2eSegs: 'Segments', e2eWeakest: 'Minimum-margin segment',
     e2eWeakCN: 'Weakest-Segment C/(N+I) (dB)', e2eMargin: 'End-to-End Margin (dB)', e2eBer: 'End-to-End BER',
     e2eOutage: 'Annual Outage (min)', e2ePropDelay: 'Propagation Delay (ms)', e2eProcDelay: 'Processing Delay (ms)', e2eDelay: 'End-to-End Delay (ms)',
     geo: {
@@ -345,12 +301,9 @@ function numOrText(v) {
   return Number.isFinite(n) && String(v).trim() !== '' ? n : v
 }
 
-// 单链路容量 kbps = 频谱效率 η(bps/Hz) × 载波带宽 B(kHz)——与工作台结果区「容量汇总」同口径
+// 速率直接取本载波的信息速率，避免以已舍入的频谱效率和带宽反算。
 function capKbpsOf(d) {
-  if (!d) return NaN
-  const bw = parseFloat(d.allocBandwidthResult)
-  const eta = parseFloat(d.spectralEfficiencyResult)
-  return (isFinite(bw) && isFinite(eta)) ? eta * bw : NaN
+  return rawResult(d, 'infoRateResult') ?? NaN
 }
 // 汇总块自适应单位（与工作台 UI 同规则）：容量 kbps→Mbps→Gbps；带宽 kHz→MHz→GHz
 function fmtCapText(kbps) {
@@ -367,9 +320,6 @@ function fmtBwText(khz) {
   if (n >= 1e3) return (n / 1e3).toFixed(3) + ' MHz'
   return n.toFixed(n >= 100 ? 1 : 3) + ' kHz'
 }
-
-// 容量列（Mbps）：η(bps/Hz)×B(kHz) → Mbps；无带宽/效率则 '—'
-const capMbpsCell = (l) => { const k = capKbpsOf(l.data); return isFinite(k) ? (k / 1000).toFixed(3) : '—' }
 
 // —— 汇总表头两行：标准 / 调制编码（四窗同列）——
 // 「标准」引擎不认识（选一条 MODCOD 只是把八个值整套填进表单，见 utils/modcodTables.js），故由各窗
@@ -405,117 +355,137 @@ function carrierIdRows(t, lang) {
   ]
 }
 
-// 再生式四体制各自的汇总参数行（按信号流向裁剪：只列该体制真正有值的指标，读表不见整列空白）。
-// 上行=功放/EIRP·上行C/N·上行可用度；下行=收信站G/T·下行C/N·卫星EIRP；星间微波=星间频率/距离·EIRP·G/T·星间C/N·互视；
-// 星间激光=光功率链 P_tx/P_rx/P_req·相干多普勒·互视（无载波带宽/门限C/N口径）。
-function regenSummaryRows(t, regenMode) {
-  const R = (label, key) => ({ label, get: (l) => val(l.data, key) })
-  if (regenMode === 'downlink') return [
-    R(t.satGtDn, 'gOverTeResult'), R(t.linkMargin, 'linkmargin'),
-    R(t.allocBw, 'allocBandwidthResult'), R(t.specEff, 'spectralEfficiencyResult'),
-    { label: t.capacity, get: capMbpsCell },
-    R(t.downCN, 'carrierTotalCN'), R(t.thresholdCN, 'thresholdCN'),
-    R(t.ebno, 'ebnoActualResult'), R(t.esno, 'esnoActualResult'),
-    R(t.psd, 'satellitePSDResult'), R(t.satEirpDn, 'EIRPsResult'),
-    R(t.availDown, 'systemAvailabilityResult')
+// 摘要与矩阵分别携带显示串和同单位未舍入值。新增派生项只从共享明细取数。
+const field = (label, key, digits) => ({ label, key, digits, raw: (l) => rawResult(l.data, key) })
+const detailRow = (l, id, group = 'availability') => l.segments?.find((s) => s.id === group)?.rows.find((r) => r.id === id)
+const fromDetail = (label, id, digits) => ({
+  label, key: id, digits, optional: true,
+  raw: (l) => detailRow(l, id)?.rawUp ?? detailRow(l, id)?.num ?? null
+})
+const capacityMetric = (t) => ({ label: t.capacity, digits: 3, raw: (l) => capKbpsOf(l.data) / 1000 })
+function regenSummaryRows(t, mode, lang) {
+  const en = lang === 'en'
+  const margin = field(t.linkMargin, 'linkmargin', 2)
+  if (mode === 'laser') return [
+    field(t.laserDist, 'laserDistResult'), field(t.laserTxPower, 'laserTxPowerResult'),
+    field(t.laserPrx, 'laserPrxResult', 2), field(t.laserPreq, 'laserPreqResult', 2), margin,
+    field(t.laserDoppler, 'laserDopplerResult'), fromDetail(t.islVis, 'islVisibleFracResult')
   ]
-  if (regenMode === 'isl') return [
-    R(t.islFreq, 'islRfFreqResult'), R(t.islDist, 'islRfDistResult'),
-    R(t.islTxEirp, 'islRfEirpResult'), R(t.islRxGt, 'islRfGtResult'),
-    R(t.linkMargin, 'linkmargin'), R(t.allocBw, 'allocBandwidthResult'),
-    R(t.specEff, 'spectralEfficiencyResult'), { label: t.capacity, get: capMbpsCell },
-    R(t.islCN, 'carrierTotalCN'), R(t.thresholdCN, 'thresholdCN'),
-    R(t.ebno, 'ebnoActualResult'), R(t.esno, 'esnoActualResult'),
-    R(t.islVis, 'islVisibleFracResult'), R(t.availSys, 'systemAvailabilityResult')
-  ]
-  if (regenMode === 'laser') return [
-    R(t.laserDist, 'laserDistResult'), R(t.laserTxPower, 'laserTxPowerResult'),
-    R(t.laserPrx, 'laserPrxResult'), R(t.laserPreq, 'laserPreqResult'),
-    R(t.linkMargin, 'linkmargin'), R(t.laserDoppler, 'laserDopplerResult'),
-    R(t.islVis, 'islVisibleFracResult'), R(t.availSys, 'systemAvailabilityResult')
-  ]
-  // 默认：再生式上行
-  return [
-    R(t.paRecW, 'paRecommendation'), R(t.paRecDbw, 'paRecommendationdBResult'),
-    R(t.paActW, 'selectedPowerWResult'), R(t.linkMargin, 'linkmargin'),
-    R(t.allocBw, 'allocBandwidthResult'), R(t.specEff, 'spectralEfficiencyResult'),
-    { label: t.capacity, get: capMbpsCell },
-    R(t.upCN, 'carrierTotalCN'), R(t.thresholdCN, 'thresholdCN'),
-    R(t.ebno, 'ebnoActualResult'), R(t.esno, 'esnoActualResult'),
-    R(t.psd, 'stationPSDResult'), R(t.availUp, 'systemAvailabilityResult')
-  ]
-}
-
-// 端到端（第四窗）的汇总参数行。一条链是一串节点，没有「上行/下行」两侧可列，故整套另开：
-// 构成（节点/跳/段）→ 载波（速率/带宽/效率）→ 段结算（最弱段与其 C/(N+I)、门限、余量）→
-// 链级性能（可用度、年中断、端到端 BER）→ 时延（传播 / 处理 / 合计）。
-// ★ 不列「功率占用 / 带宽占用 / 功放建议」：占比是某一颗透明星的资源账，链上有几颗星就有几份，
-//   取其一或取最大都是编出来的链级指标（见 linkChain.js 出参处的同一条注记）；功放建议属于反算，
-//   端到端只有正向递推。逐颗星的占用在详情表的「透明转发器占用」段里各归各位。
-function e2eSummaryRows(t) {
-  const R = (label, key) => ({ label, get: (l) => val(l.data, key) })
-  return [
-    R(t.e2eNodes, 'nodeCount'), R(t.e2eHops, 'hopCount'), R(t.e2eSegs, 'segmentCount'),
-    R(t.dataRate, 'infoRateResult'), R(t.allocBw, 'allocBandwidthResult'), R(t.specEff, 'spectralEfficiencyResult'),
-    R(t.e2eWeakest, 'weakestSegment'), R(t.e2eWeakCN, 'carrierTotalCN'), R(t.thresholdCN, 'thresholdCN'),
-    R(t.e2eMargin, 'e2eMarginResult'),
-    R(t.avail, 'systemAvailabilityResult'), R(t.e2eOutage, 'interruptionMinutes'), R(t.e2eBer, 'e2eBerResult'),
-    R(t.e2ePropDelay, 'propDelayResult'), R(t.e2eProcDelay, 'procDelayResult'), R(t.e2eDelay, 'e2eDelayResult')
-  ]
-}
-
-// 链路汇总的"参数行"：矩阵显示全部指标 ∪ 结果卡片全部字段。每行一个参数，纵向排列——
-// 这样每条链路占一整列，从上往下读完一列就是这条链路的完整结果，跟下面单链路详细计算结果表
-// （参数纵向列在左、数值在右）是同一种阅读方式，多条链路时天然变成左右并排的对比表。
-function summaryRows(t, orbitType, regenMode, lang) {
-  // 头两行「标准 / 调制编码」四窗同列；再生式星间激光是光功率链、引擎不看调制，这两行整个不出
-  const head = (orbitType === 'REGEN' && regenMode === 'laser') ? [] : carrierIdRows(t, lang)
-  // 端到端：链级指标另成一套（见 e2eSummaryRows）
-  if (orbitType === 'E2E') return head.concat(e2eSummaryRows(t))
-  // 再生式四体制各自裁剪汇总列（按信号流向只列有效指标，避免上/下/星间口径混列的整列空白）
-  if (orbitType === 'REGEN') return head.concat(regenSummaryRows(t, regenMode))
-  // 再生式上下行解耦：系统可用度 = 上行可用度，汇总列头据此改标（GEO/NGSO 仍为联合系统可用度）
-  const availLabel = orbitType === 'REGEN' ? t.availUp : t.avail
-  return head.concat([
-    { label: t.paRecW, get: (l) => val(l.data, 'paRecommendation') },
-    { label: t.paRecDbw, get: (l) => val(l.data, 'paRecommendationdBResult') },
-    { label: t.paActW, get: (l) => val(l.data, 'selectedPowerWResult') },
-    { label: t.linkMargin, get: (l) => val(l.data, 'linkmargin') },
-    { label: t.allocBw, get: (l) => val(l.data, 'allocBandwidthResult') },
-    { label: t.powerBw, get: (l) => val(l.data, 'PowerBWResult') },
-    { label: t.specEff, get: (l) => val(l.data, 'spectralEfficiencyResult') },
-    { label: t.capacity, get: (l) => { const k = capKbpsOf(l.data); return isFinite(k) ? (k / 1000).toFixed(3) : '—' } },
-    { label: t.bwUsage, get: (l) => val(l.data, 'bandwidthUsageRatio') },
-    { label: t.pwUsage, get: (l) => val(l.data, 'powerUsageRatio') },
-    { label: t.upCN, get: (l) => val(l.data, 'uplinkCN') },
-    { label: t.downCN, get: (l) => val(l.data, 'downlinkCN') },
-    { label: t.totalCN, get: (l) => val(l.data, 'carrierTotalCN') },
-    { label: t.thresholdCN, get: (l) => val(l.data, 'thresholdCN') },
-    { label: t.ebno, get: (l) => val(l.data, 'ebnoActualResult') },
-    { label: t.esno, get: (l) => val(l.data, 'esnoActualResult') },
-    { label: t.psd, get: (l) => val(l.data, 'satellitePSDResult') },
-    { label: availLabel, get: (l) => val(l.data, 'systemAvailabilityResult') }
-  ])
-}
-// 汇总表显示单位自适应（与 UI 结果列同规则）：从行标签尾部 '(单位)' 识别可缩放量，
-// 每个指标行跨全部链路共选一个档位（W→mW、kHz→MHz/GHz、整行<0dBW→dBm），
-// 重写标签单位并包裹取值函数（数值换算、'—'/文本原样）。
-// adaptive＝屏幕上那次导出的「单位」档（model.adaptUnits，出厂锁定）：锁定时整段不做，
-// 报告里的单位就是引擎基准单位，与屏幕上核对的那张表逐格对得上。
-function adaptSummaryUnits(rows, links, adaptive) {
-  if (!adaptive) return
-  for (const row of rows) {
-    if (row.text) continue
-    const m = /^(.*)\((\S+)\)\s*$/.exec(row.label || '')
-    if (!m) continue
-    const p = adaptiveUnits.pickColumn(links.map((l) => parseFloat(row.get(l))), m[2], true)
-    if (!p) continue
-    const g = row.get
-    row.get = (l) => { const v = g(l); const n = parseFloat(v); return isFinite(n) ? Number(adaptiveUnits.fmtScaled(p.conv(n))) : v }
-    row.label = m[1] + '(' + p.unit + ')'
+  const radio = [margin, field(t.allocBw, 'allocBandwidthResult'), field(t.specEff, 'spectralEfficiencyResult'),
+    capacityMetric(t), field(t.thresholdCN, 'thresholdCN', 4), field(t.ebno, 'ebnoActualResult', 2), field(t.esno, 'esnoActualResult', 4)]
+  if (mode === 'isl') {
+    const hasCI = (l) => rawResult(l.data, 'islCIResult') !== null
+    const withNoise = radio.flatMap((r) => {
+      if (r.key !== 'ebnoActualResult' && r.key !== 'esnoActualResult') return [r]
+      return [{ ...r, label: r.key === 'ebnoActualResult' ? 'Eb/N₀ (dB)' : 'Es/N₀ (dB)', optional: true, raw: (l) => hasCI(l) ? null : r.raw(l) },
+        { ...r, optional: true, raw: (l) => hasCI(l) ? r.raw(l) : null }]
+    })
+    return [
+      field(t.islFreq, 'islRfFreqResult'), field(t.islDist, 'islRfDistResult'),
+      field(t.islTxEirp, 'islRfEirpResult'), field(t.islRxGt, 'islRfGtResult'),
+      { label: en ? 'ISL C/N (dB)' : '星间 C/N (dB)', key: 'carrierTotalCN', optional: true, digits: 4,
+        raw: (l) => hasCI(l) ? rawResult(l.data, 'islPerHopThermalCNResult') : rawResult(l.data, 'carrierTotalCN') },
+      { label: t.islCN, key: 'carrierTotalCN', optional: true, digits: 4, raw: (l) => hasCI(l) ? rawResult(l.data, 'carrierTotalCN') : null },
+      ...withNoise, fromDetail(t.islVis, 'islVisibleFracResult')
+    ]
   }
+  if (mode === 'downlink') return [
+    field(t.satGtDn, 'gOverTeResult'), field(t.downCN, 'carrierTotalCN', 4), ...radio,
+    field(t.psd, 'satellitePSDResult'), field(t.satEirpDn, 'EIRPsResult')
+  ]
+  return [field(t.paRecW, 'paRecommendation', 2), field(t.paRecDbw, 'paRecommendationdBResult', 2),
+    field(t.paActW, 'selectedPowerWResult', 2), field(t.upCN, 'carrierTotalCN', 4), ...radio,
+    field(en ? 'Uplink EIRP spectral density (dBW/Hz)' : '上行 EIRP 谱密度 (dBW/Hz)', 'stationPSDResult')]
 }
 
+function e2eSummaryRows(t, lang) {
+  const en = lang === 'en'
+  // 门限和实收量必须属于同一最小余量段。光学段的实际所需光功率已含实现损失。
+  const weakest = (l) => l.data.segments?.find((s) => s.weakest || s.no === l.data.weakestSegment)
+  const weak = (label, key, optical) => ({ label, key, optional: true, digits: 2, raw: (l) => {
+    const segment = weakest(l)
+    return !!segment?.laser === optical ? rawResult(segment, key) : null
+  } })
+  return [
+    field(t.e2eNodes, 'nodeCount'), field(t.e2eHops, 'hopCount'), field(t.e2eSegs, 'segmentCount'),
+    field(t.dataRate, 'infoRateResult'), field(t.allocBw, 'allocBandwidthResult'), field(t.specEff, 'spectralEfficiencyResult'),
+    field(t.e2eWeakest, 'weakestSegment'),
+    { ...field(t.e2eWeakCN, 'carrierTotalCN', 2), optional: true, raw: (l) => weakest(l)?.laser ? null : rawResult(l.data, 'carrierTotalCN') },
+    { ...field(t.thresholdCN, 'thresholdCN', 2), optional: true, raw: (l) => weakest(l)?.laser ? null : rawResult(l.data, 'thresholdCN') },
+    weak(en ? 'Effective threshold (dB)' : '有效门限 (dB)', 'thresholdEffResult', false),
+    weak(t.laserPrx, 'prxResult', true), weak(en ? 'Required optical power incl. loss (dBm)' : '实际所需光功率 (dBm)', 'preqEffResult', true),
+    { label: en ? 'Implementation loss (dB)' : '实现损失 (dB)', optional: true, digits: 2, raw: (l) => rawResult(weakest(l), 'demodLossResult') },
+    field(t.e2eMargin, 'e2eMarginResult', 2), field(t.avail, 'systemAvailabilityResult', 5),
+    fromDetail(t.e2eOutage, 'interruptionMinutes'),
+    { label: en ? 'End-to-end design BER' : '端到端设计 BER', get: (l) => detailRow(l, 'e2eBerResult', 'performance')?.up ?? '—', text: true, optional: true },
+    field(t.e2ePropDelay, 'propDelayResult', 3), field(t.e2eProcDelay, 'procDelayResult', 3), field(t.e2eDelay, 'e2eDelayResult', 3)
+  ]
+}
+
+function summaryRows(t, orbitType, mode, lang) {
+  const en = lang === 'en', regen = orbitType === 'REGEN'
+  const rows = regen && mode === 'laser' ? [] : carrierIdRows(t, lang)
+  if (orbitType === 'E2E') return rows.concat(e2eSummaryRows(t, lang))
+  if (regen) rows.push(...regenSummaryRows(t, mode, lang))
+  else rows.push(
+    field(t.paRecW, 'paRecommendation', 2), field(t.totalCN, 'carrierTotalCN', 4),
+    field(t.thresholdCN, 'thresholdCN', 4), field(t.linkMargin, 'linkmargin', 2),
+    field(t.pwUsage, 'powerUsageRatio', 2), field(t.bwUsage, 'bandwidthUsageRatio', 2),
+    field(t.paRecDbw, 'paRecommendationdBResult', 2), field(t.paActW, 'selectedPowerWResult', 2),
+    field(t.allocBw, 'allocBandwidthResult'), field(t.powerBw, 'PowerBWResult'),
+    field(t.specEff, 'spectralEfficiencyResult'), capacityMetric(t),
+    field(t.upCN, 'uplinkCN', 4),
+    { ...field(en ? 'Uplink C/(N+I) incl. ISL (dB)' : '上行 C/(N+I)（含 ISL） (dB)', 'uplinkWithIslCN', 4),
+      optional: true, raw: (l) => rawResult(l.data, 'islHopsResult') > 0 ? rawResult(l.data, 'uplinkWithIslCN') : null },
+    field(t.downCN, 'downlinkCN', 4), field(t.ebno, 'ebnoActualResult', 2), field(t.esno, 'esnoActualResult', 4),
+    field(t.psd, 'satellitePSDResult')
+  )
+  const single = (l) => !!detailRow(l, 'visibilityPct')
+  const avail = regen && mode === 'uplink' ? t.availUp : regen && mode === 'downlink' ? t.availDown : t.avail
+  rows.push(
+    { label: avail, key: 'systemAvailabilityResult', optional: true, digits: 5, raw: (l) => single(l) || String(l.data.islManualGeomResult) === '1'
+      ? null : rawResult(l.data, 'systemAvailabilityResult') },
+    fromDetail(en ? 'Visibility (%)' : '可见率 (%)', 'visibilityPct', 5),
+    fromDetail(en ? 'Propagation availability while visible (%)' : '可见期传播可用度 (%)', 'visibleAvailability', 5),
+    { label: en ? 'Estimated annual availability (%)' : '全年估计可用度 (%)', key: 'systemAvailabilityResult', optional: true, digits: 5,
+      raw: (l) => single(l) ? rawResult(l.data, 'systemAvailabilityResult') : null },
+    fromDetail(t.e2eOutage, 'interruptionMinutes'),
+    { label: en ? 'One-way propagation delay (ms)' : '单程传播时延 (ms)', key: 'linkDelayResult', digits: 3, optional: true,
+      raw: (l) => rawResult(l.data, 'linkDelayResult') }
+  )
+  return rows
+}
+
+const focusKeys = new Set(['carrierTotalCN', 'thresholdCN', 'powerUsageRatio', 'bandwidthUsageRatio',
+  'systemAvailabilityResult', 'interruptionMinutes', 'linkDelayResult', 'laserPrxResult', 'laserPreqResult',
+  'weakestSegment', 'thresholdEffResult', 'prxResult', 'preqEffResult', 'propDelayResult'])
+function summaryMetrics(rows, links, adaptive) {
+  const metrics = []
+  for (const row of rows) {
+    const valid = (l) => !!l?.data && !l.error
+    if (row.text) {
+      const values = links.map((l) => valid(l) ? row.get(l) : '—')
+      if (!row.optional || values.some((v) => v !== '—')) metrics.push({ label: row.label, values })
+      continue
+    }
+    const raw = links.map((l) => valid(l) ? row.raw(l) : null)
+    const numbers = raw.filter(Number.isFinite)
+    if (row.optional && !numbers.length) continue
+    const m = /^(.*)\((\S+)\)\s*$/.exec(row.label)
+    const scale = m && adaptiveUnits.pickColumn(numbers, m[2], adaptive)
+    const label = scale ? m[1] + '(' + scale.unit + ')' : row.label
+    const rawValues = raw.map((v) => Number.isFinite(v) ? (scale ? scale.conv(v) : v) : null)
+    const values = rawValues.map((v) => {
+      if (v === null) return '—'
+      if (scale) return Math.abs(v) < 0.001 ? String(+v.toPrecision(5)) : adaptiveUnits.fmtScaled(v)
+      if (row.key === 'interruptionMinutes' && Math.abs(v) < 1 || row.digits === 5 && v > 99.999 && v < 100) return v.toFixed(7)
+      if (row.digits != null) return v.toFixed(row.digits)
+      return String(Math.abs(v) < 0.001 ? +v.toPrecision(5) : +v.toFixed(4))
+    })
+    metrics.push({ key: row.key, label, values, rawValues, focus: focusKeys.has(row.key) })
+  }
+  return metrics
+}
 // 瀑布段渲染辅助（与小程序 exportLinkBudget 同口径：黑白三线表）
 // 列头：段自带 heads（工况对照「晴空 / 降雨」、端到端逐段汇总「C/(N+I) / 段余量」，builder 已按语言出字）优先，
 // 长度对不上列数才按列数取「上行 / 下行 / 合计」——与屏幕 WaterfallTable.headsOf、Word segTable 同一判据
@@ -1167,7 +1137,7 @@ function buildRegenGeometrySheet(wb, links, params, meta, lang, regenMode) {
 // 主进程在此补一段 summary（链路汇总的横表与纵表所共用的指标矩阵、容量统计），随后两条渲染路径
 // 共吃这一份模型：本文件出 .xlsx，src/report/* + printToPDF 出 .pdf。
 // summary 由主进程补而不是渲染端自己算——那几张表的列定义、单位自适应与中英译法早已在本文件
-// 维护着（summaryRows / adaptSummaryUnits / STR），往渲染端镜像一份必然漂移。
+// 维护着（summaryRows / summaryMetrics / STR），往渲染端镜像一份必然漂移。
 //
 // 版式照《技术文档标准模板.docx》：全篇三线表（顶/底 1.5pt、栏目线 0.75pt，无竖线、无底纹），
 // 西文与数字 Times New Roman、中文正文宋体、中文标题与题注黑体，表题在表上方、图题在图下方；
@@ -1194,6 +1164,7 @@ function sectionsOf(model) {
 }
 
 function enrichReportModel(model) {
+  prepareBudgetDetails(model)
   const lang = model.lang === 'en' ? 'en' : 'zh'
   const t = strFor(lang)
   const links = model.links || []
@@ -1210,7 +1181,7 @@ function enrichReportModel(model) {
   if (Array.isArray(model.capacity)) {
     const capAt = (i) => {
       const b = model.capacity[i]
-      return (b && Array.isArray(b.rows) && b.rows.length) ? { note: b.note || '', head: Array.isArray(b.head) ? b.head : [], rows: b.rows } : null
+      return (b && Array.isArray(b.rows) && b.rows.length) ? { note: b.note || '', head: Array.isArray(b.head) ? b.head : [], rows: b.rows, rawRows: b.rawRows } : null
     }
     const put = (sum, cap) => { sum.cap = cap; sum.stats = []; sum.statsTitle = '' }
     if (secs) secs.forEach((s, i) => put(s.summary, capAt(i)))
@@ -1231,40 +1202,35 @@ function summarize(links, orbitType, regenMode, t, lang, adaptive) {
   // 3GPP NTN 的门限口径叫 SNR（每资源元素信噪比），与 Es/N₀ 是同一个数、同一个字段。
   // 整份报告里【每一条】链路都是 3GPP 载波时，这一行改用 SNR 这个名字；只要还混着 DVB 链路就仍写
   // Es/N₀ —— 两者数值相同，而 Es/N₀ 是跨体制都成立的那个名字，混排时用它才不会误导。
-  const allSnr = links.length > 0 && links.every((l) => l.data && l.data.snrThresholdEffResult)
-  if (allSnr) for (const r of rows) if (r.label === t.esno) r.label = t.snr
-  adaptSummaryUnits(rows, links, adaptive)
-  const metrics = rows.map((r) => ({ label: r.label, values: links.map((l) => r.get(l)) }))
-
   const done = links.filter((l) => l.data && !l.error)
+  const allSnr = done.length > 0 && done.every((l) => rawResult(l.data, 'snrThresholdEffResult') !== null)
+  if (allSnr) for (const r of rows) if (r.key === 'esnoActualResult') r.label = t.snr
+  const metrics = summaryMetrics(rows, links, adaptive)
+
   const stats = []
   // 端到端：只出「总容量」= Σ 各链业务信息速率。业务速率在一条链上全程守恒（再生节点解调重调后
   // 速率不变），求和是实打实的服务总量；而带宽/功率占用逐段各不相同（各段体制可换、各透明星各占各的），
   // 加不出一个链级的数——不编造，那两行整体不出（口径同 linkChain.js「不出链级功率/带宽占比」）。
   if (orbitType === 'E2E') {
     if (done.length) {
-      let capKbps = 0
-      for (const l of done) { const k = parseFloat(l.data.infoRateResult); if (isFinite(k)) capKbps += k }
-      stats.push({ label: t.totalCap, value: fmtCapText(capKbps) })
+      const rates = done.map((l) => capKbpsOf(l.data))
+      if (rates.every(Number.isFinite)) stats.push({ label: t.totalCap, value: fmtCapText(rates.reduce((a, b) => a + b, 0)) })
     }
   } else if (done.length && regenMode !== 'laser') {
-    let bwKHz = 0, capKbps = 0, pbwKHz = 0, pbwN = 0
+    let bwKHz = 0, capKbps = 0, pbwKHz = 0
     for (const l of done) {
-      const bw = parseFloat(l.data.allocBandwidthResult)
-      if (isFinite(bw)) bwKHz += bw
-      const k = capKbpsOf(l.data)
-      if (isFinite(k)) capKbps += k
+      bwKHz += rawResult(l.data, 'allocBandwidthResult') ?? NaN
+      capKbps += capKbpsOf(l.data)
       // 功率带宽 = 功率占用 × 转发器带宽（kHz）。再生式排除在外：星上解调再调制、转发器不参与，
       // 其结果里的 PowerBWResult 是弯管引擎按占位转发器参数透传出来的（见 linkCalculatorRegen.js 文件头），
       // 与 regenSummaryRows 四体制都不列功率带宽、工作台再生式窗口不出该项同一口径。
-      const pbw = orbitType === 'REGEN' ? NaN : parseFloat(l.data.PowerBWResult)
-      if (isFinite(pbw)) { pbwKHz += pbw; pbwN++ }
+      pbwKHz += orbitType === 'REGEN' ? NaN : rawResult(l.data, 'PowerBWResult') ?? NaN
     }
-    stats.push({ label: t.totalCap, value: fmtCapText(capKbps) })
-    stats.push({ label: t.totalBw, value: fmtBwText(bwKHz) })
+    if (Number.isFinite(capKbps)) stats.push({ label: t.totalCap, value: fmtCapText(capKbps) })
+    if (Number.isFinite(bwKHz)) stats.push({ label: t.totalBw, value: fmtBwText(bwKHz) })
     // 总功率带宽：转发器资源占用的另一维，与总带宽并列（口径同工作台「容量汇总」）
-    if (pbwN) stats.push({ label: t.totalPbw, value: fmtBwText(pbwKHz) })
-    stats.push({ label: t.avgEff, value: bwKHz > 0 ? (capKbps / bwKHz).toFixed(3) + ' bit/s/Hz' : '—' })
+    if (Number.isFinite(pbwKHz)) stats.push({ label: t.totalPbw, value: fmtBwText(pbwKHz) })
+    if (bwKHz > 0 && Number.isFinite(capKbps)) stats.push({ label: t.avgEff, value: (capKbps / bwKHz).toFixed(3) + ' bit/s/Hz' })
   }
   return {
     metrics,
@@ -1389,6 +1355,34 @@ function placeImage(wb, ws, dataUrl, atRow, dispW) {
   const id = wb.addImage({ base64: dataUrl, extension: 'png' })
   ws.addImage(id, { tl: { col: 0.15, row: atRow - 0.85 }, ext: { width: w, height: h } })
   return Math.ceil(h / XLS_ROW_PX) + 1
+}
+
+// Keep each selected workbench figure and its caption below the matrix that
+// owns the link. Explicit row heights reserve actual space for Excel drawings.
+function matrixFigures(wb, ws, links, model, start, end) {
+  const en = model.lang === 'en'
+  const available = ws.columns.reduce((sum, col) => sum + col.width * 7, 0) - 12
+  let r = start
+  for (const link of links) {
+    if (link.error || !link.data) continue
+    for (const [i, figure] of (link.figures || []).entries()) {
+      const size = figure?.dataUrl && pngSizeOf(figure.dataUrl)
+      if (!size) continue
+      const width = Math.floor(Math.min(600, available, size.w * 340 / size.h))
+      const count = placeImage(wb, ws, figure.dataUrl, r, width)
+      if (!count) continue
+      for (let j = 0; j < count; j++) ws.getRow(r + j).height = XLS_ROW_PX * .75
+      const at = r + count
+      ws.mergeCells(at, 1, at, end)
+      const cell = ws.getCell(at, 1)
+      cell.value = (en ? 'Figure ' : '图 ') + link.no + '-' + (i + 1) + '  ' + (figure.title || '')
+      cell.font = { name: '宋体', size: 10, bold: true }
+      cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true }
+      ws.getRow(at).height = 18
+      ws._engineeringKeep.push([r, at])
+      r = at + 1
+    }
+  }
 }
 
 // —— 左侧自定义 logo ——
@@ -1829,14 +1823,17 @@ function sheetNameFor(link, used) {
 function addReportOverviewSheet(wb, model) {
   const en = model.lang === 'en', L = model.t || {}, doc = model.doc || {}
   const ws = wb.addWorksheet(en ? 'Overview' : '总览', { views: [{ showGridLines: false, state: 'frozen', ySplit: 5 }] })
-  const last = 10, rule = { style: 'thin', color: { argb: 'FF000000' } }
-  ws.columns = [{ width: 32.25 }, { width: 8.875 }, ...Array.from({ length: 8 }, () => ({ width: 9.125 }))]
-  ws._referenceFrame = true; ws._referenceLast = last
-  ws._referenceHeadings = new Set(); ws._referenceTableHeads = new Set(); ws._engineeringKeep = []
-  const put = (r, c, value, heading = false) => {
+  const rule = { style: 'thin', color: { argb: 'FF000000' } }
+  const sections = sectionsOf(model)
+  const sla = model.hasSla ? require('./reportCompact').buildCompactReport({ ...model, kind: 'sla' }, { excel: true }).tables : []
+  const last = Math.max(3, ...sla.map(t => t.head.length), ...sections.map(s => Math.max(
+    Math.min(4, s.links.length) + 2, Math.min(MAX_COLUMNS, s.summary.cap?.head?.length || 0))))
+  matrixColumns(ws, last)
+  ws._referenceHeadings = new Set(); ws._engineeringKeep = []
+  const put = (r, c, value, heading = false, raw) => {
     const cell = ws.getCell(r, c)
     if (value === null || value === undefined || value === '') cell.value = null
-    else numericReading(cell, value)
+    else numericReading(cell, value, raw)
     cell.font = { name: heading ? '仿宋_GB2312' : '宋体', size: heading ? 12 : 10,
       bold: heading, color: { argb: heading ? 'FF000080' : 'FF000000' }, ...(heading ? { underline: true } : {}) }
     cell.alignment = { horizontal: c === 1 ? 'left' : 'right', vertical: 'middle', wrapText: false }
@@ -1855,58 +1852,48 @@ function addReportOverviewSheet(wb, model) {
     put(r, 1, title, true); ws._referenceHeadings.add(r)
     ws.getRow(r++).height = 17.25
   }
-  const table = (head, rows, groups = [], gap = false) => {
+  const table = (head, rows, groups = [], gap = false, rawRows = [], numberRow) => {
     if (!head.length || !rows.length) return
-    const start = headingStart === null ? r : headingStart, header = r
+    const start = headingStart === null ? r : headingStart
     headingStart = null
-    ws._referenceTableHeads.add(r)
-    head.forEach((label, i) => {
-      const cell = put(r, i + 1, label)
-      cell.font = { name: '宋体', size: 10, bold: true, color: { argb: 'FF000000' } }
-      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }
-      cell.border = { top: rule, bottom: rule, ...(i ? { left: rule } : {}) }
-    })
-    ws.getRow(r++).height = 12.95
+    r = writeReferenceHeader(ws, r, head, numberRow)
+    const header = r - 1
     rows.forEach((values, ri) => {
       values.forEach((value, ci) => {
         if (gap && ci === 1) return
-        const cell = put(r, ci + 1, value)
+        const cell = put(r, ci + 1, value, false, rawRows[ri]?.[ci])
         if (groups[ri]) cell.font = { name: '仿宋_GB2312', size: 10, bold: true, underline: true }
         if (ci) cell.border = { left: rule, ...(ci < head.length - 1 ? { right: rule } : {}) }
       })
       ws.getRow(r++).height = 12.95
     })
     head.forEach((_, ci) => { const cell = ws.getCell(r - 1, ci + 1); cell.border = { ...cell.border, bottom: rule } })
-    ws._engineeringKeep.push([start, rows.length <= 10 ? r - 1 : Math.min(r - 1, header + 2)])
+    ws._engineeringKeep.push([start, rows.length <= 30 ? r - 1 : Math.min(r - 1, header + 2)])
     if (rows.length > 10) ws._engineeringKeep.push([r - 3, r - 1])
     r++
   }
   heading(en ? 'Key link results' : '链路主要结果')
-  for (const section of sectionsOf(model)) {
+  for (const section of sections) {
     if (section.title) heading(section.title)
     const metrics = section.summary.metrics || []
     // Match Word's four-link batches, including failed/unavailable columns.
     for (let from = 0; from < section.links.length; from += 4) {
       const part = section.links.slice(from, from + 4)
       if (metrics.length) table([L.param || (en ? 'Parameter' : '参数'), '', ...part.map((l) => '#' + l.no)],
-        metrics.map((metric) => [metric.label, '', ...metric.values.slice(from, from + part.length)]), [], true)
+        metrics.map((metric) => [metric.label, '', ...metric.values.slice(from, from + part.length)]), [], true,
+        metrics.map((metric) => [null, null, ...(metric.rawValues || []).slice(from, from + part.length)]))
     }
     const cap = section.summary.cap
     if (cap?.head?.length && cap.rows?.length) {
       heading(L.capacity || (en ? 'Capacity' : '容量汇总'))
-      if (cap.head.length === 1) table(cap.head, cap.rows)
-      // Wide resource tables continue vertically without omitting any column.
-      for (let from = 1; from < cap.head.length; from += last - 1) {
-        table([cap.head[0], ...cap.head.slice(from, from + last - 1)],
-          cap.rows.map((row) => [row[0], ...row.slice(from, from + last - 1)]))
-      }
+      for (const part of splitColumns(cap, last - 1)) table(part.head, part.rows, [], false, part.rawRows)
+    } else if (section.summary.stats?.length) {
+      heading(L.capacity || (en ? 'Capacity' : '容量汇总'))
+      table([L.param, L.value], section.summary.stats.map((row) => [row.label, row.value]))
     }
   }
-  if (model.hasSla) {
-    const { buildCompactReport } = require('./reportCompact')
-    for (const block of buildCompactReport({ ...model, kind: 'sla' }).tables) {
-      heading(block.title); table(block.head, block.rows, block.groupRows)
-    }
+  for (const block of sla) {
+    heading(block.title); table(block.head, block.rows, block.groupRows, false, block.rawRows, block.numberRow)
   }
   return ws
 }
@@ -1914,13 +1901,9 @@ function addReportOverviewSheet(wb, model) {
 async function buildReportWorkbook(model) {
   const { addEngineeringMatrices, finishEngineeringWorkbook } = require('./reportEngineering')
   const lang = model.lang === 'en' ? 'en' : 'zh'
-  const t = strFor(lang)
-  const L = model.t || {}
-  const links = model.links || []
-  // 几何关系表按「全链路稳定序号」引用链路，与清单/详情表的 #N 同号
-  links.forEach((l, i) => { if (!l.no) l.no = i + 1; l.coord = '#' + l.no })
-  const used = {}
-  links.forEach((l) => { l.sheetName = sheetNameFor(l, used) })
+  // 旧快照可能没有链路编号。只补齐导出副本，保留各节的全局编号。
+  const links = (model.links || []).map((link, i) => link.no ? link : { ...link, no: i + 1 })
+  model = { ...model, links }
 
   const wb = new ExcelJS.Workbook()
   wb.creator = (model.doc && model.doc.org) || (lang === 'en' ? 'Satellite Link Budget Workbench' : '卫星链路预算工作台')
@@ -1929,7 +1912,7 @@ async function buildReportWorkbook(model) {
 
   addReportOverviewSheet(wb, model)
   // Keep the supplied Link_result engineering matrices as the detailed view.
-  addEngineeringMatrices(wb, model)
+  addEngineeringMatrices(wb, model, { matrixFigures })
   finishEngineeringWorkbook(wb, model)
   // logo 使用上传文件的实际比例，贴在参考模板左上角。
   const logo = model.doc && model.doc.logo
@@ -1939,20 +1922,15 @@ async function buildReportWorkbook(model) {
 }
 
 // ===== 日凌预报报告（Word，交付级）=====
-// payload: { result: calculateSunOutage 返回值, station:{name,lat,lon}, satellite:{name,lon}, tz:'local'|'utc' }
-// 布局：标题 → 参数/模型信息块（键值两列）→ 逐日事件表（三线表）→ 方法学脚注。
-// 时标由 tz 决定（默认本地=运行机时区，由 UTC 时刻换算，表头注明偏移；UTC 时刻在 ICS 日历中恒有）。
-
-// 时标：渲染端按平台显示时区档（src/shared/tz.js）把逐日行的显示串一并送过来，主进程只排版不算时刻。
-// （改造前这里按地球站经度推整点时区 round(经度/15)h —— 把乌鲁木齐算成 UTC+6，与法定时区不符。）
-
+// 渲染端按平台显示时区逐个端点换算，主进程只排版。
+// 新版模型与状态归属站 × 季，逐事件数据以峰值当天为准；旧版模型仍可从站级读取。
 function soKV(k, v) {
   return new TableRow({ children: [
     new TableCell({ width: { size: 30, type: WidthType.PERCENTAGE }, children: [new Paragraph({ children: [new TextRun({ text: String(k), size: 18, color: '666666' })] })] }),
     new TableCell({ width: { size: 70, type: WidthType.PERCENTAGE }, children: [new Paragraph({ children: [new TextRun({ text: String(v), size: 18 })] })] })
   ] })
 }
-// 太阳亮温那一行：亮温 + F10.7 取值与出处（渲染端 stationExport 把 model 里那几个字段带过来）
+// 太阳亮温与 F10.7 来源（季模型和事件日分别显示）。
 const SO_F107_SRC = {
   daily: '观测', forecast45: '45 天预报', monthly: '观测月均',
   predicted: '预测', 'predicted-tail': '预测末值', default: '缺省'
@@ -1963,12 +1941,60 @@ const SO_F107_SRC_EN = {
 }
 // 日凌三件导出（Word / Excel / ICS）的语言：payload.lang（渲染端 curLang()，主进程兜底读发起窗口）
 const soEn = (p) => !!(p && p.lang === 'en')
-function soSunTempText(st, f, en) {
-  const t = f(st.solarTemp, 0, 'K')
-  if (!(st.f107 > 0)) return t
-  const src = (en ? SO_F107_SRC_EN : SO_F107_SRC)[st.f107Source] || ''
-  if (en) return `${t} (F10.7 ${Number(st.f107).toFixed(1)}${src ? ' · ' + src : ''}${st.f107At ? ' ' + st.f107At : ''})`
-  return `${t}（F10.7 ${Number(st.f107).toFixed(1)}${src ? ' · ' + src : ''}${st.f107At ? ' ' + st.f107At : ''}）`
+const soNum = (v, d, u) => (v == null || !Number.isFinite(+v)) ? '—' : ((+v).toFixed(d) + (u ? ' ' + u : ''))
+function soModel(st, sea, d) {
+  const m = sea.model || st
+  const flux = d && Object.hasOwn(d, 'f107') ? d : m
+  return {
+    solarTemp: d?.solarTemp ?? m.solarTemp,
+    f107: flux.f107, f107At: flux.f107At, f107Source: flux.f107Source,
+    f107Product: flux.f107Product, f107FetchedAt: flux.f107FetchedAt,
+    threshold: d?.thresholdAngle ?? sea.thresholdAngle ?? st.thresholdAngle,
+    az: d?.satAz ?? sea.satAz ?? st.satAz, el: d?.satEl ?? sea.satEl ?? st.satEl
+  }
+}
+function soSunTempText(m, en) {
+  const temp = soNum(m.solarTemp, 0, 'K')
+  if (!(m.f107 > 0)) return temp
+  const src = (en ? SO_F107_SRC_EN : SO_F107_SRC)[m.f107Source] || m.f107Source
+  return [temp, 'F10.7 ' + m.f107, src, m.f107At, m.f107Product, m.f107FetchedAt].filter(Boolean).join(' · ')
+}
+function soCriterion(crit, st, en) {
+  if (crit.mode === 'geometric') return en ? 'Geometric, θ_th = θ_3dB' : '纯几何，θ_th = θ_3dB'
+  if (crit.mode === 'service') return (en ? 'Service outage' : '业务中断') + ' · ΔC/(N+I) ≥ ' + st.marginDb + ' dB · ' +
+    (en ? 'Downlink noise fraction ' : '下行噪声占比 ') + st.noiseShare
+  return (en ? 'C/N degradation' : 'C/N 恶化') + ' ≥ ' + (crit.degDb || 1) + ' dB'
+}
+function soReceiver(st, en) {
+  const plane = st.noiseReference === 'antenna' ? (en ? 'Antenna' : '天线端') : (en ? 'Receiver input' : '接收机输入端')
+  return plane + ' · ' + st.sysTemp + ' K · ' + (en ? 'Feeder loss ' : '馈损 ') + (st.feederLossDb ?? 0) +
+    ' dB · ' + (en ? 'Atmospheric loss ' : '大气衰减 ') + (st.propagationLossDb ?? 0) + ' dB · ' +
+    (en ? 'Main beam efficiency ' : '主瓣效率 ') + (st.mainBeamEfficiency ?? 1)
+}
+function soIssue(sea, en) {
+  if (sea.model?.propagationFailed) return en ? 'Orbit propagation failed' : '轨道传播失败'
+  if (sea.status === 'partial') {
+    const counts = sea.scanDays ? ' · ' + sea.coverageDays + '/' + sea.scanDays + ' d' +
+      (sea.partialDays ? (en ? ' · Partial days ' : ' · 部分覆盖 ') + sea.partialDays + ' d' : '') : ''
+    return (en ? 'Partial ephemeris coverage' : '星历覆盖不完整') + counts
+  }
+  if (sea.status === 'insufficient-range') return en ? 'Insufficient search range' : '搜索范围不足'
+  if (sea.status === 'no-ephemeris') return en ? 'No ephemeris' : '无可用星历'
+  return sea.error || ''
+}
+function soOrbit(d, en) {
+  if (d.orbitKind === 'overlay') return en ? 'Ephemeris overlay' : '叠加星历'
+  if (d.orbitKind === 'ephem') return en ? 'Ephemeris file' : '星历文件'
+  if (d.orbitKind === 'sgp4') return 'SGP4 · Δt ' + soNum(d.epochAgeDays, 2, 'd')
+  return ''
+}
+function soAntenna(st, sea, en) {
+  return (en ? 'Altitude ' : '海拔 ') + soNum(st.altitudeM ?? 0, 2, 'm') + ' · ' + st.freq + ' GHz · ' +
+    st.diameter + ' m · θ_3dB ' + soNum(sea.beamWidth ?? st.beamWidth, 3, '°')
+}
+function soUtcWindow(d) {
+  const time = (date, hms) => (date || d.dateUTC) + ' ' + hms
+  return [time(d.dateUTC, d.startUtc), time(d.peakDateUTC, d.peakUtc), time(d.endDateUTC, d.endUtc)].join(' / ')
 }
 function soTd(text, opts) {
   opts = opts || {}
@@ -1991,16 +2017,14 @@ async function buildSunOutageWord(payload) {
   const crit = p.criterion || {}
   const en = soEn(p)
   const L = (zh, e) => (en ? e : zh)
-  const critTxt = crit.mode === 'geometric'
-    ? L('纯几何：门限角 θ_th ≡ θ_3dB = 70λ/D', 'Geometric only: threshold angle θ_th ≡ θ_3dB = 70λ/D')
-    : `${L('C/N 恶化', 'C/N degradation')} ≥ ${crit.degDb != null && crit.degDb !== '' ? crit.degDb : 1} dB`
-  const f = (v, d, u) => (v == null || !Number.isFinite(+v)) ? '—' : ((+v).toFixed(d) + (u ? ' ' + u : ''))
+  const f = soNum
   const fmtLL = (lat, lon) => `${Math.abs(Number(lat) || 0).toFixed(4)}°${(Number(lat) || 0) >= 0 ? 'N' : 'S'}, ${Math.abs(Number(lon) || 0).toFixed(4)}°${(Number(lon) || 0) >= 0 ? 'E' : 'W'}`
   const par = (s) => (en ? ` (${s})` : `（${s}）`)
-  // 取星来源三档（第三档留给将来的外部星历文件，见 src/suntool/sunParams.js SAT_SOURCE_LABEL）
+  // 定轨、轨道根数和外部星历
   const srcTxt = (() => {
     if (sat.source !== 'ephemeris') return `${L('定轨 · 轨位', 'Orbital slot ·')} ${sat.slotText || '—'}`
     if (sat.spanText) return `${L('星历文件 · 覆盖', 'Ephemeris file · span')} ${sat.spanText}`
+    if (sat.orbitType === 'ephem') return L('星历文件', 'Ephemeris file') + (sat.noradId ? ' · NORAD ' + sat.noradId : '')
     return `${L('星历 · 历元', 'Ephemeris · epoch')} ${sat.epoch ? String(sat.epoch).replace('T', ' ').slice(0, 16) : '—'}` +
       (sat.noradId ? ` · NORAD ${sat.noradId}` : '') +
       (sat.inclDeg != null ? ` · ${L('倾角', 'inclination')} ${Number(sat.inclDeg).toFixed(2)}°` : '')
@@ -2010,7 +2034,9 @@ async function buildSunOutageWord(payload) {
     soTd(L('序号', 'No.'), { bold: true, align: 'center' }), soTd(L('日期', 'Date'), { bold: true }),
     soTd(L('开始', 'Start'), { bold: true, align: 'right' }), soTd(L('峰值', 'Peak'), { bold: true, align: 'right' }),
     soTd(L('结束', 'End'), { bold: true, align: 'right' }), soTd(L('时长', 'Duration'), { bold: true, align: 'right' }),
-    soTd(L('峰值恶化 (dB)', 'Peak degradation (dB)'), { bold: true, align: 'right' })
+    soTd(crit.mode === 'service' ? 'ΔC/N · ΔC/(N+I) (dB)' : 'ΔC/N (dB)', { bold: true, align: 'right' }),
+    soTd('F10.7 · T☉ (K) · θ_th (°)', { bold: true, align: 'right' }),
+    ...(sat.source === 'ephemeris' ? [soTd(L('轨道 · 距历元', 'Orbit · Age'), { bold: true })] : [])
   ] })
 
   const kids = [
@@ -2029,14 +2055,12 @@ async function buildSunOutageWord(payload) {
     kids.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows: [
       soKV(L('地球站', 'Earth station'), `${st.name || '—'}${par(fmtLL(st.lat, st.lon))}`),
       soKV(L('卫星', 'Satellite'), `${sat.name || '—'} · ${srcTxt}`),
-      soKV(L('指向', 'Pointing'), `${L('方位', 'Azimuth')} ${f(st.satAz, 2, '°')} · ${L('仰角', 'Elevation')} ${f(st.satEl, 2, '°')}`),
-      soKV(L('频率 / 口径', 'Frequency / diameter'), `${st.band || '—'} ${f(st.freq, 2, 'GHz')} · ${f(st.diameter, 2, 'm')}${par(`${L('3dB 波束宽', '3 dB beamwidth')} ${f(st.beamWidth, 3, '°')}`)}`),
-      soKV(L('判据', 'Criterion'), `${critTxt}${par(`${L('门限角', 'threshold angle')} ${f(st.thresholdAngle, 3, '°')}`)}`),
-      soKV(L('接收系统噪声温度', 'Receive system noise temperature'), f(st.sysTemp, 0, 'K')),
-      soKV(L('太阳亮温', 'Solar brightness temperature'), soSunTempText(st, f, en)),
-      soKV(L('时标', 'Time scale'), tzLabel)
+      soKV(L('海拔高度', 'Altitude'), f(st.altitudeM ?? 0, 2, 'm')),
+      soKV(L('频率 / 口径', 'Frequency / diameter'), (st.band || '') + ' ' + st.freq + ' GHz · ' + st.diameter + ' m'),
+      soKV(L('判据', 'Criterion'), soCriterion(crit, st, en)),
+      soKV(L('接收系统噪声温度', 'Receive system noise temperature'), soReceiver(st, en))
     ] }))
-    if (st.error) {
+    if (st.error && !seasons.some(sn => st[sn] && !st[sn].error)) {
       kids.push(new Paragraph({ children: [new TextRun({ text: String(st.error), size: 18, color: '9c5751' })] }))
       kids.push(new Paragraph({ text: '' }))
       continue
@@ -2045,13 +2069,28 @@ async function buildSunOutageWord(payload) {
       const sea = st[sn]
       if (!sea) continue
       const cn = sn === 'vernal' ? L('春分', 'Vernal equinox') : L('秋分', 'Autumnal equinox')
-      kids.push(new Paragraph({ children: [new TextRun({
-        text: en
-          ? `${cn} ${sea.equinoxDate || ''} · ${sea.days} days` + (sea.days ? ` · longest daily ${f(sea.maxMin, 1, 'min')}` : '')
-          : `${cn} ${sea.equinoxDate || ''} · ${sea.days} 天` + (sea.days ? ` · 单日最长 ${f(sea.maxMin, 1, 'min')}` : ''),
-        bold: true, size: 20
-      })] }))
       const rows = Array.isArray(sea.rows) ? sea.rows : []
+      const issue = soIssue(sea, en)
+      const count = sea.eventCount ?? rows.length
+      const total = sea.totalSec ?? rows.reduce((n, ev) => n + (ev.durSec ?? ev.durMin * 60), 0)
+      const stat = [
+        count + L(' 次', ' events'), sea.days + L(' 个 UTC 日', ' UTC days'),
+        L('累计 ', 'Total ') + f(total, 2, 's'), L('单次最长 ', 'Longest event ') + f(sea.maxMin, 1, 'min')
+      ]
+      const text = [cn, sea.equinoxDate, issue, ...(sea.error ? [] : stat)].filter(Boolean).join(' · ')
+      kids.push(new Paragraph({ children: [new TextRun({ text, bold: true, size: 20 })] }))
+      if (sea.error) continue
+      const m = soModel(st, sea)
+      const span = sea.model?.ephemSpan
+      const ref = sea.model?.referenceMs
+      kids.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows: [
+        ...(span ? [soKV(L('星历覆盖', 'Ephemeris span'), span.start + ' ~ ' + span.end)] : []),
+        soKV(L('指向', 'Pointing'), 'Az ' + f(m.az, 2, '°') + ' · El ' + f(m.el, 2, '°') +
+          (Number.isFinite(ref) ? ' · ' + new Date(ref).toISOString() : '')),
+        soKV(L('3 dB 波束宽 / 分点门限角', 'Beamwidth / equinox threshold'), f(sea.beamWidth ?? st.beamWidth, 3, '°') + ' / ' + f(m.threshold, 3, '°')),
+        soKV(L('分点日太阳亮温', 'Equinox brightness temperature'), soSunTempText(m, en)),
+        soKV(L('时标', 'Time scale'), sea.tzLabel || tzLabel)
+      ] }))
       if (!rows.length) { kids.push(new Paragraph({ text: '' })); continue }
       kids.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows: [header, ...rows.map((d, i) => new TableRow({ children: [
         soTd(i + 1, { align: 'center' }),
@@ -2060,29 +2099,24 @@ async function buildSunOutageWord(payload) {
         soTd(d.peakDisp || '', { align: 'right', bold: !!d.isPeak }),
         soTd(d.endDisp || '', { align: 'right' }),
         soTd(d.durStr || f(d.durMin, 1, 'min'), { align: 'right' }),
-        soTd(d.peakDb, { align: 'right' })
+        soTd(crit.mode === 'service' ? d.peakDb + ' · ' + f(d.serviceDb, 2) : d.peakDb, { align: 'right' }),
+        soTd([d.f107 ?? m.f107 ?? '—', d.solarTemp ?? m.solarTemp ?? '—', d.thresholdAngle ?? m.threshold ?? '—'].join(' · '), { align: 'right' }),
+        ...(sat.source === 'ephemeris' ? [soTd(soOrbit(d, en))] : [])
       ] }))] }))
       kids.push(new Paragraph({ text: '' }))
     }
   }
 
   kids.push(new Paragraph({ children: [new TextRun({
-    text: en ? `Method: apparent solar position from VSOP87 + IAU 1980 nutation (ecliptic longitude accuracy ≈1″). The window criterion is the C/N degradation threshold: the uniform solar disc (apparent diameter of the day) is convolved exactly with the antenna's Gaussian main lobe (3 dB beamwidth 70λ/D) to give ΔT(θ), and a time enters the window when D(θ) = 10lg(1 + ΔT/T_sys) ≥ threshold (the geometric-only option uses θ_th ≡ θ_3dB instead; the peak degradation in dB is still computed with the same physical model). Solar brightness temperature: linear regression spectrum of Nobeyama Radio Polarimeters 1–17 GHz daily total flux against DRAO F10.7 (2004–2026), interpolated logarithmically between anchors and anchored above 17 GHz to the NoRP 35 / 80 GHz calibrated values; F10.7 is the NOAA SWPC observed value / 45-day forecast / observed monthly mean / solar-cycle prediction for the target date${soF107Note(stations, true)}. With the measured F10.7 of the day and the measured station T_sys the peak degradation uncertainty is about ±0.2 dB; start and end times depend only logarithmically on the noise temperature (±tens of seconds). The ephemeris option propagates the satellite's GP elements with SGP4/SDP4 at every instant, including inclination, eccentricity and drift but not station-keeping manoeuvres — the farther the epoch is from the equinox, the larger the error.` : `方法：太阳视位置 VSOP87+IAU1980 章动（黄经精度 ≈1″）；窗口判据为 C/N 恶化门限——太阳均匀盘（当日视直径）与天线高斯主瓣（3dB 波束宽 70λ/D）作精确卷积得 ΔT(θ)，D(θ)=10lg(1+ΔT/T_sys)≥门限即计入窗口（纯几何档改以 θ_th ≡ θ_3dB 定窗，峰值恶化 dB 仍按同一物理模型算出）。太阳亮温：野边山射电偏振计 1–17 GHz 逐日总流量对 DRAO F10.7 的线性回归谱（2004–2026），锚点间按对数插值，17 GHz 以上按 NoRP 35 / 80 GHz 标定值锚定；F10.7 取 NOAA SWPC 目标日期的观测值 / 45 天预报 / 观测月均 / 太阳周预测${soF107Note(stations)}。采用当日实测 F10.7 与本站实测 T_sys 时峰值恶化不确定度约 ±0.2dB；起止时刻对噪温仅对数敏感（±数十秒）。星历档按该星 GP 根数逐时刻 SGP4/SDP4 推算，含倾角、偏心率与漂移，不含轨道保持机动 —— 历元离分点越远越偏。`,
+    text: L(
+      '太阳站心视位置采用 VSOP87 和 IAU 1980 章动。日面按均匀盘与高斯主瓣卷积，3 dB 波束全宽取输入值或 70λ/D。太阳亮温来自 NoRP 回归谱和 F10.7，17 GHz 以上按 35、80 GHz 标定锚点外推。业务中断按端到端晴空余量估计。SGP4 外推不包含轨道保持机动。',
+      'Solar positions use topocentric VSOP87 with IAU 1980 nutation. A uniform solar disc is convolved with a Gaussian beam of the specified full 3 dB width or 70λ/D. Brightness follows the NoRP regression on F10.7, extrapolated above 17 GHz from calibration at 35 and 80 GHz. Service outage uses the end-to-end clear-sky margin. SGP4 excludes station-keeping manoeuvres.'
+    ),
     size: 16, color: '999999'
   })] }))
 
   const doc = new Document({ styles: wordStyles(p.fonts), sections: [{ children: kids }] })
   return Packer.toBuffer(doc)
-}
-
-// 方法段里「本报告采用 …」那一句：多站同一份 F10.7 时写一次，不同就不写（各站参数表里已逐站写明）
-function soF107Note(stations, en) {
-  const set = new Set()
-  for (const st of stations) if (st && st.f107 > 0) set.add(`${Number(st.f107).toFixed(1)}|${st.f107Source || ''}|${st.f107At || ''}`)
-  if (set.size !== 1) return ''
-  const [v, src, at] = [...set][0].split('|')
-  if (en) return ` (this report uses ${v}${src ? ', ' + (SO_F107_SRC_EN[src] || src) : ''}${at ? ' ' + at : ''})`
-  return `（本报告采用 ${v}${src ? '，' + (SO_F107_SRC[src] || src) : ''}${at ? ' ' + at : ''}）`
 }
 
 // ============================ 雨衰计算 批量结果 Excel（通用，面向各类卫星）============================
@@ -2449,63 +2483,50 @@ function sunOutageIcsEvents(payload) {
   const en = soEn(p)
   const satName = sat.name || sat.slotText || (en ? 'Satellite' : '卫星')
   const satKey = sat.noradId || sat.slotText || 'sat'
-  const tzLbl = p.tzLabel || 'UTC'
   const crit = p.criterion || {}
-  const critTxt = crit.mode === 'geometric'
-    ? (en ? 'geometric only, θ_th = θ_3dB' : '纯几何，θ_th = θ_3dB')
-    : `${en ? 'C/N degradation' : 'C/N 恶化'} ≥ ${crit.degDb != null && crit.degDb !== '' ? crit.degDb : 1} dB`
-  const f4 = (v) => (Number.isFinite(Number(v)) ? Number(v).toFixed(4) : '—')
-  const f2 = (v) => (Number.isFinite(Number(v)) ? Number(v).toFixed(2) : '—')
+  const f4 = v => soNum(v, 4)
   const out = []
+  const seen = new Map()
+  const L = (zh, english) => en ? english : zh
   for (const st of stations) {
-    const stnName = st.name || (en ? 'Earth station' : '地球站')
+    const stnName = st.name || L('地球站', 'Earth station')
     for (const sn of seasons) {
       const sea = st[sn]
       if (!sea || !Array.isArray(sea.rows)) continue
+      const tz = sea.tzLabel || p.tzLabel || 'UTC'
       for (const d of sea.rows) {
-        if (en) {
-          out.push({
-            uid: `so-${satKey}-${f4(st.lat)}-${f4(st.lon)}-${d.dateUTC}@satsim-platform`,
-            date: d.dateUTC, start: d.startUtc, end: d.endUtc,
-            summary: `Sun outage ${satName} @ ${stnName} · peak ${d.peakDisp} (${tzLbl}) · −${d.peakDb} dB`,
-            description: [
-              `Satellite: ${satName} (${sat.slotText || '—'})`,
-              `Earth station: ${stnName} (${f4(st.lat)}, ${f4(st.lon)}) · azimuth ${f2(st.satAz)}° elevation ${f2(st.satEl)}°`,
-              `Window (UTC): ${d.startUtc} ~ ${d.endUtc} (peak ${d.peakUtc})`,
-              `Window (${tzLbl}): ${d.startDisp} ~ ${d.endDisp} (peak ${d.peakDisp})`,
-              `Duration: ${d.durStr || (d.durMin + ' min')} · peak C/N degradation: ${d.peakDb} dB`,
-              `Criterion: ${critTxt} · frequency ${f2(st.freq)} GHz · diameter ${f2(st.diameter)} m` +
-                (st.solarTemp > 0 ? ` · solar brightness temperature ${Math.round(st.solarTemp)} K${st.f107 > 0 ? ` (F10.7 ${Number(st.f107).toFixed(1)})` : ''}` : ''),
-              'Generated by Satellite Simulation Platform'
-            ].join('\n'),
-            location: stnName,
-            categories: ['SUN OUTAGE'],
-            alarms: [
-              { minutesBefore: 1440, description: `Sun outage tomorrow: ${satName} @ ${stnName}` },
-              { minutesBefore: 30, description: `Sun outage starts in 30 minutes: ${satName} @ ${stnName}` }
-            ]
-          })
-          continue
-        }
+        const m = soModel(st, sea, d)
+        // 首个窗口沿用历史 UID，重复坐标或同一 UTC 日内的后续事件才添加序号。
+        const key = 'so-' + satKey + '-' + f4(st.lat) + '-' + f4(st.lon) + '-' + d.dateUTC
+        const count = (seen.get(key) || 0) + 1
+        seen.set(key, count)
+        const who = satName + ' @ ' + stnName
+        const local = d.date + ' ' + [d.startDisp, d.peakDisp, d.endDisp].join(' / ')
+        const location = stnName + ' (' + f4(st.lat) + ', ' + f4(st.lon) + ')'
+        const db = 'ΔC/N ' + d.peakDb + ' dB' + (crit.mode === 'service' ? ' · ΔC/(N+I) ' + d.serviceDb + ' dB' : '')
         out.push({
-          uid: `so-${satKey}-${f4(st.lat)}-${f4(st.lon)}-${d.dateUTC}@satsim-platform`,
-          date: d.dateUTC, start: d.startUtc, end: d.endUtc,
-          summary: `日凌 ${satName} @ ${stnName} · 峰值 ${d.peakDisp} (${tzLbl}) · −${d.peakDb} dB`,
+          uid: key + (count === 1 ? '' : '-' + count) + '@satsim-platform',
+          date: d.dateUTC, endDate: d.endDateUTC, start: d.startUtc, end: d.endUtc,
+          startMs: d.startMs, peakMs: d.peakMs, endMs: d.endMs,
+          summary: L('日凌 ', 'Sun outage ') + who + L(' · 峰值 ', ' · peak ') + d.peakDisp + ' (' + tz + ') · −' + d.peakDb + ' dB',
           description: [
-            `卫星：${satName}（${sat.slotText || '—'}）`,
-            `地球站：${stnName}（${f4(st.lat)}, ${f4(st.lon)}）· 方位 ${f2(st.satAz)}° 仰角 ${f2(st.satEl)}°`,
-            `窗口(UTC)：${d.startUtc} ~ ${d.endUtc}（峰值 ${d.peakUtc}）`,
-            `窗口(${tzLbl})：${d.startDisp} ~ ${d.endDisp}（峰值 ${d.peakDisp}）`,
-            `时长：${d.durStr || (d.durMin + ' min')} · 峰值 C/N 恶化：${d.peakDb} dB`,
-            `判据：${critTxt} · 频率 ${f2(st.freq)} GHz · 口径 ${f2(st.diameter)} m` +
-              (st.solarTemp > 0 ? ` · 太阳亮温 ${Math.round(st.solarTemp)} K${st.f107 > 0 ? `（F10.7 ${Number(st.f107).toFixed(1)}）` : ''}` : ''),
-            '由 卫星仿真平台 生成'
-          ].join('\n'),
+            L('卫星：', 'Satellite: ') + satName + (sat.slotText ? ' (' + sat.slotText + ')' : ''),
+            L('地球站：', 'Earth station: ') + location + ' · Az ' + soNum(m.az, 2, '°') + ' · El ' + soNum(m.el, 2, '°'),
+            L('起峰止 (UTC) ', 'Start/peak/end (UTC) ') + soUtcWindow(d),
+            tz === 'UTC' ? '' : L('起峰止 ', 'Start/peak/end ') + '(' + tz + ') ' + local,
+            L('时长 ', 'Duration ') + (d.durStr || (d.durMin + ' min')) + ' · ' + db,
+            soCriterion(crit, st, en) + ' · θ_th ' + soNum(m.threshold, 3, '°'),
+            soAntenna(st, sea, en),
+            soReceiver(st, en),
+            soOrbit(d, en),
+            soSunTempText(m, en),
+            soIssue(sea, en)
+          ].filter(Boolean).join('\n'),
           location: stnName,
-          categories: ['日凌', 'SUN OUTAGE'],
+          categories: en ? ['SUN OUTAGE'] : ['日凌', 'SUN OUTAGE'],
           alarms: [
-            { minutesBefore: 1440, description: `明日日凌：${satName} @ ${stnName}` },
-            { minutesBefore: 30, description: `30 分钟后日凌开始：${satName} @ ${stnName}` }
+            { minutesBefore: 1440, description: L('明日日凌：', 'Sun outage tomorrow: ') + who },
+            { minutesBefore: 30, description: L('30 分钟后日凌开始：', 'Sun outage starts in 30 minutes: ') + who }
           ]
         })
       }
@@ -2619,20 +2640,26 @@ function soSeasonSheet(wb, payload, season) {
   ws.getRow(3).height = 16.5
 
   // R4+ 逐站一块
+  const issues = []
   let rn = 4, no = 0, wideB = colW[1]
   for (const s of (payload.stations || [])) {
     const sea = s[season]
     const rows = (sea && Array.isArray(sea.rows)) ? sea.rows : []
+    const issue = sea && soIssue(sea, en)
+    if (issue) issues.push(s.name + ' · ' + issue)
     if (!rows.length) continue                   // 该季无事件的站不出块（与原件一致）
     no++
     const top = rn
     for (const d of rows) {
+      // 跨日行保留实际日差，按本地日历日期计算，夏令时的 23/25 小时日不影响日差。
+      const roll = d.endDate ? (Date.parse(d.endDate) - Date.parse(d.date)) / 86400e3 : 0
       const vals = [
         no, s.name == null ? '' : String(s.name), numOrText(s.lon), numOrText(s.lat), numOrText(s.diameter),
-        soDateVal(d.date), soTimeVal(d.startSec), soTimeVal(d.endSec),
+        soDateVal(d.date), soTimeVal(d.startSec), roll > 0 ? roll + soTimeVal(d.endSec) : soTimeVal(d.endSec),
         Number.isFinite(Number(d.durSec)) ? Math.round(Number(d.durSec) / 60) : numOrText(d.durMin)
       ]
-      const fmts = ['', '', '0.00', '0.00', '', 'yyyy-mm-dd', 'hh:mm', 'hh:mm', '0']
+      const fmtEnd = roll ? 'hh:mm"' + (roll > 0 ? '+' : '') + roll + '"' : 'hh:mm'
+      const fmts = ['', '', '0.00', '0.00', '', 'yyyy-mm-dd', 'hh:mm', fmtEnd, '0']
       vals.forEach((v, i) => {
         const c = ws.getCell(rn, i + 1)
         c.value = v
@@ -2640,6 +2667,20 @@ function soSeasonSheet(wb, payload, season) {
         c.font = { name: SO_FONT_BODY, size: 11 }
         c.alignment = SO_MID
       })
+      // 时间表只有九列。保留原值类型与行列布局，日期批注补足峰值、时区和本次模型。
+      if (Number.isFinite(d.startMs)) {
+        const m = soModel(s, sea, d)
+        ws.getCell(rn, 6).note = [
+          (en ? 'Start/peak/end ' : '起峰止 ') + '(UTC) ' + soUtcWindow(d),
+          sea.tzLabel === 'UTC' ? '' : (sea.tzLabel || payload.tzLabel) + ' · ' + [d.date, d.startDisp, d.peakDisp, d.endDisp].join(' '),
+          soNum(d.durSec, 3, 's') + ' · ΔC/N ' + d.peakDb + ' dB' +
+            (payload.criterion?.mode === 'service' ? ' · ΔC/(N+I) ' + d.serviceDb + ' dB' : ''),
+          soCriterion(payload.criterion || {}, s, en) + ' · θ_th ' + soNum(m.threshold, 3, '°'),
+          soOrbit(d, en),
+          soSunTempText(m, en)
+        ].filter(Boolean).join('\n')
+        if (rn === top) ws.getCell(rn, 2).note = [soAntenna(s, sea, en), soReceiver(s, en)].join('\n')
+      }
       ws.getRow(rn).height = 14
       rn++
     }
@@ -2648,6 +2689,7 @@ function soSeasonSheet(wb, payload, season) {
     const nm = String(s.name == null ? '' : s.name)
     wideB = Math.max(wideB, Math.ceil((maxLineUnits(nm, 11) + 1.3) * 10) / 10)
   }
+  if (issues.length) t.note = issues.join('\n')
   ws.getColumn(2).width = wideB               // 地点列只增不减：站名截断是丢信息
   soBoxAll(ws, 1, 1, Math.max(3, rn - 1), SO_NCOL)
   return ws
@@ -2849,7 +2891,7 @@ async function buildVisAccessExcel(payload, timeZones) {
 }
 
 module.exports = {
-  buildWord, buildExcel, buildSunOutageWord, buildSunOutageExcel, sunOutageIcsEvents, buildRainAttenuationExcel, buildVisAccessExcel, ROWS,
+  buildWord, buildExcel, buildSunOutageWord, buildSunOutageExcel, sunOutageIcsEvents, buildRainAttenuationExcel, buildVisAccessExcel,
   enrichReportModel, buildReportWorkbook, sectionsOf, linkSectionTitle,
   // 独立《服务等级指标（SLA）》报告的 Excel 出口（reportSla.js）复用这几件：只加导出，实现一个字不动。
   // 版式必须与全报告一致（三线表 / 表头随数据列对齐 / logo / 中西文分家），照抄一份必然漂移。

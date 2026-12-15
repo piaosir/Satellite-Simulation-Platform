@@ -5,7 +5,13 @@ const HAN = /[\u4e00-\u9fff]/
 const SLOT = /\$\{[^}]*\}|\{\{[^}]*\}\}/g
 const EXACT = {
   '失败': 'Failed', '未计算': 'Not calculated', '求解失败': 'Solver failed',
+  '再生式工作点反算失败': 'Regenerative operating point could not be determined',
+  '功放工作点无效': 'Invalid amplifier operating point',
+  '收信站 G/T 工作点无效': 'Invalid receiving station G/T operating point',
   '两站不互视': 'The two stations have no simultaneous satellite visibility',
+  '轨道覆盖带内两站无共同可见区域': 'The stations have no common coverage within the orbital latitude band',
+  '无共视候选': 'No simultaneous visibility candidates',
+  '候选预算结果无效': 'Invalid candidate link budget',
   '手动轨道几何不可行': 'Manual orbit geometry is infeasible', '轨道几何不可行': 'Orbit geometry is infeasible',
   '两星几何不可行/时窗内不互视': 'Inter-satellite geometry is infeasible or not mutually visible within the window',
   '手动几何：斜距未填或非正数': 'Manual geometry: the slant range is missing or not positive',
@@ -37,6 +43,12 @@ const EXACT = {
   '°）——自动几何按它解最差工况': '°); automatic geometry uses it to determine the worst case'
 }
 const PAT = [
+  ['上行目标余量无解（上限 ${a} dB）', 'Unattainable uplink margin (limit ${a} dB)'],
+  ['下行目标余量无解（上限 ${a} dB）', 'Unattainable downlink margin (limit ${a} dB)'],
+  ['功带平衡无解（±${a} dB）', 'No power-bandwidth balance within ±${a} dB'],
+  ['搜索时窗 ${a}h 内两站无共视', 'No simultaneous station visibility in the ${a} h search window'],
+  ['第 ${a} 跳缺最低仰角（°）', 'Hop ${a} has no minimum elevation (degrees)'],
+  ['第 ${a} 跳地球站「${b}」缺经纬度', 'Hop ${a} station “${b}” has no coordinates'],
   ['卫星不可见（${a}）', 'Satellite not visible (${a})'],
   ['未知轨道来源 orbit.type: ${a}', 'Unknown orbit source orbit.type: ${a}'],
   ['未知计算方式：${a}', 'Unknown calculation mode: ${a}'],

@@ -3,6 +3,7 @@
 // 见 docs/GRD导入与覆盖可视化设计.md（性能分层 §4、面+线 §5）。
 
 import { geodeticToEcef, geocentricToEcef, ecefToGeodetic, geodeticUp, rayEllipsoid, rayEllipsoidMargin, A, B, E2, RS_GEO } from '../wgs84.js'
+import { groundTrackAt } from '../../shared/groundTrackBore.js'
 import { anGainDbiXY } from './gaussStk.js'   // 解析高斯天线（beam.an）：取值走闭式精确式，见 samplePowAt
 import { axialRatioDb as polAxialRatioDb } from './polKernel.js'   // 极化内核（E-03）：轴比 / XPD / 共极化判定，主进程同款镜像
 import { AP_MODEL, apEvalXY } from './apertureModel.js'   // 口径照射解析天线（E-01）：四分量闭式、不截窗，主进程同款镜像
@@ -354,7 +355,6 @@ export function beamBasisFrom(meta, st, T = null, att = null) {
 // 逐天线的「用户改指向」计数（按 settings 对象记，不进存盘 cfg）：useGrdCoverage.persistActive 发现指向字段真的变了才 +1 ——
 // 面板改值 / 切档 / 拖拽都走那里；tickLive · moveCoverage 的程序性改写（不锁定 geo 随星平移、锁定 azel 钉成 geo）先改 settings
 // 再把面板同步成同样的值，回存时看不出差别，不 +1。对星性能表的时段扫描拿它判「扫完之后用户动过指向没有」（useSatPerfTable）：
-// 只比数值的话，不锁定 geo 那一路逐拍 toFixed(4) 的舍入会慢慢漂（慢漂的星每拍位移小于舍入步长时整段被吞），任何容差都挡不住。
 export const POINT_KEYS = ['boreType', 'boreLon', 'boreLat', 'boreAz', 'boreEl', 'yaw', 'boreLock', 'boreSat', 'boreOffAz', 'boreOffEl', 'borePtLon', 'borePtLat', 'borePtAlt', 'boreMount']
 const PT_REV = new WeakMap()
 export const pointRevOf = (st) => (st && typeof st === 'object' && PT_REV.get(st)) || 0
@@ -367,8 +367,6 @@ export function bumpPointRev(st) { if (st && typeof st === 'object') PT_REV.set(
 //   · 不锁定 + geo：boresight 随星下点平移，保留相对经纬偏置。
 //   · 对星三型（sat/satoff/point）：一律不动 —— 目标星自带星历，空间点是钉死的定点。
 //   · 姿态 + 挂点（att）：一律不动 —— 视轴由本体姿态律按时刻给出（beamBasisFrom 的 att 入参），不是存下来的指向字段。
-// ★ 与实时路唯一的差别：实时是逐帧增量累加，这里是相对【起点 meta0】的一次性总量。geo 平移量
-//   telescoping 相等 ⇒ 两者等价；只有纬度撞上 ±89.9 夹紧时会分叉（极区退化的边角）。
 export function boreSettingsAtPos(st, meta0, pos) {
   const locked = st.boreLock !== false
   if (st.boreType === 'sat' || st.boreType === 'satoff' || st.boreType === 'point' || st.boreType === 'att') return st
@@ -378,15 +376,7 @@ export function boreSettingsAtPos(st, meta0, pos) {
     return g ? { ...st, boreType: 'geo', boreLon: g.lon, boreLat: g.lat } : st
   }
   if (st.boreType !== 'geo') return st                        // azel 相对天底，星动自动跟随
-  let dLon = pos.lon - meta0.satLon
-  while (dLon > 180) dLon -= 360
-  while (dLon < -180) dLon += 360
-  const bl = (st.boreLon == null ? meta0.satLon : st.boreLon) + dLon
-  return {
-    ...st,
-    boreLon: ((bl % 360) + 540) % 360 - 180,
-    boreLat: Math.max(-89.9, Math.min(89.9, (st.boreLat || 0) + (pos.lat || 0) - (meta0.satLat || 0)))
-  }
+  return { ...st, ...groundTrackAt(st, meta0, pos) }
 }
 
 // 天线系 r̂ → 大地经纬度（射线交 WGS84 椭球）；off-limb 返回 null。

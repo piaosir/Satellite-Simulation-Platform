@@ -105,7 +105,7 @@ ok('未选 MODCOD 标准（custom）→ MIR = CIR', m4.mir === 1500 && m4.label 
 const m5 = pickMir(Object.assign({}, mirBase, { esnoClear: null }))
 ok('晴空样本缺失 → MIR = CIR', m5.mir === 1500 && m5.label === '')
 // ★ Es/N₀ 行的扩频因子按行取（门限与它成对），载波上的 m 对这类行不起作用：
-//   QPSK 1/5 SF=2 的 Es/N₀ 门限 −9.9 dB 在符号速率 1000 kBd 下 MIR = 1000 × 2 × 0.2 / 2 = 200 kbit/s
+//   QPSK 1/5 SF=2 的 Es/N₀ 门限 −9.9 dB 在符号速率 1000 ksps 下 MIR = 1000 × 2 × 0.2 / 2 = 200 kbit/s
 const SF = [{ label: 'QPSK 1/5 SF2', modulation: 'QPSK', fec: '1/5', rsCode: '1', noiseRatioMode: 'esno', threshold: -9.9, m: 2 }]
 const mSf = pickMir({ modcodRows: SF, dvbStandard: 'DVB-S2X', form: { m: '1' }, symbolRateKsps: 1000, cirKbps: 100, marginDb: 0, esnoClear: -9 })
 ok('Es/N₀ 行的 MIR 用表行自己的扩频因子（载波 m=1 不参与）', mSf.label === 'QPSK 1/5 SF2' && near(mSf.mir, 200, 1e-9), mSf.mir.toFixed(3))
@@ -439,7 +439,7 @@ ok('row.sla 空对象规整成空', JSON.stringify(normRowSla(null)) === '{}' &&
   ok('中心频率依据 = fc ± B/2（没引用频率计划时就这一段）',
     /^[\d.]+ ± [\d.]+ MHz$/.test(rowOf(rl, 'txFreq').basisText), rowOf(rl, 'txFreq').basisText)
   ok('分配带宽依据 = 符号速率 × 带宽系数 = 结果',
-    /^[\d.]+ kBd × [\d.]+ = [\d.]+ kHz$/.test(rowOf(rl, 'txBw').basisText), rowOf(rl, 'txBw').basisText)
+    /^[\d.]+ ksps × [\d.]+ = [\d.]+ kHz$/.test(rowOf(rl, 'txBw').basisText), rowOf(rl, 'txBw').basisText)
   // GSO 引擎不出分段时延，依据列按 (上行斜距 + 下行斜距) / c 写，且必须算得平
   const owdB = rowOf(rl, 'owd').basisText
   const owdM = /^\((\d+\.\d+) \+ (\d+\.\d+)\) km \/ 299792\.458 km\/s = (\d+\.\d+) ms$/.exec(owdB)
@@ -459,7 +459,7 @@ ok('row.sla 空对象规整成空', JSON.stringify(normRowSla(null)) === '{}' &&
   ok('结算带宽依据把功率等效带宽展开成 占用比 × 转发器带宽',
     /^max\([\d.]+, [\d.]+ % × [\d.]+\) = [\d.]+ kHz$/.test(rowOf(rl, 'settledBw').basisText), rowOf(rl, 'settledBw').basisText)
   ok('CIR 依据 = 符号速率 × 组合效率 = 结果',
-    /^[\d.]+ kBd × [\d.]+ = [\d.]+ kbit\/s$/.test(rowOf(rl, 'cir').basisText), rowOf(rl, 'cir').basisText)
+    /^[\d.]+ ksps × [\d.]+ = [\d.]+ kbit\/s$/.test(rowOf(rl, 'cir').basisText), rowOf(rl, 'cir').basisText)
 }
 
 // —— 扫描接上之后：档位表 / 最高可行档 / MIR ——

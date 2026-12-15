@@ -1,5 +1,4 @@
-// A short customer-facing SLA schedule: effective commitments only. The
-// calculation ledger and engineering assumptions remain in the workbench.
+// Selected SLA terms with their origin. Do not turn estimates into commitments.
 const { Document, Packer } = require('docx')
 const { paragraphStyles, characterStyles, defaultStyles, P, docTable, logoHeader, pageFooter, sectPage } = require('./reportContractDocx')
 const { buildCompactReport } = require('./reportCompact')
@@ -11,8 +10,9 @@ async function buildSlaDocx(model) {
     children.push(P(brief.meta.slice(i, i + 3).map((r) => r.label + ': ' + r.value).join('　　'), 'RptNote', { spacing: { before: 0, after: 60, line: 240 } }))
   }
   brief.tables.forEach((table, i) => {
-    if (brief.tables.length > 1) children.push(P(table.title + (i ? (model.lang === 'en' ? ' (continued)' : '（续）') : ''), 'RptH2', { spacing: { before: 100, after: 50, line: 260 } }))
-    children.push(docTable(table.head, table.rows, { widths: table.widths, align: table.align, keyRows: table.groupRows }))
+    const repeated = table.title === brief.tables[i - 1]?.title
+    if (brief.tables.length > 1) children.push(P(table.title + (repeated ? (model.lang === 'en' ? ' (continued)' : '（续）') : ''), 'RptH2', { spacing: { before: 100, after: 50, line: 260 } }))
+    children.push(docTable(table.head, table.rows, { widths: table.widths, align: table.align, keyRows: table.groupRows, groupRows: table.groupRows }))
   })
   for (const note of brief.notes) children.push(P(note, 'RptNote', { spacing: { before: 60, after: 0, line: 240 } }))
   return Packer.toBuffer(new Document({

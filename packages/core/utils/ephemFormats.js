@@ -362,7 +362,7 @@ function oemSatsFromSegments(segs, errors, warnings) {
     sats.push({
       name: list[0].objectName || list[0].objectId || 'OEM', objectId: realObjectId(list[0].objectId),
       frame, timeSystem: list[0].tsys, interp: { method: list[0].method, samples: list[0].samples },
-      t: nz.t, p: nz.p, v: nz.v, spans: nz.spans, meta: { segments: list.length, jumps: nz.report.jumps, gaps: nz.report.gaps,
+      t: nz.t, p: nz.p, v: nz.v, spans: nz.spans, meta: { segments: list.length, boundaries: nz.report.boundaries, jumps: nz.report.jumps, gaps: nz.report.gaps,
         sourceTimeDigits: list.reduce((d, s) => Math.max(d, s.sourceTimeDigits), 0),
         version: list[0].version, unitPos: list[0].units?.X || 'km', unitVel: hasV ? list[0].units?.X_DOT || 'km/s' : '' }
     })
@@ -497,8 +497,9 @@ function convertSat(s, target) {
   const n = s.t.length
   const p = new Float64Array(3 * n)
   const v = s.v ? new Float64Array(3 * n) : null
+  const times = NZ.stateTimes(s)
   for (let i = 0; i < n; i++) {
-    const ms = s.t[i]
+    const ms = times[i]
     const cT = T.julianCenturiesTT(ms)
     const gmst = sat.gstime(T.jdFromMs(ms))
     const nu = FR.nutationAngles(cT)
@@ -558,9 +559,6 @@ function segRanges(s) {
   }
   return out.length ? out : [{ a: 0, b: n - 1 }]
 }
-// 段首点若是解析时顺延 1 ms 的「段界后状态」，写出时还原到段界时刻（STK 靠 SegmentBoundaryTimes、
-// OEM 靠相邻两段同历元表达同刻两状态）；真缺口照原样
-const outTime = (s, k, isSegHead) => (isSegHead && k > 0 && s.t[k] - s.t[k - 1] <= NZ.NUDGE_MS && s.t[k] > s.t[k - 1] ? s.t[k - 1] : s.t[k])
 // 插值口径：调用方给了 opts.interp（导出对话框的选择）就用它，否则沿用星自己的
 function interpOut(s, o) {
   const ip = (o && o.interp) || s.interp || {}
@@ -573,6 +571,7 @@ function interpOut(s, o) {
 function serializeStkE(sats, opts) {
   const o = opts || {}
   const s = convertSat(sats[0], o.frame)
+  const times = NZ.stateTimes(s)
   const n = s.t.length
   const epoch = s.t[0]
   const ip = interpOut(s, o)
@@ -603,7 +602,7 @@ function serializeStkE(sats, opts) {
   for (let r = 0; r < R.length; r++) {
     if (r > 0) L.push('')   // 规范惯例：段界两侧的同刻两点之间空一行
     for (let k = R[r].a; k <= R[r].b; k++) {
-      const tm = outTime(s, k, r > 0 && k === R[r].a)
+      const tm = times[k]
       const cols = [fix6((tm - epoch) / 1000), sig9(s.p[3 * k]), sig9(s.p[3 * k + 1]), sig9(s.p[3 * k + 2])]
       if (s.v) cols.push(sig9(s.v[3 * k]), sig9(s.v[3 * k + 1]), sig9(s.v[3 * k + 2]))
       L.push(cols.join(' '))
@@ -626,17 +625,18 @@ function oemHeaderLines(opts) {
 // 一颗星的 OEM 段（各段的元数据值 + 数据下标）：KVN 与 XML 共用
 function oemSegments(raw, opts, ascii) {
   const s = convertSat(raw, opts && opts.frame)
+  const times = NZ.stateTimes(s)
   const ip = interpOut(s, opts)
   // INTERPOLATION_DEGREE = 插值多项式的次数：Lagrange 为点数 − 1，Hermite（位置 + 速度）为 2 × 点数 − 1
   const degree = ip.method === 'hermite' ? 2 * ip.samples - 1 : ip.samples - 1
   const id = oemObjectId(s)
   const name = ascii ? asciiName(s.name, realObjectId(s.objectId) || (s.noradId ? 'NORAD ' + s.noradId : '')) : (s.name || 'SATELLITE')
-  return segRanges(s).map((rg, r) => ({
-    s, rg, head: r > 0,
+  return segRanges(s).map(rg => ({
+    s, rg, times,
     meta: {
       OBJECT_NAME: name, OBJECT_ID: id, CENTER_NAME: 'EARTH',
       REF_FRAME: OEM_FRAME_OUT[FR.normFrame(s.frame)] || 'TEME', TIME_SYSTEM: 'UTC',
-      START_TIME: T.formatCcsds(outTime(s, rg.a, r > 0)), STOP_TIME: T.formatCcsds(s.t[rg.b]),
+      START_TIME: T.formatCcsds(times[rg.a]), STOP_TIME: T.formatCcsds(times[rg.b]),
       INTERPOLATION: ip.method === 'hermite' ? 'HERMITE' : 'LAGRANGE', INTERPOLATION_DEGREE: String(Math.max(1, degree))
     }
   }))
@@ -658,7 +658,7 @@ function oemKvnBody(raw, opts) {
     L.push('META_STOP')
     L.push('')
     for (let k = rg.a; k <= rg.b; k++) {
-      const cols = [T.formatCcsds(outTime(s, k, seg.head && k === rg.a)), sig9(s.p[3 * k]), sig9(s.p[3 * k + 1]), sig9(s.p[3 * k + 2])]
+      const cols = [T.formatCcsds(seg.times[k]), sig9(s.p[3 * k]), sig9(s.p[3 * k + 1]), sig9(s.p[3 * k + 2])]
       if (s.v) cols.push(sig9(s.v[3 * k]), sig9(s.v[3 * k + 1]), sig9(s.v[3 * k + 2]))
       L.push(cols.join(' '))
     }
@@ -688,7 +688,7 @@ function oemXmlBody(raw, opts) {
     L.push('      <data>')
     for (let k = rg.a; k <= rg.b; k++) {
       L.push('        <stateVector>')
-      L.push('          <EPOCH>' + T.formatCcsds(outTime(s, k, seg.head && k === rg.a)) + '</EPOCH>')
+      L.push('          <EPOCH>' + T.formatCcsds(seg.times[k]) + '</EPOCH>')
       L.push('          <X>' + sig9(s.p[3 * k]) + '</X>')
       L.push('          <Y>' + sig9(s.p[3 * k + 1]) + '</Y>')
       L.push('          <Z>' + sig9(s.p[3 * k + 2]) + '</Z>')

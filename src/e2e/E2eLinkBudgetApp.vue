@@ -13,7 +13,7 @@ import { askConfirm, confirmState } from '../shared/ui/useConfirm.js'   // 确�
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ActivationLock from '../components/ActivationLock.vue'
 import Icon from '../components/Icon.vue'
-import CityPicker from '../components/CityPicker.vue'
+import SitePicker from '../components/SitePicker.vue'
 import MarkLegend from '../components/MarkLegend.vue'
 import { loadStationSources, stationSiteGroups } from '../shared/stationImport.js'
 import { createSiteLookup } from './e2eSites.js'
@@ -45,6 +45,8 @@ import LbCustomColsDialog from '../components/LbCustomColsDialog.vue'
 import { E2E_RESULT_DEFS, E2E_DEFAULT_RESULT_KEYS, e2eSystemResultData, reconcileChainAvailability } from './e2eResults.js'
 import { loadOrder, saveOrder, normalizeOrder, makeDragOrder } from '../shared/lbResultOrder.js'
 import { makeResolver, evalRows, loadDefs, saveDefs, unitOf } from '../shared/lbCustomCols.js'
+import LbBudgetDetails from '../components/LbBudgetDetails.vue'
+import { requestBudgetDocument } from '../shared/budgetWaterfallLoader.js'
 import LbMultiBudget from '../components/LbMultiBudget.vue'
 import { resultRowIndices } from '../shared/lbResultSelection.js'
 import WaterfallTable from '../ngso/WaterfallTable.vue'
@@ -148,7 +150,9 @@ async function removeLibEntry(arr, cfg, kind) {
   if (arr.length <= 1) return
   const n = refCount(kind, cfg.id)
   if (n > 0 && !(await askConfirm(`「${cfg.name}」正被 ${n} 处链路引用，删除后相关引用将回退到库中第一份配置。确定删除？`))) return
-  const i = arr.indexOf(cfg); if (i >= 0) arr.splice(i, 1)
+  const idx = arr.findIndex((c) => c.id === cfg.id)
+  if (idx < 0 || arr.length <= 1) return   // 等待确认时库可能已更新
+  arr.splice(idx, 1)
   _libGone.add(cfg.id)   // 获焦并库（mergeLibFromDisk）不许把它从盘上的旧副本里捡回来
 }
 // 本会话删掉的库条目 id（见 mergeLibFromDisk）
@@ -159,8 +163,8 @@ function refCount(kind, id) {
     for (const r of rows || []) {
       if (!r) continue
       for (const nd of r.nodes || []) {
-        if (kind === 'es' && nd.kind === 'es' && nd.esId === id) n++
-        if (kind === 'sat' && nd.kind !== 'es' && nd.satId === id) n++
+        if (kind === 'es' && nd.kind === 'es' && resolveEs(nd.esId)?.id === id) n++
+        if (kind === 'sat' && nd.kind !== 'es' && resolveSat(nd.satId)?.id === id) n++
       }
     }
   }
@@ -238,8 +242,9 @@ const satSummary = (c) => [satOrbitBrief(c), c.form.gt ? 'G/T ' + c.form.gt : ''
 // 却以数据身份存进 configs.json、显示在检查器的「站点名称」输入框里 ⇒ 中英各备一份、生成时出对语言。
 const NODE_NAMES = { es: ['地球站', 'Earth Station'], tx: ['发信站', 'Tx Station'], rx: ['收信站', 'Rx Station'], relay: ['转接站', 'Relay Station'] }
 const nodeName = (k) => byLang(...NODE_NAMES[k])
+const stationNode = (name) => ({ ...newEsNode(name), esId: esConfigs[0]?.id || '' })
 function defaultChain(name) {
-  const a = newEsNode(nodeName('tx')), s = newSatNode('txp'), b = newEsNode(nodeName('rx'))
+  const a = stationNode(nodeName('tx')), s = newSatNode('txp'), b = stationNode(nodeName('rx'))
   b.longitude = '109.5'; b.latitude = '18.25'
   const h1 = newHop('rf'), h2 = newHop('rf')
   Object.assign(h1, GS_SIDE_DEFAULTS.up); h1.slantRange = '39500'; h1.elevation = '25'
@@ -454,7 +459,7 @@ function afterEdit(row, r) {
 }
 function insertNode(hopIdx, kind) {
   const row = cur.value; if (!row) return
-  const nd = kind === 'es' ? newEsNode(nodeName('relay')) : newSatNode(kind)
+  const nd = kind === 'es' ? stationNode(nodeName('relay')) : newSatNode(kind)
   if (kind === 'es') { nd.longitude = '104.0'; nd.latitude = '30.6' }
   afterEdit(row, insertNodeAt(row, hopIdx, nd))
 }
@@ -483,7 +488,7 @@ function toggleEndpoint(i) {
   let nd
   if (old.kind === 'es') nd = newSatNode('regen', old.name && !PLACEHOLDER_NODE_NAMES.includes(old.name) ? old.name : '')
   else {
-    nd = newEsNode(nodeName(i === 0 ? 'tx' : 'rx'))
+    nd = stationNode(nodeName(i === 0 ? 'tx' : 'rx'))
     if (i !== 0) { nd.longitude = '109.5'; nd.latitude = '18.25' }
   }
   afterEdit(row, toggleEndpointAt(row, i, nd))
@@ -494,7 +499,7 @@ function toggleEndpoint(i) {
 function extendEnd(i, kind) {
   const row = cur.value; if (!row) return
   const head = i === 0
-  const nd = kind === 'es' ? newEsNode(nodeName(head ? 'tx' : 'rx')) : newSatNode('regen')
+  const nd = kind === 'es' ? stationNode(nodeName(head ? 'tx' : 'rx')) : newSatNode('regen')
   if (kind === 'es' && !head) { nd.longitude = '109.5'; nd.latitude = '18.25' }
   afterEdit(row, extendEndAt(row, i, nd))
 }
@@ -559,7 +564,6 @@ const mapGroups = shallowRef([])
 const siteTitle = byLang('选择站址', 'Select site')
 function openSitePicker() {
   cityClose()
-  mapGroups.value = stationSiteGroups(loadStationSources())
   cityDlg.value = true
 }
 let cityTimer = null, citySeq = 0
@@ -835,6 +839,8 @@ const stationGeoOf = (nd, hop) => ({
 async function solveChainGeometry(row, chain) {
   const t0ISO = resolveGeoT0ISO(geoT0Mode.value, geoT0ISO.value)
   const solved = []
+  // 自动档必须完整解出全部距离；无解时不能回落到描述子里原有的手动值。
+  for (const hop of chain.hops) { delete hop.slantRange; delete hop.rangeKm }
   for (let i = 0; i < row.hops.length; i++) {
     const a = row.nodes[i], b = row.nodes[i + 1], h = row.hops[i]
     const t = hopTypeOf(a, b, h)
@@ -842,25 +848,31 @@ async function solveChainGeometry(row, chain) {
       const es = (t === 'up') ? a : b, satNode = (t === 'up') ? b : a
       const orbit = satOrbitOf(satNode)
       if (!orbit) return { error: `第 ${i + 1} 跳：卫星「${satLabelOf(satNode)}」没有可用轨道（GSO 需定点经度；NGSO 需轨道高度或选一颗星）` }
-      const st = stationGeoOf(es, h)
-      // 站址与最低仰角是自动几何的两个必备入参：缺了求解器会按 0 兜底，那就成了「悄悄按赤道
-      // 0°N/0°E、0° 仰角算」——宁可报因
-      if (!isFinite(st.lonDeg) || !isFinite(st.latDeg)) return { error: `第 ${i + 1} 跳：地球站「${es.name || ''}」缺经纬度，无法解几何` }
-      if (!isFinite(pf(h.elevation))) return { error: `第 ${i + 1} 跳缺最低仰角（°）——自动几何按它解最差工况` }
-      // GSO 跳：这一格多半是手动档按真几何回填的两位小数（就近取整可高出真值 0.005°），门限按显示分辨率的一半放宽
-      // （口径见 e2eChainEdit.autoGeoMinElev）；NGSO 门限决定最差斜距，原样
-      st.minElevDeg = autoGeoMinElev(orbit, st.minElevDeg)
+      // 地面站 → 单颗透明转发星 → 地面站是一段，收发两跳必须取同一瞬间。
+      // 再生类节点仍按独立解调段求解；单边星地跳给求解器同一站。
+      const paired = t === 'up' && b.kind === 'txp' && row.nodes[i + 2]?.kind === 'es'
+      const endpoints = paired ? [es, row.nodes[i + 2]] : [es]
+      const sites = []
+      for (const [offset, station] of endpoints.entries()) {
+        const hop = row.hops[i + offset]
+        const st = stationGeoOf(station, hop)
+        if (!isFinite(st.lonDeg) || !isFinite(st.latDeg)) return { error: `第 ${i + offset + 1} 跳地球站「${station.name || ''}」缺经纬度` }
+        if (!isFinite(pf(hop.elevation))) return { error: `第 ${i + offset + 1} 跳缺最低仰角（°）` }
+        st.minElevDeg = autoGeoMinElev(orbit, st.minElevDeg)
+        sites.push(st)
+      }
       let g = null
-      try { g = await api.linkBudget.ngsoGeometry({ orbit, tx: st, rx: st, t0ISO, horizonHours: geoHorizonHours.value }) } catch (e) { g = null }
-      if (!g || !g.feasible) return { error: `第 ${i + 1} 跳几何无解：${(g && g.reason) || '求解失败'}` }
-      const w = g.worst.up
-      // Keep full precision for limb clearance, FSL and propagation delay.
-      chain.hops[i].slantRange = w.slantKm
-      chain.hops[i].elevation = w.elevDeg
-      chain.hops[i].pathAzimuth = w.azDeg
-      if (t === 'down') applyPfdOrbit(chain.nodes[i], chain.hops[i], g.elements)
-      // tISO / win：本跳几何取自的那一刻（典型时刻 t*）与本次搜索时窗，供几何结果追溯
-      solved.push({ slantRange: w.slantKm.toFixed(2), elevation: w.elevDeg.toFixed(2), method: g.method || '', tISO: (g.search && g.search.typicalISO) || '', win: g.search ? { t0ISO: g.search.t0ISO, hours: g.search.horizonHours } : null })
+      try { g = await api.linkBudget.ngsoGeometry({ orbit, tx: sites[0], rx: sites[1] || sites[0], t0ISO, horizonHours: geoHorizonHours.value }) } catch (e) { g = null }
+      if (!g || !g.feasible) return { error: `第 ${i + 1} 跳几何无解：${g?.reason || '求解失败'}` }
+      for (const offset of sites.keys()) {
+        const j = i + offset
+        const down = t === 'down' || offset === 1
+        const w = down ? g.worst.dn : g.worst.up
+        Object.assign(chain.hops[j], { slantRange: w.slantKm, elevation: w.elevDeg, pathAzimuth: w.azDeg })
+        if (down) applyPfdOrbit(chain.nodes[j], chain.hops[j], g.elements)
+        solved.push({ slantRange: w.slantKm.toFixed(2), elevation: w.elevDeg.toFixed(2), method: g.method || '', tISO: g.search?.typicalISO || '', win: g.search ? { t0ISO: g.search.t0ISO, hours: g.search.horizonHours } : null })
+      }
+      if (paired) i++
     } else {
       // 手动圆轨道历元钉到本链 t0（pinCircularEpoch）：主进程星间端点缺历元按计算那一刻补，与时间轴上的 t0 不同步
       const orbitA = pinCircularEpoch(satOrbitOf(a), t0ISO), orbitB = pinCircularEpoch(satOrbitOf(b), t0ISO)
@@ -1013,6 +1025,8 @@ async function refreshSlaScan(chainOf, gen) {
 }
 
 // ============ 详细预算文档区 ============
+const detailView = ref({ tab: 'common', query: '' })
+let documentVersion = 0
 const segments = ref([])
 const reportLang = ref(getLang())
 onLangChange((l) => { reportLang.value = l; refreshDoc() })
@@ -1029,12 +1043,15 @@ onLangChange(() => {
   syncChainNames()
 })
 async function refreshDoc() {
+  const version = ++documentVersion
   const d = curResult.value
-  if (!api || !d) { segments.value = []; return }
-  let segs = []
-  try { segs = await api.linkBudget.waterfall({ results: JSON.parse(JSON.stringify(d)), lang: reportLang.value, orbitType: ORBIT, adaptUnits: isUnitAdaptive() }) } catch (e) { segs = [] }
-  // 等回包期间换了链 / 换了配置（结果已清）：这份是上一条的，不往上贴
-  if (curResult.value === d) segments.value = segs
+  segments.value = []
+  if (!api || !d) return
+  try {
+    const segs = await requestBudgetDocument(api, { data: d }, ORBIT, reportLang.value, isUnitAdaptive())
+    if (version !== documentVersion) return
+    if (curResult.value === d) segments.value = segs
+  } catch (e) { if (version === documentVersion) toast(e.message || String(e)) }
 }
 watch([curResult, curIdx], refreshDoc)
 // 功能区「单位」档改动（本窗切换或别的链路预算窗改的）：速率读数就地跟上 + 详细预算重取一次。
@@ -1691,11 +1708,11 @@ async function satEntryForCtx(s) {
   syncAutoNames(satConfigs, 'sat')
   return cfg
 }
-// 站型对号（只按口径）→ 库条目 id；站没带口径返回 ''（沿用缺省引用＝库第一份，同新建节点）。
+// 站型对号（只按口径）→ 库条目 id；站没带口径时与新建节点一样引用第一份。
 // 新条目当场落库（id 规则同 duplicateEsConfig）：同一批里下一个同口径的站就命中它，不再另建一份。
 function esIdForSite(p) {
   const t = esStationType(esConfigs, { diaM: Number(p.diaM), radome: p.radome === true, prefer: esConfigs[0], lossKeys: null })
-  if (!t) return ''
+  if (!t) return esConfigs[0]?.id || ''
   if (t.hit) return t.hit.id
   esConfigs.push({ id: 'es' + (_esSeq++), name: t.make.name, nameAuto: t.make.nameAuto, form: t.make.form })
   syncAutoNames(esConfigs, 'es')
@@ -1781,6 +1798,7 @@ async function isFactoryChain(row) {
   for (let i = 0; i < ref.nodes.length; i++) {
     const a = bare(row.nodes[i]), b = bare(ref.nodes[i])
     const site = a.kind === 'es' && b.kind === 'es'
+    if (site && !a.esId) a.esId = b.esId   // 老配置的空引用也是第一份
     const got = site ? { rainRate: a.rainRate, altitude: a.altitude } : null
     if (site) { a.name = phName(a.name); b.name = phName(b.name); a.rainRate = b.rainRate; a.altitude = b.altitude }
     if (stableStringify(a) !== stableStringify(b)) return false
@@ -2232,7 +2250,7 @@ onMounted(async () => {
             <div v-else-if="!segments.length" class="lb-placeholder">尚无预算结果。</div>
             <div v-else class="lbx-doc e2-doc">
               <div class="lbx-doc-main"><WaterfallTable :segments="segments" pick="cascade" :lang="reportLang" /></div>
-              <div class="lbx-doc-ref"><WaterfallTable :segments="segments" pick="rest" :lang="reportLang" /></div>
+              <div class="lbx-doc-ref"><LbBudgetDetails :segments="segments" :lang="reportLang" orbit-type="E2E" v-model:view="detailView" /></div>
             </div>
           </LbSection>
         </div>
@@ -2262,11 +2280,7 @@ onMounted(async () => {
       @close="slaOpen = false" @pick="slaIdx = $event" @adopt="slaSetAdopt" @include="slaSetInclude"
       @param="slaSetParam" @toggle-all="slaToggleAll" :sla-count="slaCount" @clear="slaClear" @export="openSlaReportDialog" />
 
-    <CityPicker v-if="cityDlg" single site-mode :title="siteTitle"
-                :extra="[{ label: '地图', labelEn: 'Map', groups: mapGroups }]"
-                @add="pickCity($event[0])" @close="cityDlg = false">
-      <template #symbol="{ item }"><MarkLegend v-if="item.legend" :size="16" v-bind="item.legend" /></template>
-    </CityPicker>
+    <SitePicker v-if="cityDlg" @pick="pickCity" @close="cityDlg = false" />
     <!-- 导入链路（链路列表的按钮）：星座 3D 主窗建的图上链路，勾选后经 onLinkImport 排进上下文队列 -->
     <LinkImportDialog v-if="linkImpOpen" kind="e2e" @import="onLinkImport" @close="linkImpOpen = false" />
 
@@ -2304,7 +2318,7 @@ html[data-theme='dark'] .lb-shell { --up: #4a8fc9; --dn: #d2792f; }
 .e2-tbl th.c-res i { font-style: normal; font-weight: 400; color: var(--text-faint); }
 .e2-tbl td.c-idx { user-select: none; }
 .e2-tbl { width: 100%; border-collapse: collapse; font-size: var(--lb-fs, 11px); font-variant-numeric: tabular-nums; }
-.e2-tbl th { text-align: right; font-weight: 600; color: var(--text-muted); padding: 3px 8px; white-space: nowrap; border-bottom: 1px solid var(--lb-rule); }
+.e2-tbl th { text-align: left; font-weight: 600; color: var(--text-muted); padding: 3px 8px; white-space: nowrap; border-bottom: 1px solid var(--lb-rule); }
 /* 顶线不再画：节头（LbSection）下缘已是一条 2px 题线，紧贴着再来一条就成了双粗线 */
 .e2-tbl thead tr { border-top: 0; }
 .e2-tbl tbody tr { border-bottom: 1px solid var(--lb-rule-soft); cursor: pointer; }
@@ -2314,15 +2328,14 @@ html[data-theme='dark'] .lb-shell { --up: #4a8fc9; --dn: #d2792f; }
 /* 当前行的序号格整格点亮——与另三窗 StationGrid 的 tr.cur > td.sg-sel 同一枚标记，
    下方「链路构成」「详细预算」节头那两枚 #n 与它同形。tr.on 原有的整行灰底保留。 */
 .e2-tbl tbody tr.on > td.c-idx { background: var(--accent-fill); color: var(--accent-on); font-weight: 700; }
-.e2-tbl td { padding: 2px 8px; text-align: right; color: var(--text); white-space: nowrap; }
+.e2-tbl td { padding: 2px 8px; text-align: left; color: var(--text); white-space: nowrap; }
 /* 行号列：--text-faint 在明暗两主题分别只有 2.5 / 3.1，而它是「第几条链路」的定位列，
    不是装饰——退一档到 muted（5.4 / 6.8），全窗其余文本与控件也一律 ≥4.5。 */
-.e2-tbl .c-idx { width: 30px; text-align: left; color: var(--text-muted); }
-.e2-tbl .c-nm { text-align: left; min-width: 180px; }
-.e2-tbl th.c-nm, .e2-tbl th.c-lib, .e2-tbl th.c-idx { text-align: left; }
-.e2-tbl .c-lib { text-align: left; min-width: 150px; }
+.e2-tbl .c-idx { width: 30px; color: var(--text-muted); }
+.e2-tbl .c-nm { min-width: 180px; }
+.e2-tbl .c-lib { min-width: 150px; }
 .e2-tbl .c-n { min-width: 96px; }
-.e2-tbl .c-act { width: 72px; text-align: right; }   /* 复制 / 删除 两枚钮 + 报错标记 */
+.e2-tbl .c-act { width: 72px; }   /* 复制 / 删除 两枚钮 + 报错标记 */
 /* 名称格：让出输入框自身的 1px 边 + 3px 内距，框里的字与列头「名称」左缘对齐 */
 .e2-tbl td.c-nm { padding-left: 4px; }
 /* 行尾动作钮平时无框（一列框墙是噪声），悬停 / 当前行才浮出；按钮自身悬停仍描深一档 */
@@ -2342,7 +2355,7 @@ html[data-theme='dark'] .lb-shell { --up: #4a8fc9; --dn: #d2792f; }
 .e2-in:hover { background: var(--field-bg); border-color: var(--field-border-hover); }
 .e2-in:focus { outline: none; background: var(--field-bg); border-color: var(--accent-ui); }
 .e2-in.wide { width: 100%; }
-.e2-in.num { text-align: right; font-variant-numeric: tabular-nums; }
+.e2-in.num { text-align: left; font-variant-numeric: tabular-nums; }
 .e2-libsel { display: inline-flex; align-items: center; gap: 3px; width: 100%; }
 .e2-sel {
   flex: 1; min-width: 0; font: inherit; font-size: inherit; padding: 1px 3px; cursor: pointer;

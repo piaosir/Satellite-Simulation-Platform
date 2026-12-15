@@ -1,0 +1,376 @@
+{
+  "environment": "AMD Ryzen 9 8945HX with Radeon Graphics v22.16.0",
+  "electron": "31.7.7",
+  "unit": "ms",
+  "nodeCore": [
+    {
+      "label": "Ku",
+      "count": 1,
+      "rounds": 11,
+      "events": 10,
+      "old": 11.471,
+      "cold": 1.551,
+      "warm": 0.704,
+      "heapMiB": 0.827,
+      "rssMiB": 43.141,
+      "speedup": 7.4,
+      "stats": {
+        "solarPositions": 42,
+        "propagations": 0,
+        "directions": 564,
+        "interpolations": 0,
+        "convolutions": 572,
+        "thresholds": 16
+      },
+      "warmStats": {
+        "solarPositions": 0,
+        "propagations": 0,
+        "directions": 564,
+        "interpolations": 0,
+        "convolutions": 28,
+        "thresholds": 0
+      }
+    },
+    {
+      "label": "Ku",
+      "count": 8,
+      "rounds": 5,
+      "events": 84,
+      "old": 114.136,
+      "cold": 4.719,
+      "warm": 2.876,
+      "heapMiB": 2.453,
+      "rssMiB": 47.59,
+      "speedup": 24.19,
+      "stats": {
+        "solarPositions": 86,
+        "propagations": 0,
+        "directions": 4720,
+        "interpolations": 0,
+        "convolutions": 1490,
+        "thresholds": 37
+      },
+      "warmStats": {
+        "solarPositions": 0,
+        "propagations": 0,
+        "directions": 4720,
+        "interpolations": 0,
+        "convolutions": 232,
+        "thresholds": 0
+      }
+    },
+    {
+      "label": "Ku",
+      "count": 68,
+      "rounds": 5,
+      "events": 709,
+      "old": 850.538,
+      "cold": 20.695,
+      "warm": 14.1,
+      "heapMiB": 14.76,
+      "rssMiB": 67.242,
+      "speedup": 41.1,
+      "stats": {
+        "solarPositions": 90,
+        "propagations": 0,
+        "directions": 40113,
+        "interpolations": 0,
+        "convolutions": 3311,
+        "thresholds": 39
+      },
+      "warmStats": {
+        "solarPositions": 0,
+        "propagations": 0,
+        "directions": 40113,
+        "interpolations": 0,
+        "convolutions": 1985,
+        "thresholds": 0
+      }
+    },
+    {
+      "label": "Ku",
+      "count": 100,
+      "rounds": 5,
+      "events": 1041,
+      "old": 1100.435,
+      "cold": 24.236,
+      "warm": 15.815,
+      "heapMiB": 6.015,
+      "rssMiB": 75.98,
+      "speedup": 45.4,
+      "stats": {
+        "solarPositions": 90,
+        "propagations": 0,
+        "directions": 58939,
+        "interpolations": 0,
+        "convolutions": 4245,
+        "thresholds": 39
+      },
+      "warmStats": {
+        "solarPositions": 0,
+        "propagations": 0,
+        "directions": 58939,
+        "interpolations": 0,
+        "convolutions": 2919,
+        "thresholds": 0
+      }
+    },
+    {
+      "label": "Ku",
+      "count": 500,
+      "rounds": 5,
+      "events": 5199,
+      "old": 6222.465,
+      "cold": 112.791,
+      "warm": 104.715,
+      "heapMiB": 13.309,
+      "rssMiB": 96.949,
+      "speedup": 55.17,
+      "stats": {
+        "solarPositions": 94,
+        "propagations": 0,
+        "directions": 294075,
+        "interpolations": 0,
+        "convolutions": 15949,
+        "thresholds": 41
+      },
+      "warmStats": {
+        "solarPositions": 0,
+        "propagations": 0,
+        "directions": 294075,
+        "interpolations": 0,
+        "convolutions": 14555,
+        "thresholds": 0
+      }
+    },
+    {
+      "label": "C geometric",
+      "count": 68,
+      "rounds": 5,
+      "events": 2177,
+      "old": 1675.691,
+      "cold": 40.39,
+      "warm": 33.754,
+      "heapMiB": 8.682,
+      "rssMiB": 99.691,
+      "speedup": 41.49,
+      "stats": {
+        "solarPositions": 122,
+        "propagations": 0,
+        "directions": 119087,
+        "interpolations": 0,
+        "convolutions": 4765,
+        "thresholds": 0
+      },
+      "warmStats": {
+        "solarPositions": 0,
+        "propagations": 0,
+        "directions": 119087,
+        "interpolations": 0,
+        "convolutions": 4765,
+        "thresholds": 0
+      }
+    },
+    {
+      "label": "Ku different Tsys",
+      "count": 68,
+      "rounds": 5,
+      "events": 704,
+      "old": 723.976,
+      "cold": 19.788,
+      "warm": 14.04,
+      "heapMiB": 15.112,
+      "rssMiB": 99.348,
+      "speedup": 36.59,
+      "stats": {
+        "solarPositions": 90,
+        "propagations": 0,
+        "directions": 39930,
+        "interpolations": 0,
+        "convolutions": 40810,
+        "thresholds": 1142
+      },
+      "warmStats": {
+        "solarPositions": 0,
+        "propagations": 0,
+        "directions": 39930,
+        "interpolations": 0,
+        "convolutions": 1982,
+        "thresholds": 0
+      }
+    },
+    {
+      "label": "OMM",
+      "count": 8,
+      "rounds": 5,
+      "events": 42,
+      "old": 183.207,
+      "cold": 32.178,
+      "warm": 9.07,
+      "heapMiB": 9.538,
+      "rssMiB": 100.391,
+      "speedup": 5.69,
+      "stats": {
+        "solarPositions": 65,
+        "propagations": 1985,
+        "directions": 21196,
+        "interpolations": 21238,
+        "convolutions": 1258,
+        "thresholds": 30
+      },
+      "warmStats": {
+        "solarPositions": 0,
+        "propagations": 0,
+        "directions": 21196,
+        "interpolations": 21238,
+        "convolutions": 238,
+        "thresholds": 0
+      }
+    },
+    {
+      "label": "OMM 5 deg",
+      "count": 8,
+      "rounds": 5,
+      "events": 50,
+      "old": 502.649,
+      "cold": 41.831,
+      "warm": 12.913,
+      "heapMiB": 10.032,
+      "rssMiB": 98.895,
+      "speedup": 12.02,
+      "stats": {
+        "solarPositions": 135,
+        "propagations": 2310,
+        "directions": 39609,
+        "interpolations": 39642,
+        "convolutions": 2001,
+        "thresholds": 47
+      },
+      "warmStats": {
+        "solarPositions": 0,
+        "propagations": 0,
+        "directions": 39609,
+        "interpolations": 39642,
+        "convolutions": 403,
+        "thresholds": 0
+      }
+    }
+  ],
+  "electronBatches": [
+    {
+      "n": 1,
+      "first": 78.1,
+      "ipc": 1.4,
+      "e2e": 3.2,
+      "runs": [
+        {
+          "first": 82,
+          "ipc": 1.4,
+          "e2e": 3.8
+        },
+        {
+          "first": 78.1,
+          "ipc": 1.5,
+          "e2e": 3.2
+        },
+        {
+          "first": 73.3,
+          "ipc": 1.2,
+          "e2e": 3
+        }
+      ]
+    },
+    {
+      "n": 8,
+      "first": 88.5,
+      "ipc": 5.6,
+      "e2e": 9.3,
+      "runs": [
+        {
+          "first": 92.2,
+          "ipc": 5.6,
+          "e2e": 9.3
+        },
+        {
+          "first": 88.5,
+          "ipc": 6.1,
+          "e2e": 9.1
+        },
+        {
+          "first": 88.5,
+          "ipc": 5.6,
+          "e2e": 9.3
+        }
+      ]
+    },
+    {
+      "n": 68,
+      "first": 159.2,
+      "ipc": 40.8,
+      "e2e": 66.1,
+      "runs": [
+        {
+          "first": 159.2,
+          "ipc": 42.1,
+          "e2e": 67.1
+        },
+        {
+          "first": 157.5,
+          "ipc": 40.8,
+          "e2e": 63.3
+        },
+        {
+          "first": 164,
+          "ipc": 39.4,
+          "e2e": 66.1
+        }
+      ]
+    },
+    {
+      "n": 100,
+      "first": 167.2,
+      "ipc": 50.7,
+      "e2e": 82.7,
+      "runs": [
+        {
+          "first": 238.8,
+          "ipc": 60.4,
+          "e2e": 91.5
+        },
+        {
+          "first": 167.2,
+          "ipc": 50.3,
+          "e2e": 82.7
+        },
+        {
+          "first": 167.2,
+          "ipc": 50.7,
+          "e2e": 81.7
+        }
+      ]
+    },
+    {
+      "n": 500,
+      "first": 509.3,
+      "ipc": 246.9,
+      "e2e": 418.9,
+      "runs": [
+        {
+          "first": 558.2,
+          "ipc": 321.3,
+          "e2e": 458.7
+        },
+        {
+          "first": 502.8,
+          "ipc": 236.8,
+          "e2e": 396.8
+        },
+        {
+          "first": 509.3,
+          "ipc": 246.9,
+          "e2e": 418.9
+        }
+      ]
+    }
+  ]
+}

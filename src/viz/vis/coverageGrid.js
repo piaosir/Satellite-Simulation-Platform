@@ -9,12 +9,12 @@
 // 分批可续算：createCoverageRun 返回 { T, stepBatch(k), finalize() }，由 useVisibility 按「时间批」分帧调用，
 // 避免长扫描冻结 UI（accessWindows 分帧同款思路，只是这里状态在累加器里跨批延续）。
 import sat from '../constellation/satellite.js'
-import { posAt } from '../constellation/satPos.js'   // 取位的唯一入口
+import { overlaysOf, posAtSource, propOf } from '../constellation/satPos.js'
 import { orbitCanReach } from './visibility.js'
 import { schemeColorsRGB } from '../grd/colormap.js'
 // 球面多边形（建链模块同一份：边按经纬度线性、跨日界线逐边取短路展开）；区间精确覆盖用的三次 Hermite 与可检出下限（唯一访问引擎）
 import { pgRing, pgContains } from '../../../packages/core/models/mapLinkPoints.mjs'
-import { temeToEcef, hermitePositive, coverMinDetectSec } from '../../../packages/core/utils/access/accessCore.mjs'
+import { temeToEcef, hermitePositive, coverMinDetectSec, ephemerisArcs } from '../../../packages/core/utils/access/accessCore.mjs'
 
 const DEG = Math.PI / 180
 const RE = 6378.137   // 地球赤道半径（km），球面覆盖冠半角用
@@ -50,25 +50,32 @@ const d180 = (d) => ((d % 360) + 540) % 360 - 180   // 经差折到 [−180, 180
 export function makeCoverageGrid(region, stepDeg) {
   const step = clamp(Number(stepDeg) || 5, 0.25, 30)
   const r = region || {}
+  // 只有显式的 global 才能铺全球。坏坐标不能用全球边界补齐，也不能丢点后另算一个多边形。
+  const invalid = () => ({ cells: [], step, invalid: true })
+  const validLL = (lon, lat) => Number.isFinite(lon) && Math.abs(lon) <= 180 && Number.isFinite(lat) && Math.abs(lat) <= 90
   let latMin = -90, latMax = 90, lonMin = -180, lonMax = 180, span = 360
   let ring = null
   if (r.kind === 'bounds') {
-    latMin = clamp(Number(r.latMin), -90, 90); latMax = clamp(Number(r.latMax), -90, 90)
-    lonMin = Number.isFinite(r.lonMin) ? r.lonMin : -180; lonMax = Number.isFinite(r.lonMax) ? r.lonMax : 180
+    if (!validLL(r.lonMin, r.latMin) || !validLL(r.lonMax, r.latMax) || r.latMin >= r.latMax) return invalid()
+    latMin = r.latMin; latMax = r.latMax; lonMin = r.lonMin; lonMax = r.lonMax
     span = lonMax - lonMin
     if (span < 0) span += 360   // 跨日界线：从 lonMin 往东走到 lonMax
-  } else if (r.kind === 'poly' && Array.isArray(r.poly) && r.poly.length >= 3) {
+    if (!span) return invalid()
+  } else if (r.kind === 'poly') {
+    if (!Array.isArray(r.poly) || !r.poly.every((q) => Array.isArray(q) && validLL(q[0], q[1]))) return invalid()
     ring = pgRing(r.poly)
-    if (ring.length < 3) return { cells: [], step, latMin, latMax, lonMin, lonMax }
+    if (ring.length < 3) return invalid()
     latMin = 90; latMax = -90; lonMin = Infinity; lonMax = -Infinity
+    let prev = ring[ring.length - 1], area2 = 0
     for (const p of ring) {
       if (p.lat < latMin) latMin = p.lat; if (p.lat > latMax) latMax = p.lat
       if (p.lon < lonMin) lonMin = p.lon; if (p.lon > lonMax) lonMax = p.lon
+      area2 += prev.lon * p.lat - p.lon * prev.lat
+      prev = p
     }
     span = lonMax - lonMin
-  }
-  if (!(latMax > latMin)) { const t = latMin; latMin = Math.min(t, latMax); latMax = Math.max(t, latMax) }
-  if (latMax === latMin) { latMin -= step; latMax += step }
+    if (!area2 || span > 360) return invalid()
+  } else if (r.kind !== 'global') return invalid()
   const cells = []
   for (let lat = latMin + step / 2; lat < latMax; lat += step) {
     const la = clamp(lat, -89.999, 89.999)
@@ -117,8 +124,8 @@ export function createCoverageRun(entries, grid, times, params) {
   const sampleSec = Math.max(5, Number(params.sampleSec) || 60)
   const H = Math.max(0, Number(params.horizonSec) || 0)                // 分析时窗（s）
   const nFull = Math.floor(H / sampleSec + 1e-9)
-  const T = nFull + 1 + (H - nFull * sampleSec > 1e-6 ? 1 : 0)        // 采样数（含末尾补的那一拍）
-  const tOf = (j) => (j <= nFull ? j * sampleSec : H)                  // 第 j 拍的相对时刻（s）
+  const regularCount = nFull + 1 + (H - nFull * sampleSec > 1e-6 ? 1 : 0)
+  const regularTime = (j) => (j <= nFull ? j * sampleSec : H)
   const nowMs = times.now.getTime()
   const ccMs = (times.ccNow || times.now).getTime()
 
@@ -127,7 +134,32 @@ export function createCoverageRun(entries, grid, times, params) {
   for (const c of cells) { if (c.lat < rLatMin) rLatMin = c.lat; if (c.lat > rLatMax) rLatMax = c.lat }
   const nearLat = (rLatMin <= 0 && rLatMax >= 0) ? 0 : (Math.abs(rLatMin) <= Math.abs(rLatMax) ? rLatMin : rLatMax)
   const active = []
-  for (let s = 0; s < M; s++) if (orbitCanReach(entries[s].rec, nearLat, minElevDeg)) active.push(s)
+  // 所有星的段界合并到同一相对时间轴，保持逐格并集、重数和分批推进的语义。
+  // 不能只插端点：空档两端都能取位，仍需逐星限定可插值的弧段。
+  const cuts = new Set()
+  for (let s = 0; s < M; s++) {
+    const rec = propOf(entries[s]), cc = !!entries[s]._cc
+    if (!orbitCanReach(rec, nearLat, minElevDeg)) continue
+    const base = cc ? ccMs : nowMs
+    const arcs = ephemerisArcs(rec, overlaysOf(rec), base, base + H * 1000, 1)
+    if (arcs) {
+      for (const a of arcs) {
+        a.start = (a.start - base) / 1000
+        a.end = (a.end - base) / 1000
+        if (a.end > a.start) { cuts.add(a.start); cuts.add(a.end) }
+      }
+    }
+    active.push({ rec, cc, base, arcs, index: 0 })
+  }
+  let timeline = null
+  if (cuts.size) {
+    for (let j = 0; j < regularCount; j++) cuts.add(regularTime(j))
+    timeline = [...cuts].sort((a, b) => a - b)
+  }
+  const T = timeline ? timeline.length : regularCount
+  // 星历段界是给定时刻。跨区间合并时只消除浮点舍入，保留真实的毫秒缺口。
+  const gapEps = timeline ? 8 * Number.EPSILON * Math.max(1, H) : GAP_EPS
+  const tOf = timeline ? (j) => timeline[j] : regularTime
   const A = active.length
 
   // 网格按行分桶（同纬度一行），行按纬度升序、行内按经度升序（跨日界线的行生成序不单调）：散射时二分取经度窗
@@ -185,9 +217,8 @@ export function createCoverageRun(entries, grid, times, params) {
   let ti = 0
 
   // 一颗星（活跃序号 q）在某拍的状态 → S
-  function sampleSat(S, q, rec, cc, tReal, gReal, tCc, gCc) {
-    const g = cc ? gCc : gReal
-    const pv = posAt(rec, cc ? tCc : tReal)
+  function sampleSat(S, q, rec, t, g) {
+    const pv = posAtSource(rec, t)
     if (!pv || !pv.position || !pv.velocity) { S.ok[q] = 0; return }
     const gd = sat.eciToGeodetic(pv.position, g)
     temeToEcef(pv.position, pv.velocity, g, ecf)
@@ -359,11 +390,15 @@ export function createCoverageRun(entries, grid, times, params) {
   function recordGap(i, g) { if (g > maxGap[i]) maxGap[i] = g; gapSum[i] += g; gapCnt[i]++ }
   // 逐格区间表的留底（params.traceCells = [胞元下标…]，单测对拍用；不给就不记）
   const trace = Array.isArray(params.traceCells) && params.traceCells.length ? new Map(params.traceCells.map((i) => [i, []])) : null
-  // 胞元 i 新增一段覆盖 [s, e]：与上一段相隔 > GAP_EPS 才算一次新访问，并记下其间的中断（首段记时窗起点以来的中断）
+  // 胞元 i 新增一段覆盖 [s, e]，有空档时记下中断并计一次新访问。
   function addCov(i, s, e) {
     const le = lastEnd[i]
-    const fresh = le < 0 || s - le > GAP_EPS
-    if (le < 0) { accCount[i]++; if (s > GAP_EPS) recordGap(i, s) } else if (s - le > GAP_EPS) { accCount[i]++; recordGap(i, s - le) }
+    const fresh = le < 0 || s - le > gapEps
+    if (fresh) {
+      accCount[i]++
+      const gap = le < 0 ? s : s - le
+      if (gap > gapEps) recordGap(i, gap)
+    }
     covT[i] += e - s
     lastEnd[i] = e
     if (trace) { const L = trace.get(i); if (L) { if (fresh || !L.length) L.push([s, e]); else L[L.length - 1][1] = e } }
@@ -416,10 +451,24 @@ export function createCoverageRun(entries, grid, times, params) {
       const tRel = tOf(ti), dtMs = tRel * 1000
       const tReal = new Date(nowMs + dtMs), gReal = sat.gstime(tReal)
       const tCc = new Date(ccMs + dtMs), gCc = sat.gstime(tCc)
+      const tA = ti > 0 ? tOf(ti - 1) : tRel
       const S = ti === 0 ? SA : SB
-      for (let q = 0; q < A; q++) { const e = entries[active[q]]; sampleSat(S, q, e.rec, e._cc, tReal, gReal, tCc, gCc) }
+      for (let q = 0; q < A; q++) {
+        const e = active[q], g = e.cc ? gCc : gReal
+        if (!e.arcs) { sampleSat(S, q, e.rec, e.cc ? tCc : tReal, g); continue }
+        if (ti === 0) { SA.ok[q] = 0; continue }
+        while (e.index < e.arcs.length && e.arcs[e.index].end <= tA) e.index++
+        const arc = e.arcs[e.index]
+        if (!arc || arc.start > tA || arc.end < tRel) { SB.ok[q] = 0; continue }
+        // 同刻切源时不能把上一段的终态当作下一段的初态。
+        if (arc.start === tA) {
+          const ms = e.base + tA * 1000
+          sampleSat(SA, q, arc.source, Math.max(ms, arc.firstMs), sat.gstime(new Date(ms)))
+        }
+        sampleSat(SB, q, arc.source, e.base + dtMs, g)
+      }
       if (ti > 0) {
-        const tA = tOf(ti - 1), h = tRel - tA
+        const h = tRel - tA
         if (h > 0) {
           for (let q = 0; q < A; q++) scatterInterval(q, h)
           resolveInterval(tA, tRel)
@@ -435,7 +484,7 @@ export function createCoverageRun(entries, grid, times, params) {
     for (let i = 0; i < N; i++) {
       const le = lastEnd[i]
       if (le < 0) recordGap(i, H)
-      else if (H - le > GAP_EPS) recordGap(i, H - le)
+      else if (H - le > gapEps) recordGap(i, H - le)
     }
     const percent = new Float32Array(N), simple = new Float32Array(N), nasset = new Float32Array(N)
     const count = new Float32Array(N), revisit = new Float32Array(N), total = new Float32Array(N), avggap = new Float32Array(N)

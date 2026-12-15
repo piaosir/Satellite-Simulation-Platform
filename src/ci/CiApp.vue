@@ -370,18 +370,14 @@ const fYearMin = (p) => (Number(p) / 100 * 525600)
 // 对它做 bootstrap 会把区间报得比真实窄得多）
 const ngCi = (p) => {
   const e = ngso.result && ngso.result.epochStats
-  return (e && e.ciP && e.ciP[p]) || null
+  const c = e && e.ciP && e.ciP[p]
+  return c && Number.isFinite(c.hi) && Number.isFinite(c.lo) ? c : null
 }
 // 区间按【历元整块】重采样得出（逐样本 i.i.d. 会把区间窄一个数量级）。块数不足时区间宽度
 // 主要反映块组合的种数而非真实不确定度，此时必须让用户改看逐历元的原始估值散布。
-const ngCiLowRes = computed(() => {
-  const e = ngso.result && ngso.result.epochStats
-  if (!e || !e.ciP) return false
-  return Object.values(e.ciP).some((c) => c && c.lowResolution)
-})
 const ngPerEpoch = computed(() => {
   const e = ngso.result && ngso.result.epochStats
-  return ((e && e.perEpoch) || []).filter((v) => v != null && Number.isFinite(v)).map((v) => v.toFixed(2))
+  return ((e && e.perEpoch) || []).map((v) => v === Infinity ? '∞' : f(v, 2))
 })
 
 // 模板里的 @click 只能写表达式，写不了 if 语句——这类分支一律落到这里
@@ -1086,7 +1082,7 @@ const run = () => {
                 <div class="srow"><label>历元个数</label><input v-model.number="ngso.epochs.count" class="ci" type="number" step="1" min="2" /><span class="u"></span></div>
                 <div class="srow" title="起始历元在该基线内抽取"><label>基线跨度</label><input v-model.number="ngso.epochs.spanDays" class="ci" type="number" step="1" min="1" /><span class="u">天</span></div>
                 <div class="srow" title="相同种子与起点的两次计算结果逐位一致"><label>随机种子</label><input v-model.number="ngso.epochs.seed" class="ci" type="number" step="1" /><span class="u"></span></div>
-                <div class="srow" title="目标分位连续两次变化小于该值判为收敛"><label>收敛判据</label><input v-model.number="ngso.epochs.convergeTolDb" class="ci" type="number" step="0.05" /><span class="u">dB</span></div>
+                <div class="srow" title="各历元目标分位估值的均值 95% 区间宽度须小于该值"><label>收敛容差</label><input v-model.number="ngso.epochs.convergeTolDb" class="ci" type="number" step="0.05" /><span class="u">dB</span></div>
                 <div class="srow" title="用于判定收敛的分位档"><label>收敛分位</label><input v-model.number="ngso.epochs.convergePct" class="ci" type="number" step="0.01" /><span class="u">%</span></div>
               </template>
               <template v-else-if="ngso.epochs.mode === 'repeat'">
@@ -1190,26 +1186,22 @@ const run = () => {
             <div class="ci-kpi"><span>in-line</span><b>{{ ngso.result.inlineCount }}</b><i>次 / {{ f(ngso.result.horizonSec / 3600, 1) }} h</i></div>
           </div>
 
-          <p v-if="ngso.result.epochStats" class="ci-note sm">
-            多历元：{{ ngso.result.epochStats.count }} 个起始历元
-            <template v-if="ngso.result.epochStats.spanDays">（{{ ngso.result.epochStats.spanDays }} 天基线内按种子 {{ ngso.result.epochStats.seed }} 抽取）</template>，
-            样本池合并共 {{ (ngso.result.samples || 0).toLocaleString('en-US') }} 个。
-            <template v-if="ngso.result.epochStats.converged">
-              目标分位 C/I({{ ngso.result.epochStats.convergePct }}%) 在第
-              <strong>{{ ngso.result.epochStats.convergedAtEpoch }}</strong> 个历元收敛（各历元独立估值的均值 95% 区间宽
-              {{ f(ngso.result.epochStats.ciWidthDb, 2) }} dB &lt; {{ ngso.result.epochStats.convergeTolDb }} dB）。
-            </template>
-            <template v-else>
-              目标分位 C/I({{ ngso.result.epochStats.convergePct }}%) 至第 {{ ngso.result.epochStats.count }} 个历元<strong>仍未收敛</strong>（各历元独立估值散布过大，其均值
-              95% 区间宽 {{ f(ngso.result.epochStats.ciWidthDb, 2) }} dB，未达 {{ ngso.result.epochStats.convergeTolDb }} dB）。
-            </template>
-          </p>
-          <p v-if="ngCiLowRes" class="ci-warn">
-            历元数 {{ ngso.result.epochStats.count }} 少于 8，95% 区间偏窄。
-            <template v-if="ngPerEpoch.length">
-              各历元独立估出的 C/I({{ ngso.result.epochStats.convergePct }}%) 依次为
-              <strong>{{ ngPerEpoch.join(' / ') }}</strong> dB。
-            </template>
+          <div v-if="ngso.result.epochStats" class="ci-kpis">
+            <div class="ci-kpi"><span>历元数</span><b>{{ ngso.result.epochStats.count }}</b></div>
+            <div class="ci-kpi"><span>样本数</span><b>{{ (ngso.result.samples || 0).toLocaleString('en-US') }}</b></div>
+            <div v-if="ngso.result.epochStats.spanDays" class="ci-kpi">
+              <span>基线 / 种子</span><b>{{ ngso.result.epochStats.spanDays }}</b><i>天</i><b>{{ ngso.result.epochStats.seed }}</b>
+            </div>
+            <div class="ci-kpi" title="各历元独立分位估值的均值 95% 区间宽度">
+              <span>C/I({{ ngso.result.epochStats.convergePct }}%) 95% 区间宽</span>
+              <b :class="{ 'ci-wide': !ngso.result.epochStats.converged }">{{ f(ngso.result.epochStats.ciWidthDb, 2) }}</b><i>dB</i>
+            </div>
+            <div class="ci-kpi"><span>收敛容差</span><b>{{ ngso.result.epochStats.convergeTolDb }}</b><i>dB</i></div>
+            <div class="ci-kpi"><span>首次低于容差的历元</span><b>{{ ngso.result.epochStats.firstBelowTolEpoch ?? '—' }}</b></div>
+          </div>
+          <p v-if="ngso.result.epochStats?.lowResolution" class="ci-warn" title="有服务样本的历元少于 8 个，重采样区间可能偏窄。少于 2 个时不估计区间。">
+            有服务样本的历元数 {{ ngso.result.epochStats.sampledEpochCount }}，逐历元 C/I({{ ngso.result.epochStats.convergePct }}%)
+            <strong>{{ ngPerEpoch.join(' / ') }}</strong> dB
           </p>
           <p v-if="ngso.result.repeatPeriodSec" class="ci-note sm">
             星座回归周期 <strong>{{ f(ngso.result.repeatPeriodSec / 86400, 2) }} 天</strong>
@@ -1510,6 +1502,7 @@ const run = () => {
 .ci-kpi span { flex: 1; min-width: 0; font-size: var(--fs-3); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ci-kpi b { font-size: var(--fs-4); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ci-kpi b.sm { font-size: var(--fs-3); }
+.ci-kpi b.ci-wide { color: var(--warn); }
 /* 「样本不足」不是一个数，别把它排得像一个数 */
 .ci-kpi b.kpi-short { font-size: var(--fs-3); font-weight: 600; color: var(--text-muted); }
 

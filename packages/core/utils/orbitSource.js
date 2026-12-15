@@ -1,82 +1,118 @@
-/**
- * 轨道源（orbit source）—— 日凌引擎与「卫星位置怎么来」之间的唯一接口。
- *
- * 引擎只认本模块返回的这几个成员，不认 satrec、不认 OMM 字段、不做坐标系转换：
- *   kind        'sgp4' | 'ephem'
- *   summary     { periodMin, inclDeg, ecc, epochIso }   区制守卫 / 预筛 margin / 历元读数只看这里
- *   span        null | { startMs, endMs }               null = 无限期（SGP4）
- *   posEcefKm(ms) → [x, y, z] | null                    ECEF（WGS84）km；null = 区间外 / 传播失败
- *   lonAt(ms)     → deg | NaN                           星下点经度，°E 正
- *
- * 这样划界，是为了将来接入「外部星历导入」（STK .e / CCSDS OEM / SP3 的时间标签状态矢量，
- * 按插值而非 SGP4 求位置）时，日凌引擎与窗口都不必再改：新增一种 kind='ephem' 的实现即可。
- * TEME / J2000 / ICRF / Fixed → ECEF 的转换是各实现自己的事，引擎只吃 ECEF。
- *
- * 本期只实现 SGP4/SDP4 一种：经 ngsoGeometry.buildSatrec(spec) 建 satrec（spec 形状见该函数），
- * 覆盖 type 'omm' | 'tle' | 'elements'；区间无限、posEcefKm 永不返回 null。
- */
+'use strict'
 
-var sat = require('../vendor/satellite.js');
-var orbitPos = require('./orbitPos.js');
+// 日凌的轨道源。所有取位均以 UTC 毫秒为输入，输出 WGS84 地固 km。
+// 分段接口与访问分析共用，避免插值跨越导入星历的断点或叠加源切换。
+const sat = require('../vendor/satellite.js')
+const orbitPos = require('./orbitPos.js')
+const { ephemerisArcs, satSpeedBound } = require('./access/accessCore.js')
+const { estimatePeriodMin } = require('./ephemInterp.js')
+const DEG = 180 / Math.PI
+const jdToMs = jd => (jd - 2440587.5) * 86400000
+const msToJd = ms => ms / 86400000 + 2440587.5
 
-var DEG = 180 / Math.PI;
-var JD_UNIX = 2440587.5;          // 1970-01-01T00:00Z 的儒略日
-var MS_PER_DAY = 86400e3;
+function epochUTC(value) {
+  const s = String(value ?? '').trim()
+  const m = /^(\d{4}-\d\d-\d\d)(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?$/i.exec(s)
+  if (!m || !Number.isFinite(Date.parse(m[1])) || new Date(m[1]).toISOString().slice(0, 10) !== m[1]) throw Error('轨道历元无效')
+  const t = Date.parse(s.length === 10 || /(?:z|[+-]\d\d:?\d\d)$/i.test(s) ? s : s + 'Z')
+  if (!Number.isFinite(t)) throw Error('轨道历元无效')
+  return new Date(t).toISOString()
+}
 
-/** 儒略日（UT）→ Unix 毫秒 */
-function jdToMs(jd) { return (jd - JD_UNIX) * MS_PER_DAY; }
-/** Unix 毫秒 → 儒略日（UT） */
-function msToJd(ms) { return ms / MS_PER_DAY + JD_UNIX; }
-
-function sgp4Source(spec) {
-  // buildSatrec 是平台唯一的 satrec 构建口（OMM / TLE / 经典六根数三种来源），本模块不再抄一份
-  var rec = require('./ngsoGeometry.js').buildSatrec(spec);
-  if (!rec || (rec.error && rec.error !== 0) || !(rec.no > 0)) {
-    throw new Error('轨道根数无法建立 SGP4 传播器');
-  }
-  var periodMin = (2 * Math.PI) / rec.no;   // rec.no 为 un-Kozai 后的平均运动 rad/min
-  var epochIso = new Date(jdToMs(rec.jdsatepoch)).toISOString();
-  return {
-    kind: 'sgp4',
-    summary: {
-      periodMin: periodMin,
-      inclDeg: rec.inclo * DEG,
-      ecc: rec.ecco,
-      epochIso: epochIso
-    },
-    span: null,                    // SGP4 可外推到任意时刻（精度另说），无覆盖区间
-    // 取位走 orbitPos（单一入口）：与直接 propagate 逐位相同，另认「对应到这颗星」的叠加星历
-    posEcefKm: function (ms) {
-      var d = new Date(ms);
-      var pv = orbitPos.positionAt(rec, d);
-      if (!pv || !pv.position) return null;
-      var p = sat.eciToEcf(pv.position, sat.gstime(d));
-      if (!(isFinite(p.x) && isFinite(p.y) && isFinite(p.z))) return null;
-      return [p.x, p.y, p.z];
-    },
-    lonAt: function (ms) {
-      var d = new Date(ms);
-      var pv = orbitPos.positionAt(rec, d);
-      if (!pv || !pv.position) return NaN;
-      var gd = sat.eciToGeodetic(pv.position, sat.gstime(d));
-      return sat.degreesLong(gd.longitude);
+function validated(spec) {
+  if (!spec?.type) throw Error('缺少轨道来源 orbit.type')
+  if (spec.type === 'ephem') {
+    if (spec.unresolved || (!spec.samples && !spec.table)) throw Error('星历不在库中')
+    const s = spec.samples
+    if (!s) return spec
+    require('./frames').frameKey(s.frame)
+    if (spec.ref || s.spans?.length) return spec
+    // 裸点列也走与文件导入相同的缺口、重复历元和机动切段逻辑。
+    const { t, p, v } = s
+    if (!t?.length || p?.length !== 3 * t.length || (v && v.length !== p.length) ||
+        !t.every(Number.isFinite) || !p.every(Number.isFinite) || (v && !v.every(Number.isFinite))) {
+      throw Error('星历样本无效')
     }
-  };
+    const rows = Array.from(t, (ms, i) => ({ ms, p: p.slice(3*i, 3*i+3), v: v?.slice(3*i, 3*i+3) }))
+    const n = require('./ephemNormalize').normalizeRows(rows, { boundaries: s.boundaries })
+    return { ...spec, samples: { ...s, t: n.t, p: n.p, v: n.v, spans: n.spans, boundaries: n.report.boundaries } }
+  }
+  if (spec.type === 'tle') {
+    const line1 = String(spec.line1 ?? ''), line2 = String(spec.line2 ?? '')
+    if (!/^1 [^\r\n]+$/.test(line1) || !/^2 [^\r\n]+$/.test(line2)) throw Error('TLE 根数无效')
+    const tle = require('./ommFormats').parseTleText(line1 + '\n' + line2)
+    if (tle.errors.length || tle.records.length !== 1) throw Error('TLE 根数无效')
+    return spec
+  }
+  if (!['omm', 'elements'].includes(spec.type)) throw Error('未知轨道来源')
+  for (const k of ['incl', 'ecc', 'raan', 'argp', 'ma', 'bstar', 'mdot', 'mddot', spec.type === 'omm' ? 'meanMotion' : 'altKm']) {
+    const x = spec[k]
+    if (x == null || x === '') {
+      if (['bstar', 'mdot', 'mddot'].includes(k)) continue
+      throw Error('缺少轨道参数 ' + k)
+    }
+    if (!['number', 'string'].includes(typeof x) || !String(x).trim() || !Number.isFinite(+x)) throw Error('轨道参数无效 ' + k)
+  }
+  if (spec.ecc < 0 || spec.ecc >= 1 || spec.incl < 0 || spec.incl > 180 ||
+      !(spec.type === 'omm' ? spec.meanMotion > 0 : spec.altKm > 0)) throw Error('轨道参数超出范围')
+  return { ...spec, epoch: epochUTC(spec.epoch) }
 }
 
-/**
- * 按轨道 spec 建轨道源。
- * @param spec { type:'omm'|'tle'|'elements', … }（见 ngsoGeometry.buildSatrec）
- *             将来的 { type:'ephem', … } 由星历导入那份工作实现
- */
 function orbitSource(spec) {
-  if (!spec || !spec.type) throw new Error('缺少轨道来源 orbit.type');
-  if (spec.type === 'ephem') throw new Error('星历文件轨道源尚未实现');
-  return sgp4Source(spec);
+  const rec = require('./ngsoGeometry.js').buildSatrec(validated(spec))
+  const table = orbitPos.isEphem(rec)
+  if (!rec || (!table && (rec.error || !(rec.no > 0) || !Number.isFinite(rec.jdsatepoch) ||
+      !(rec.inclo >= 0 && rec.inclo <= Math.PI && rec.ecco >= 0 && rec.ecco < 1)))) {
+    throw Error('轨道根数无法建立 SGP4 传播器')
+  }
+  // 部分弧段没有两个升交点。此时仅用瞬时地心距剔除明显的非同步低轨，
+  // 不把短弧的圆轨道周期估计冒充已知平均运动。
+  let summary
+  if (table) {
+    const i = 3 * (rec.n >> 1)
+    const radius = Math.hypot(rec.p[i], rec.p[i + 1], rec.p[i + 2])
+    // 两个升交点之间若有星历缺口，中间可能漏掉任意圈，绝不能据此拒算。
+    let measured = null
+    if (!rec.sg) measured = estimatePeriodMin(rec)
+    else for (let k = 0; k < rec.sgA.length && !measured; k++) {
+      const first = rec.sgA[k], next = rec.sgB[k] + 1
+      if (first < 0 || next - first < 3) continue
+      measured = estimatePeriodMin({ n: next - first, t: rec.t.subarray(first, next),
+        p: rec.p.subarray(first * 3, next * 3) })
+    }
+    if (!measured && !(radius > 30000 && radius < 55000)) throw Error('短弧无法确认 GSO 轨道')
+    summary = { periodMin: measured, inclDeg: null, ecc: null, epochIso: null, warnings: rec.warnings || [] }
+  } else {
+    summary = { periodMin: 2 * Math.PI / rec.no, inclDeg: rec.inclo * DEG, ecc: rec.ecco,
+      epochIso: new Date(Math.round(jdToMs(rec.jdsatepoch))).toISOString() }
+  }
+  function position(ms, arc) {
+    // 同刻双状态用后一弧的首样本，不挪动用户的时间轴。
+    const t = arc && ms < arc.firstMs ? arc.firstMs : ms
+    const pv = arc ? orbitPos.positionAtSource(arc.source, t) : orbitPos.positionAt(rec, t)
+    if (!pv?.position) return null
+    const p = sat.eciToEcf(pv.position, sat.gstime(msToJd(ms)))
+    return Number.isFinite(p.x + p.y + p.z) ? [p.x, p.y, p.z] : null
+  }
+  return {
+    kind: table ? 'ephem' : 'sgp4', summary,
+    get span() {
+      const s = orbitPos.validSpan(rec)
+      return s && { startMs: s.t0, endMs: s.t1 }
+    },
+    arcs(start, end) {
+      const segments = ephemerisArcs(rec, orbitPos.overlaysOf(rec), start, end, 1) ||
+        [{ start, end, source: rec, firstMs: start }]
+      return segments.filter(a => a.end > a.start).map(a => ({
+        ...a, speed: satSpeedBound(a.source),
+        kind: a.source === rec ? (table ? 'ephem' : 'sgp4') : 'overlay'
+      }))
+    },
+    posEcefKm: position,
+    lonAt(ms) {
+      const p = position(ms)
+      return p ? Math.atan2(p[1], p[0]) * DEG : NaN
+    }
+  }
 }
-
-module.exports = {
-  orbitSource: orbitSource,
-  jdToMs: jdToMs,
-  msToJd: msToJd
-};
+module.exports = { orbitSource, jdToMs, msToJd, epochUTC }

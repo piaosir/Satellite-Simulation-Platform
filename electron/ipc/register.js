@@ -733,7 +733,11 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
       : { success: false, message: 'NGSO 引擎未加载' })
   ipcMain.handle('link:angle', (_e, lat, lon, satLon) => core().calculateSatelliteAngle(lat, lon, satLon))
   // 链路瀑布表分段数据（结果区渲染 / 专业版导出共用同一口径）
-  ipcMain.handle('link:waterfall', (_e, ctx) => core().buildWaterfallSegments(ctx || {}))
+  ipcMain.handle('link:waterfall', (_e, ctx = {}) => {
+    if (ctx?.detail === true) return core().buildDetailedSegments(ctx)
+    const original = core().buildWaterfallSegments(ctx || {})
+    return ctx?.detail === 'both' ? { original, details: core().buildDetailedSegments(ctx, original) } : original
+  })
   // 计算方式求解（在主进程内迭代求解功带平衡 / 反推余量，避免大量 IPC 往返）
   ipcMain.handle('link:computeMode', (_e, s, l, opt) => core().computeLinkMode(s || {}, l || {}, opt || {}))
   // 批量：整表各行一次算完再返回（逐行口径与 link:computeMode 完全一致，只省 IPC 往返）。
@@ -1371,77 +1375,20 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
       return r
     } catch (err) { return { error: err.message || String(err) } }
   })
-  // ---- 日凌预报：轨道源与逐日轨迹的跨 IPC 缓存（容量 2 的 LRU，键 = 轨道 spec 串）----
-  // 渲染端按 8 行一块分批算，块与块之间是两次 IPC；轨迹与地球站无关，一颗星一季只该采样一次，
-  // 故缓存必须活在 handler 外面。容量 2 = 手上这颗星 + 刚切走的那颗，够用且不占内存。
-  const SO_LRU = []
-  function soCtxFor(orbit) {
-    if (!orbit) return undefined
-    const key = JSON.stringify(orbit)
-    const i = SO_LRU.findIndex((x) => x.key === key)
-    if (i >= 0) { const hit = SO_LRU.splice(i, 1)[0]; SO_LRU.unshift(hit); return hit.ctx }
-    let src = null
-    try { src = core().orbitSource(orbit) }
-    catch { return { satTrack: new Map() } }        // 建不出来就让引擎自己去建、自己报错
-    const ctx = { satTrack: new Map(), orbitSource: src }
-    SO_LRU.unshift({ key, ctx })
-    if (SO_LRU.length > 2) SO_LRU.length = 2
-    return ctx
-  }
-  // ★ 将来「外部星历导入」接进来的唯一落点：配置里超过 4 KB 的星历只存引用 { type, ref:{groupId,satId} }，
-  //   由主进程按引用去自定义卫星库取正文——星历正文不过 IPC。本期不会出现 ref，故直接报「不在库中」。
-  function resolveOrbitSpec(orbit) {
-    if (!orbit || typeof orbit !== 'object') return null
-    if (!orbit.ref) return orbit
-    return { error: true, message: '星历不在库中' }
-  }
-  function resolveOrbitParams(p) {
-    if (!p || !p.orbit) return p
-    const spec = resolveOrbitSpec(p.orbit)
-    if (spec && spec.error) throw new Error(spec.message)
-    return Object.assign({}, p, { orbit: spec })
-  }
-
-  // ---- 太阳亮温要的 F10.7：按该季分点日从本机已有的 SWPC 数据里取，永不等网络 ----
-  // 渲染端不传 f107（界面上也没有这个输入），一律在这里按 year × season 填。分点日走引擎导出的
-  // equinoxDateOf —— 别在这里抄第二份分点公式。调用方显式给了 f107 / solarTemp 就不动它。
-  function withF107(p, season) {
-    if (!p || p.f107 > 0 || p.solarTemp > 0) return p
-    const y = parseInt(p.year, 10)
-    if (!(y >= 1900 && y <= 2200)) return p
-    try {
-      const m = solarFlux.f107For(core().equinoxDateOf(y, season))
-      if (!m || !(m.f107 > 0)) return p
-      return Object.assign({}, p, {
-        f107: m.f107,
-        f107Meta: { source: m.source, at: m.at, fetchedAt: m.fetchedAt, low: m.low, high: m.high }
-      })
-    } catch (e) { return p }   // 取不到就让引擎走缺省 120，绝不因为取数失败而算不出来
-  }
-  // 批量入口逐季各算各的：春分与秋分相隔半年，F10.7 能差几十 sfu，一份入参填不了两季。
-  // 每季仍走引擎的 calculateSunOutageSeasons（seasons 的口径归引擎管，这里不复制一份）。
-  function sunSeasons(p, ctx) {
-    const want = (p && Array.isArray(p.seasons) && p.seasons.length) ? p.seasons : ['vernal', 'autumnal']
-    const out = { vernal: null, autumnal: null }
-    for (const s of ['vernal', 'autumnal']) {
-      if (!want.includes(s)) continue
-      out[s] = core().calculateSunOutageSeasons(Object.assign({}, withF107(p, s), { seasons: [s] }), ctx)[s]
-    }
-    return out
-  }
+  // 地面日凌统一走工作线程。整批固定星历版本和 SWPC 本地快照，逐 UTC 日取值。
+  const sunBatch = require('../services/sunBatch').createSunBatch(customSats, solarFlux)
   // 算完顺手在后台刷一次 SWPC（一天一次的闸门由服务自己管）；不 await —— 计算永不等网络
   const bumpSolarFlux = () => { try { solarFlux.refresh().catch(() => {}) } catch (e) { /* 刷不动不影响计算 */ } }
 
   // ---- 日凌预报（独立窗口 + 计算 + Excel/Word/ICS 导出）----
   ipcMain.handle('suntool:open', gate(() => { if (openSunOutage) openSunOutage(); return true }))
   ipcMain.handle('suntool:confirmClose', () => { if (confirmCloseSunOutage) confirmCloseSunOutage(); return true })
-  ipcMain.handle('sunoutage:compute', (_e, p) => {
+  ipcMain.handle('sunoutage:compute', async (e, p) => {
     try {
-      const q = resolveOrbitParams(p || {})
-      const r = core().calculateSunOutage(withF107(q, q.season === 'vernal' ? 'vernal' : 'autumnal'), soCtxFor(p && p.orbit))
+      const r = await sunBatch.compute(e.sender, [p || {}], null, true)
       bumpSolarFlux()
       return r
-    } catch (err) { return { error: true, message: err.message || String(err) } }
+    } catch (err) { return { error: true, status: 'failed', message: err.message || String(err) } }
   })
   // F10.7 数据的读数（顶栏那一行）：status() 是同步只读，顺手在后台刷一次
   ipcMain.handle('sunoutage:solarFlux', () => { const s = solarFlux.status(); bumpSolarFlux(); return s })
@@ -1450,33 +1397,17 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
     try { await solarFlux.refresh({ force: true }) } catch (e) { /* 失败照样回 status，读数如实显示旧数据 */ }
     return solarFlux.status()
   })
-  // 整表批量（站表整页 / SLA 弹窗与报告）：一次 IPC 全算完，站与站之间 setImmediate 让出，
-  // 别的窗口的 IPC 与档位扫描不必排在整批后面（同 link:slaScanBatch 的做法）。
-  // 每项可带 seasons（缺省两季；SLA 那条链路不传 → 行为不变），未选的季回 null。
-  // 星历档的轨道源与逐日轨迹表按轨道 spec 串缓存（容量 2 的 LRU，跨 IPC 复用）——
-  // 渲染端按 8 行一块分批发过来，每块都重新采样一遍轨迹的话，缓存就白建了。
-  ipcMain.handle('sunoutage:computeBatch', async (_e, list) => {
-    const arr = Array.isArray(list) ? list : []
-    const out = []
-    for (const p of arr) {
-      let one
-      try {
-        one = sunSeasons(resolveOrbitParams(p || {}), soCtxFor(p && p.orbit))
-      } catch (err) {
-        const e1 = { error: true, message: err.message || String(err) }
-        const want = (p && Array.isArray(p.seasons) && p.seasons.length) ? p.seasons : ['vernal', 'autumnal']
-        one = { vernal: want.includes('vernal') ? e1 : null, autumnal: want.includes('autumnal') ? e1 : null }
-      }
-      out.push(one)
-      if (out.length < arr.length) await new Promise((r) => setImmediate(r))
-    }
-    bumpSolarFlux()
-    return out
+  // 旧调用方仍可一次传整表。分块调用方用 batchId 绑定版本，跨块发生变更时整批作废。
+  ipcMain.handle('sunoutage:computeBatch', async (e, list, options) => {
+    const result = await sunBatch.compute(e.sender, Array.isArray(list) ? list : [], options)
+    if (!options?.batchId || options.last) bumpSolarFlux()
+    return result
   })
+  ipcMain.handle('sunoutage:cancel', (e, batchId) => sunBatch.cancel(e.sender, batchId))
   // ---- 星侧太阳侵入（模型工作台「分析」页；二期 §6.8 / DESIGN2 D10–D13；进门禁）----
   // 太阳落进星上接收天线方向图 → 噪温升 ΔT 与等效 G/T 损失 ΔG/T = 10·lg(1 + ΔT/T_sys)。物理全在日凌核
   // satSunIntrusionSeries（太阳方向含卫星处视差 → 地球遮挡按日面弓形面积比 → 偏轴角 → sunNoiseTemp），这里只做：
-  //   ① F10.7 按样本所在 UT 日经 solarFlux.f107For 现取（与 withF107 同一个数据源，永不等网络；调用方给了 f107 / solarTemp 就不动）；
+  //   ① F10.7 按样本所在 UT 日经 solarFlux.f107For 现取（与地面日凌共用本地快照，永不等网络；调用方给了 f107 / solarTemp 就不动）；
   //   ② GRD 实测方向图的方向取值（grdPatternSource）：挂点的天线键 folder|name 由 preload 从 3D 页卫星树（localStorage，主进程读不到）
   //      解析成 {file, cfg} 附在 pattern.ant 上；方向图口径 = 3D 页该天线的存活波束 / 增益偏置 / 旋转 Rot，极化恒取两分量功率和
   //      （太阳是非极化源，天线收到的是 G_co + G_x 那一份）；整体电平按网格内功率积分核一遍（grdPowerFrac）；
@@ -1735,12 +1666,13 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
       i = j
     }
     const fDay = new Map()
+    const satFlux = solarTemp || fixedF107 ? null : solarFlux.snapshot()
     const f107Of = (d0) => {
       if (solarTemp) return undefined
       if (fixedF107) return fixedF107
       if (!fDay.has(d0)) {
         let m = null
-        try { m = solarFlux.f107For(isoDay(d0)) } catch (e) { m = null }
+        try { m = solarFlux.f107For(isoDay(d0), null, satFlux) } catch (e) { m = null }
         fDay.set(d0, m && m.f107 > 0 ? m : null)
       }
       const m = fDay.get(d0)
@@ -2134,7 +2066,8 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
     // 与本文件其余导出口同一口径：目标文件被 Word/Excel 打开时 writeFileSync 抛 EBUSY/EPERM，
     // 不接住就变成 invoke 的 rejection —— 调用端没 catch 就是「点了导出，没文件也没提示」。
     try {
-      const buf = fmt === 'excel' ? await report.buildExcel(payload) : await report.buildWord(payload)
+      const brief = { ...payload, lang }
+      const buf = fmt === 'excel' ? await report.buildExcel(brief) : await report.buildWord(brief)
       fs.writeFileSync(filePath, Buffer.from(buf))
       return receipt({ ok: true, filePath })
     } catch (err) {
@@ -2143,16 +2076,15 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
     }
   })
 
-  // ---- 交付级链路预算报告（.xlsx / .pdf，同名同目录）----
+  // ---- 交付级链路预算报告（.xlsx / .docx / .pdf，同名同目录）----
   // 模型由渲染进程按 src/shared/lbReport.js 组装（元信息 / 逐链路结果 / 输入清单 / 图件）；
-  // 瀑布段在此按需补齐（与屏幕「详细预算」同一个 buildWaterfallSegments，且只走一次 IPC）；
-  // 随后补 summary，两种文件共吃同一份模型：Excel 走 exceljs，PDF 走隐藏窗 + printToPDF。
+  // enrichReportModel 同时补齐旧段和缺段，三种格式共用同一份详细预算及汇总快照。
   ipcMain.handle('report:exportReport', async (e, payload) => {
     const win = BrowserWindow.fromWebContents(e.sender)
     const model = (payload && payload.model) || {}
     // 独立 SLA / 容量模型已在渲染端组好，三种输出格式共用同一份快照。
     const isSla = model.kind === 'sla'
-    // kind:'cap' 是独立的《容量汇总》报告——口径同 SLA 版：只出 Excel / Word，模型在渲染端已排好（src/shared/lbCapReport.js）
+    // kind:'cap' 是独立的《容量汇总》报告，模型在渲染端已排好（src/shared/lbCapReport.js）
     const isCap = model.kind === 'cap'
     // kind:'ssa' 是《空间态势报告》——同样是独立报告：只出 Word，模型在渲染端就已算全
     // （见 src/shared/ssaReport.js），这里一个数都不补。
@@ -2181,8 +2113,6 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
     const clash = exportedPaths.pendingOverwrites(formats.map((f) => stem + '.' + f), filePath)
     if (clash.length && !(await exportedPaths.confirmOverwrites(dialog, win, clash, model.lang === 'en' ? 'en' : 'zh'))) return { ok: false, canceled: true }
     try {
-      const lang = model.lang === 'en' ? 'en' : 'zh'
-      const orbitType = (model.scheme && model.scheme.orbitType) || 'GEO'
       if (isSsa) {
         const buf = await require('../services/reportSsaDocx').buildSsaDocx(model)
         fs.writeFileSync(stem + '.docx', Buffer.from(buf))
@@ -2225,13 +2155,6 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
           files.push(stem + '.pdf')
         }
         return receipt({ ok: true, files, filePath: files[0] }, files)
-      }
-      for (const l of (model.links || [])) {
-        if (l && l.data && !(l.segments && l.segments.length)) {
-          // adaptUnits＝导出那一刻屏幕上的「单位」档（出厂锁定），详表与屏幕上的详细预算同档
-          try { l.segments = core().buildWaterfallSegments({ results: l.data, lang, orbitType, adaptUnits: model.adaptUnits === true, txLocation: String(l.txName || ''), rxLocation: String(l.rxName || '') }) }
-          catch (err) { throw new Error((lang === 'en' ? 'Unable to prepare budget details for link #' : '无法生成链路预算明细 #') + l.no + ': ' + (err.message || String(err))) }
-        }
       }
       report.enrichReportModel(model)
       const files = []

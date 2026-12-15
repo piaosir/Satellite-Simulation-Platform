@@ -51,10 +51,14 @@ export function evalTable(tab, ms, edgeTolMs = EDGE_TOL_MS) {
     vx: v ? v[3 * lo] : 0, vy: v ? v[3 * lo + 1] : 0, vz: v ? v[3 * lo + 2] : 0
   } : null
 
+  // 同刻双状态靠顺延 1 ms 区分索引，段首状态和插值多项式都对应原历元。
+  const head = lo > 0 && t[lo] - t[lo - 1] === 1 && tab.boundaries?.includes(t[lo - 1]) ? t[lo - 1] : t[lo]
+  if (q === t[lo]) q = head
   if (tab.method === 'hermite' && v) {
-    const h = (t[i + 1] - t[i]) / 1000
+    const left = i === lo ? head : t[i]
+    const h = (t[i + 1] - left) / 1000
     if (!(h > 0)) return { x: p[3 * i], y: p[3 * i + 1], z: p[3 * i + 2], vx: v[3 * i], vy: v[3 * i + 1], vz: v[3 * i + 2] }
-    const s = (q - t[i]) / 1000 / h, s2 = s * s, s3 = s2 * s
+    const s = (q - left) / 1000 / h, s2 = s * s, s3 = s2 * s
     const h00 = 2 * s3 - 3 * s2 + 1, h10 = s3 - 2 * s2 + s, h01 = -2 * s3 + 3 * s2, h11 = s3 - s2
     const d00 = 6 * s2 - 6 * s, d10 = 3 * s2 - 4 * s + 1, d01 = -6 * s2 + 6 * s, d11 = 3 * s2 - 2 * s
     const out = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 }
@@ -74,6 +78,7 @@ export function evalTable(tab, ms, edgeTolMs = EDGE_TOL_MS) {
   const x0 = t[b]
   const xs = new Array(k)
   for (let j = 0; j < k; j++) xs[j] = (t[b + j] - x0) / 1000
+  if (b === lo) xs[0] = (head - x0) / 1000
   const xq = (q - x0) / 1000
   const L = new Array(k)
   for (let j = 0; j < k; j++) {
@@ -119,6 +124,7 @@ export function tableFrom(raw) {
   const sg = raw.sg ? (raw.sg instanceof Int32Array ? raw.sg : Int32Array.from(raw.sg)) : null
   return {
     __ephem: true, n, t, p, v,
+    boundaries: raw.boundaries || [],
     sg,
     sgA: sg && raw.sgA ? (raw.sgA instanceof Int32Array ? raw.sgA : Int32Array.from(raw.sgA)) : null,
     sgB: sg && raw.sgB ? (raw.sgB instanceof Int32Array ? raw.sgB : Int32Array.from(raw.sgB)) : null,

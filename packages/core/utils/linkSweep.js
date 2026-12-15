@@ -234,12 +234,10 @@ function _feasMeta(mode) {
 // 跑，扫描循环因此一个字都不用改。各体制的自由变量不同，钉法随之不同：
 //   geo / ngso / regen-up   自由变量 = 发信站功放。取基准链路解出的功放瓦数，全网格照此跑。
 //                           基准格因此与链路表逐字相同。
-//   regen-down              自由变量 = 收信站 G/T（「设置余量」方式是反解所需 G/T）。其
-//                           'power' 方式的本义就是「按实配 G/T 算可达余量」，故直接切过去即可，
-//                           不需要另取工作点。
+//   regen-down              自由变量 = 收信站 G/T。设置余量时必须钉住反解所得值。
 //   regen-isl / regen-laser 没有地面站，地理场图本就不出现，不会走到这里。
 // 两处不钉，都是硬约束而非口径选择：已经是「设置功放功率」方式的，工作点本就钉着，原样返回；
-// 基准链路算不出来的，退回逐格重解并如实回传 message（还有一处在调用点，见 sweepLink2D）。
+// 几何缺失时可逐格重解；求解器明确判定工作点无解时，不存在可用于扫描的基准。
 function _pinnedOpt(engine, solve, sat, link, opt) {
   // 已经是「设置功放功率」方式的，工作点本就钉着（再生下行的 'power' 即按实配 G/T 算），原样返回
   if (opt.mode === 'power') {
@@ -250,10 +248,11 @@ function _pinnedOpt(engine, solve, sat, link, opt) {
   let r = null;
   try { r = _quiet(() => _precise(() => solve(sat, link, opt))); } catch (e) { r = null; }
   const okr = !!(r && r.success && r.data);
+  if (!okr && r?.code) return { error: r.message };
   if (engine === 'regen-down') {
     // 自由变量是收信站 G/T（「设置余量」方式反解所需 G/T）→ 钉住它解出的那个 G/T
     const gt = okr ? _num(r.resolvedGT) : null;
-    if (gt === null) return { opt: Object.assign({}, opt, { mode: 'power' }), pin: { kind: 'gt' } };
+    if (gt === null) return { opt, pin: null, message: r?.message || '收信站 G/T 工作点无效' };
     return { opt: Object.assign({}, opt, { mode: 'power', gtDb: gt }), pin: { kind: 'gt', gtDb: gt } };
   }
   const w = okr ? _num(r.data.exact?.paRecommendation ?? r.data.paRecommendation) : null;
@@ -307,6 +306,7 @@ function sweepLink(spec) {
   let pin = null, pinMsg = '';
   if (!ax.forceMode) {
     const p = _pinnedOpt(spec.engine, solve, baseSat, baseLink, baseOpt);
+    if (p.error) return { xs: [], series: {}, pin: null, ok: 0, fail: 0, message: p.error };
     baseOpt = p.opt; pin = p.pin || null; pinMsg = p.message || '';
   }
 
@@ -427,6 +427,7 @@ function sweepLink2D(spec, hooks) {
   let pin = null, pinMsg = '';
   if (!axX.forceMode && !axY.forceMode) {
     const p = _pinnedOpt(spec.engine, solve, baseSat, baseLink, baseOpt);
+    if (p.error) return bad(p.error);
     baseOpt = p.opt; pin = p.pin || null; pinMsg = p.message || '';
   }
 
@@ -641,6 +642,7 @@ function scanSlaTiers(spec) {
   const baseLink = spec.linkParams || {};
   let baseOpt = Object.assign({}, spec.opt || {});
   const p = _pinnedOpt(spec.engine, solve, baseSat, baseLink, baseOpt);
+  if (p.error) { out.message = p.error; return out; }
   baseOpt = p.opt; out.pin = p.pin || null; out.message = p.message || '';
   // 再生式上行/下行是单侧体制：只写该侧那一个键，另一侧原样留着（它是凑几何的镜像入参，
   // 改了就把这条链路的口径悄悄换成另一件事）

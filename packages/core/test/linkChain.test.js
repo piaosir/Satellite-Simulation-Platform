@@ -1137,7 +1137,8 @@ console.log('\n=== 12 方案二：级联精简（传播项折叠 / 手算链完�
     //   2026-09-06 再加三项：NTN 频段、目标 BLER、NB-IoT 的有效码率（都只对 3GPP 行有值）
     'phyBandResult', 'phyBlerResult', 'phyCodeRateResult',
     //   2026-09-07：信息速率守恒诊断（3GPP 段速率由本段 phy 定、与链首不一致时列出；DVB 链恒为空数组）
-    'rateMismatch', 'propagation', 'oxygenResult', 'waterResult', 'pathLossResult', 'totalAttenResult', 'scintResult', 'fadeResult']);
+    'rateMismatch', 'propagation', 'oxygenResult', 'waterResult', 'pathLossResult', 'totalAttenResult', 'scintResult', 'fadeResult',
+    'exact']); // 详细预算的未舍入副本（另测），原有数值指纹保持不变。
   const canon = (v) => {
     if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
     if (v && typeof v === 'object') {

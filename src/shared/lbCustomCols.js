@@ -557,6 +557,8 @@ const historicalKeys = {
   "载波速率(kbps)": [ "carrierRateResult" ],
   "符号速率": [ "symbolRateResult" ],
   "符号速率(ksps)": [ "symbolRateResult" ],
+  "符号速率(kBd)": [ "symbolRateResult" ],
+  "符号速率(kBaud)": [ "symbolRateResult" ],
   "载波带宽": [ "allocBandwidthResult" ],
   "载波带宽(kHz)": [ "allocBandwidthResult" ],
   "功率带宽": [ "PowerBWResult" ],

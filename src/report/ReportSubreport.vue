@@ -30,6 +30,9 @@ const metaRows = computed(() => {
 .rp-brief-meta > span { overflow-wrap: anywhere; }
 .rp-brief-label { color: #454545; }
 .rp-brief-table { margin: 2mm 0 0; }
+.rp-brief-table :deep(.rp-tb tbody:nth-last-of-type(-n+2)) { break-before: avoid; }
+.rp-brief .rp-note { break-before: avoid; }
+.rp-brief-table :deep(.rp-tb thead th) { word-break: keep-all; overflow-wrap: anywhere; }
 .rp-brief-table :deep(.rp-tb) { margin-bottom: 2mm; }
 .rp-brief-table :deep(.rp-tb td), .rp-brief-table :deep(.rp-tb th) { padding-top: .6mm; padding-bottom: .6mm; }
 </style>

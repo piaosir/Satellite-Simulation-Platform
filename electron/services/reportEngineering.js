@@ -1,12 +1,26 @@
 // Engineering workbook presentation. All readings come from the report snapshot;
 // this module lays them out without recalculating or borrowing reference values.
-const { FNT, SONG, HEI } = require('./xlsxFont')
+const { splitColumns, segmentRank, excelRowLabel, excelSegmentTitle } = require('./reportBudget')
+const { wrapCount, cellText } = require('./reportAutofit')
+const { buildCompactReport, effectiveSlaValue } = require('./reportCompact')
+const { FAMILIES, fmtScaled, pickColumn } = require('../../packages/core/utils/adaptiveUnits')
 
 const INK = 'FF0000FF', PURPLE = 'FF000080', RULE = 'FF000000'
 // Primary visual reference: the supplied 1.xlsm / Link_result sheet. Keep its
 // compact label-unit-link matrix, blue 22pt title and underlined section labels;
 // external company examples inform content structure, not a replacement theme.
-const MATRIX_WIDTHS = { parameter: 32.25, unit: 8.875, link: 9.125 }
+const MATRIX_WIDTHS = { parameter: 27, unit: 8, link: 8.75 }
+const MAX_LINKS = 8
+const MAX_COLUMNS = MAX_LINKS + 2
+const MATRIX_HEADER_END = 7
+
+// 总览和明细使用同一组列宽。跨链路对比只画实际需要的列，容量表可以比链路数宽。
+function matrixColumns(ws, count) {
+  ws.columns = [{ width: MATRIX_WIDTHS.parameter }, { width: MATRIX_WIDTHS.unit },
+    ...Array.from({ length: count - 2 }, () => ({ width: MATRIX_WIDTHS.link }))]
+  ws._referenceLast = count
+  ws._referenceFrame = true
+}
 const REF_FONT = '宋体', REF_HEADING = '仿宋_GB2312', REF_ROW_HEIGHT = 12.95
 const THIN = { style: 'thin', color: { argb: RULE } }
 const plain = (v) => v && v.richText ? v.richText.map((r) => r.text).join('') : String(v == null ? '' : v)
@@ -21,10 +35,11 @@ function numericReading(cell, display, raw) {
     const n = explicit ? raw : Number(text)
     if (Number.isFinite(n)) {
       cell.value = n
-      const match = /^[-+]?\d+(?:\.(\d+))?([eE][-+]?\d+)?$/.exec(text.trim())
+      const match = /^[-+−]?\d+(?:\.(\d+))?([eE][-+]?\d+)?$/.exec(text.trim())
       if (match) {
         const places = Math.min(12, (match[1] || '').length)
-        cell.numFmt = '0' + (places ? '.' + '0'.repeat(places) : '') + (match[2] ? 'E+00' : '')
+        const fmt = '0' + (places ? '.' + '0'.repeat(places) : '') + (match[2] ? 'E+00' : '')
+        cell.numFmt = text.startsWith('+') ? '+' + fmt + ';-' + fmt + ';' + fmt : fmt
       }
       return cell
     }
@@ -40,26 +55,69 @@ function reportSections(model) {
   return [{ title: '', short: '', links: model.links || [] }]
 }
 
+// The same result can arrive in Hz/kHz/MHz or dBW/dBm in adaptive mode.
+// Choose one scale for the whole section before splitting it across sheets.
+// Use unrounded readings and leave the per-link Word/PDF snapshot untouched.
+const units = new Map(Object.entries(FAMILIES).flatMap(([family, list]) =>
+  list.map(([unit, factor]) => [unit, { family, factor, base: list.find(([, f]) => f === 1)[0] }])))
+const axes = [['up', 'rawUp'], ['down', 'rawDown'], ['total', 'rawTotal']]
+function matrixLinks(links) {
+  const groups = new Map()
+  const copies = links.map((l) => ({ ...l, segments: (l.segments || []).map((seg) => ({ ...seg,
+    rows: (seg.rows || []).map((r) => {
+      const unit = units.get(r.unit)
+      if (!r.id || r.colUnits || (!unit && r.unit !== 'dBW' && r.unit !== 'dBm')) return r
+      const fields = axes.filter(([, raw]) => Number.isFinite(r[raw]))
+      if (!fields.length || axes.some(([k, raw]) => !Number.isFinite(r[raw]) && ![undefined, null, '', '—', '-'].includes(r[k]))) return r
+      const copy = { ...r }
+      const id = JSON.stringify([seg.id, r.id, r.key, unit?.family || 'dBW'])
+      if (!groups.has(id)) groups.set(id, [])
+      groups.get(id).push({ row: copy, unit, fields })
+      return copy
+    })
+  })) }))
+  for (const group of groups.values()) {
+    if (group.every(({ row }) => row.unit === group[0].row.unit)) continue
+    const base = group[0].unit?.base || 'dBW'
+    const converted = group.map(({ row, unit, fields }) => fields.map(([, raw]) =>
+      unit ? row[raw] * unit.factor : row[raw] - (row.unit === 'dBm' ? 30 : 0)))
+    const scale = pickColumn(converted.flat(), base, true)
+    group.forEach(({ row, fields }, i) => {
+      const next = scale?.unit || base
+      row.label = row.label.replace('(' + row.unit + ')', '(' + next + ')')
+      row.unit = next
+      fields.forEach(([display, raw], j) => {
+        const n = converted[i][j]
+        row[raw] = scale ? scale.conv(n) : n
+        row[display] = Math.abs(row[raw]) < 0.001 ? String(+row[raw].toPrecision(5)) : fmtScaled(row[raw])
+      })
+    })
+  }
+  return copies
+}
+
 // A row identity contains its block, hierarchy, occurrence and unit. Repeated
 // hop labels and unlike operating conditions therefore cannot overwrite a row.
 function matrixBlocks(links, lang, inputPrefix) {
   const en = lang === 'en'
   const blocks = new Map()
-  const block = (key, title) => {
-    if (!blocks.has(key)) blocks.set(key, { title, rows: [], byKey: new Map() })
+  const block = (key, title, rank) => {
+    if (!blocks.has(key)) blocks.set(key, { title, rank, rows: [], byKey: new Map() })
     return blocks.get(key)
   }
   links.forEach((link, li) => {
     const inputSeen = new Map(), segmentSeen = new Map()
     const standards = (link.carrier && link.carrier.stds) || []
     if (standards.length) {
-      const out = block('input:carrier:0', (inputPrefix || (en ? 'Inputs · ' : '输入参数 · ')) + (en ? 'Carrier and modulation' : '载波与调制'))
+      const out = block('input:carrier:0', (inputPrefix || (en ? 'Inputs · ' : '输入参数 · ')) + (en ? 'Carrier and modulation' : '载波与调制'), -3)
       add(out, '$carrier-standard', en ? 'Standard' : '标准', '', li, standards.join(' / '), null)
     }
     for (const b of link.inputs || []) {
       const base = b.key || b.title || 'input'
       const occ = inputSeen.get(base) || 0; inputSeen.set(base, occ + 1)
-      const out = block('input:' + base + ':' + occ, (inputPrefix || (en ? 'Inputs · ' : '输入参数 · ')) + (b.title || ''))
+      const inputTitle = (b.title || '').replace(/^(上行|下行)\s*·\s*/, '$1').replace(/^(Uplink|Downlink)\s*·\s*/i, '$1 ')
+      const out = block('input:' + base + ':' + occ, (inputPrefix || (en ? 'Inputs · ' : '输入参数 · ')) + inputTitle,
+        b.key === 'sat' ? -4 : b.key === 'carrier' ? -3 : -2)
       const seen = new Map()
       for (const row of b.rows || []) {
         const baseKey = JSON.stringify([row.label, row.unit || ''])
@@ -68,11 +126,12 @@ function matrixBlocks(links, lang, inputPrefix) {
       }
     }
     for (const seg of link.segments || []) {
-      const base = seg.key || JSON.stringify([seg.no || '', seg.title || ''])
+      const base = seg.id || seg.key || JSON.stringify([seg.no || '', seg.title || ''])
       const occ = segmentSeen.get(base) || 0; segmentSeen.set(base, occ + 1)
-      const out = block('result:' + base + ':' + occ, (en ? 'Results · ' : '计算结果 · ') + (seg.no ? '§' + seg.no + '  ' : '') + (seg.title || ''))
+      const out = block('result:' + base + ':' + occ, (en ? 'Results · ' : '计算结果 · ') + (seg.no ? '§' + seg.no + '  ' : '') + excelSegmentTitle(seg), segmentRank(seg))
       const cols = seg.cols || 1
-      const heads = Array.isArray(seg.heads) && seg.heads.length === cols ? seg.heads
+      const heads = Array.isArray(seg.axisHeads) && seg.axisHeads.length === cols ? seg.axisHeads
+        : Array.isArray(seg.heads) && seg.heads.length === cols ? seg.heads
         : cols >= 3 ? (en ? ['Uplink', 'Downlink', 'Total'] : ['上行', '下行', '合计'])
           : cols === 2 ? (en ? ['Uplink', 'Downlink'] : ['上行', '下行']) : ['']
       let parent = '', child = ''
@@ -80,13 +139,13 @@ function matrixBlocks(links, lang, inputPrefix) {
       for (const row of seg.rows || []) {
         if (row.kind === 'head') { parent = row.label || ''; child = ''; continue }
         if (row.kind === 'shead') { child = row.label || ''; continue }
-        const label = [parent, child, (row.sign ? row.sign + ' ' : '') + (row.label || '')].filter(Boolean).join(' / ')
-        const values = [row.up, row.down, row.total], nums = [row.num, row.numDown, row.numTotal]
+        const values = [row.up, row.down, row.total], nums = [row.rawUp ?? row.num, row.rawDown ?? row.numDown, row.rawTotal ?? row.numTotal]
         heads.forEach((head, vi) => {
-          const title = cols > 1 ? label + ' · ' + head : label
-          const baseKey = JSON.stringify([parent, child, row.label, row.sign || '', head, row.unit || ''])
+          const title = [parent, child, excelRowLabel(seg, row, head)].filter(Boolean).join(' / ')
+          const unit = row.colUnits?.[vi] ?? row.unit ?? ''
+          const baseKey = JSON.stringify([parent, child, row.id || '', row.label, row.sign || '', head, unit])
           const index = seen.get(baseKey) || 0; seen.set(baseKey, index + 1)
-          add(out, baseKey + ':' + index, title, row.unit, li, values[vi], nums[vi], ['base', 'sub', 'chk', 'kpi', 'margin'].includes(row.kind))
+          add(out, baseKey + ':' + index, title, unit, li, values[vi], nums[vi], ['base', 'sub', 'chk', 'kpi', 'margin'].includes(row.kind))
         })
       }
     }
@@ -96,51 +155,61 @@ function matrixBlocks(links, lang, inputPrefix) {
       const row = { label, unit: unit || '', values: Array(links.length).fill(null), strong: !!strong }
       out.byKey.set(key, row); out.rows.push(row)
     }
-    out.byKey.get(key).values[li] = { display, raw }
+    const row = out.byKey.get(key)
+    row.values[li] = { display, raw }
   }
-  return [...blocks.values()].map(({ title, rows }) => ({ title, rows: rows.filter((row) => row.values.some((v) => v && (
+  return [...blocks.values()].sort((a, b) => a.rank - b.rank).map(({ title, rows }) => ({ title, rows: rows.filter((row) => row.values.some((v) => v && (
     (v.display != null && String(v.display) !== '') || (typeof v.raw === 'number' && Number.isFinite(v.raw))
   ))) })).filter((b) => b.rows.length)
 }
 
 function addEngineeringMatrices(wb, model, options = {}) {
-  const en = model.lang === 'en', doc = model.doc || {}, maxLinks = 8
+  const en = model.lang === 'en', doc = model.doc || {}, maxLinks = MAX_LINKS
   const sections = reportSections(model)
   const names = new Set(wb.worksheets.map((ws) => ws.name.toLowerCase()))
-  let count = 0
-  for (const section of sections) {
-    for (let start = 0; start < section.links.length; start += maxLinks) {
-      const links = section.links.slice(start, start + maxLinks)
-      const suffix = sections.length > 1 ? ' ' + (section.short || section.title || ++count) : ''
+  for (const [si, section] of sections.entries()) {
+    const suffix = sections.length > 1 ? ' ' + (section.short || section.title || si + 1) : ''
+    const readings = model.adaptUnits ? matrixLinks(section.links) : section.links
+    for (let start = 0; start < readings.length; start += maxLinks) {
+      const links = readings.slice(start, start + maxLinks)
       const batch = section.links.length > maxLinks ? ' ' + (Math.floor(start / maxLinks) + 1) : ''
       let name = ((options.name || 'Link_result') + suffix + batch).replace(/[\\/?*[\]:']/g, ' ').slice(0, 31)
       const baseName = name
       for (let n = 2; names.has(name.toLowerCase()); n++) name = baseName.slice(0, 27) + '~' + n
       names.add(name.toLowerCase())
-      const ws = wb.addWorksheet(name, { views: [{ showGridLines: false, state: 'frozen', ySplit: 6, topLeftCell: 'A7' }] })
+      const ws = wb.addWorksheet(name, { views: [{ showGridLines: false, state: 'frozen',
+        ySplit: MATRIX_HEADER_END, topLeftCell: 'A' + (MATRIX_HEADER_END + 1) }] })
       ws.properties.tabColor = { argb: INK }
-      ws.columns = [{ width: MATRIX_WIDTHS.parameter }, { width: MATRIX_WIDTHS.unit }, ...Array.from({ length: 8 }, () => ({ width: MATRIX_WIDTHS.link }))]
-      const end = 10
+      const capacity = start !== 0 || !model.capacity?.length ? []
+        : sections.length > 1 ? [model.capacity[si]] : model.capacity
+      const parts = capacity.flatMap(table => splitColumns(table, MAX_COLUMNS - 1))
+      const end = Math.max(links.length + 2, ...parts.map(t => t.head.length))
+      matrixColumns(ws, end)
       const cell = (r, c, value, opts = {}) => {
         const at = ws.getCell(r, c); at.value = value == null || value === '' ? null : value
         at.font = { name: opts.head ? REF_HEADING : REF_FONT, size: opts.size || 10, bold: !!opts.bold, color: { argb: opts.color || RULE } }
         at.alignment = { horizontal: c > 2 ? 'right' : 'left', vertical: 'middle', wrapText: false }
         return at
       }
-      cell(3, 1, options.title || doc.title || (en ? 'Link Budget Results' : '链路预算计算结果'), { head: true, size: 22, bold: true, color: INK }); ws.getRow(3).height = 37.5
+      const title = options.title || doc.title || (en ? 'Link Budget Results' : '链路预算计算结果')
+      cell(3, 1, title, { head: true, size: 22, bold: true, color: INK }); ws.getRow(3).height = 37.5
       cell(4, 1, [doc.org, doc.docNo, doc.date, section.title].filter(Boolean).join('    '), { head: true, size: 14, bold: true }); ws.getRow(4).height = 28.5
-      cell(5, 1, en ? 'Transmitter' : '发射端', { head: true })
-      cell(6, 1, en ? 'Receiver' : '接收端', { head: true })
-      links.forEach((l, i) => {
-        cell(5, i + 3, '#' + l.no + ' ' + (l.txName || '—')); cell(6, i + 3, l.rxName || '—')
-        for (const r of [5, 6]) ws.getCell(r, i + 3).alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }
-      })
-      for (let c = 3; c <= end; c++) {
-        ws.getCell(5, c).border = { left: THIN, ...(c < end ? { right: THIN } : {}) }
-        ws.getCell(6, c).border = { left: THIN, ...(c < end ? { right: THIN } : {}), bottom: THIN }
+      const headers = [
+        [en ? 'Link No.' : '链路编号', link => '#' + link.no],
+        [en ? 'Transmitter' : '发射端', link => link.txName || '—'],
+        [en ? 'Receiver' : '接收端', link => link.rxName || '—']
+      ]
+      let r = MATRIX_HEADER_END - headers.length + 1
+      for (const [label, value] of headers) {
+        cell(r, 1, label, { head: true })
+        for (let c = 3; c <= end; c++) {
+          const link = links[c - 3]
+          const at = cell(r, c, link ? value(link) : null)
+          at.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }
+          at.border = { left: THIN, ...(c < end ? { right: THIN } : {}), ...(r === MATRIX_HEADER_END ? { bottom: THIN } : {}) }
+        }
+        ws.getRow(r++).height = REF_ROW_HEIGHT
       }
-      ws.getRow(5).height = REF_ROW_HEIGHT; ws.getRow(6).height = REF_ROW_HEIGHT
-      let r = 7
       ws._engineeringKeep = []
       ws._referenceHeadings = new Set()
       if (links.some((l) => l.error)) {
@@ -149,11 +218,6 @@ function addEngineeringMatrices(wb, model, options = {}) {
       }
       const opticalOnly = model.scheme?.orbitType === 'REGEN' && (section.regenMode || model.scheme?.regenMode) === 'laser'
       const blocks = matrixBlocks(opticalOnly ? links.map((l) => ({ ...l, carrier: null })) : links, model.lang, options.inputPrefix)
-      // Match the reference's progression from satellite configuration to
-      // signals, propagation and stations, then the complete budget results.
-      const rank = (b) => /卫星与转发器|Satellite.*Transponder/i.test(b.title) && /^(?:输入参数|Inputs)/.test(b.title) ? 0
-        : /载波与调制|Carrier.*Modulation/i.test(b.title) && /^(?:输入参数|Inputs)/.test(b.title) ? 1 : /^(?:输入参数|Inputs)/.test(b.title) ? 2 : 3
-      blocks.sort((a, b) => rank(a) - rank(b))
       for (const b of blocks) {
         const bandRow = r
         ws._referenceHeadings.add(r)
@@ -161,7 +225,7 @@ function addEngineeringMatrices(wb, model, options = {}) {
         heading.font = { ...heading.font, underline: true }
         // The original repeats units in column B at the opening, not at every
         // group. Later headings can flow naturally over the empty header cells.
-        if (bandRow === 7) cell(r, 2, en ? 'Unit' : '单位', { head: true, bold: true, size: 12, color: PURPLE }).font.underline = true
+        if (b === blocks[0]) cell(r, 2, en ? 'Unit' : '单位', { head: true, bold: true, size: 12, color: PURPLE }).font.underline = true
         for (let c = 1; c <= end; c++) ws.getCell(r, c).border = { bottom: THIN }
         ws.getRow(r++).height = 17.25
         for (const row of b.rows) {
@@ -177,20 +241,15 @@ function addEngineeringMatrices(wb, model, options = {}) {
         ws._engineeringKeep.push([bandRow, bandRow + Math.min(2, b.rows.length)])
       }
       if (model.hasSla) {
-        const slim = require('./reportCompact').buildCompactReport({ ...model, kind: 'sla', links })
+        const slim = buildCompactReport({ ...model, kind: 'sla', links, scaleLinks: model.links }, { excel: true })
         for (const table of slim.tables) r = appendReferenceTable(ws, r, table, end)
       }
-      if (section === sections[0] && start === 0 && (model.capacity || []).length) {
-        for (const table of model.capacity) {
-          // Capacity entries keep section indexes; optical or excluded links have no table.
-          if (!table) continue
-          r = appendReferenceTable(ws, r, { title: model.t?.capacity || (en ? 'Capacity' : '容量汇总'), head: table.head, rows: table.rows }, end)
-        }
-      }
-      if (r > 10) ws._engineeringKeep.push([Math.max(7, r - 3), r - 1])
+      for (const part of parts) r = appendReferenceTable(ws, r, {
+        ...part, title: model.t?.capacity || (en ? 'Capacity' : '容量汇总')
+      }, end)
+      if (r > MATRIX_HEADER_END + 4) ws._engineeringKeep.push([r - 3, r - 1])
+      options.matrixFigures?.(wb, ws, links, model, r, end)
       ws._engineeringMatrix = true
-      ws._referenceFrame = true
-      ws._referenceLast = end
     }
   }
 }
@@ -201,22 +260,28 @@ function addEngineeringMatrices(wb, model, options = {}) {
 function paginateEngineeringSheet(ws, options = {}) {
   const setup = ws.pageSetup
   const landscapeA3 = setup.paperSize === 8
-  const widthPt = landscapeA3 ? 1190.55 : 841.89
-  const heightPt = landscapeA3 ? 841.89 : 595.28
+  const portrait = setup.orientation === 'portrait'
+  const widthPt = landscapeA3 ? 1190.55 : portrait ? 595.28 : 841.89
+  const heightPt = landscapeA3 ? 841.89 : portrait ? 841.89 : 595.28
   const margins = setup.margins
   const availableWidth = widthPt - 72 * (margins.left + margins.right)
-  const columnCount = Math.max(1, ws.actualColumnCount || ws.columnCount || 1)
+  const columnCount = Math.max(1, ws._referenceLast || 0, ws.actualColumnCount || ws.columnCount || 1)
   let contentWidth = 0
-  for (let col = 1; col <= columnCount; col++) contentWidth += ((ws.getColumn(col).width || 8.43) * 7 + 5) * 0.75
-  const scale = Math.max(10, Math.min(options.maxScale || 100, Math.floor(availableWidth / Math.max(1, contentWidth) * 100)))
-  setup.fitToPage = false
-  setup.scale = scale
-  const capacity = (heightPt - 72 * (margins.top + margins.bottom) - 16) / (scale / 100)
+  // Excel uses the workbook's default font for character widths. A 7 px
+  // digit clips the last resource column when printed with the Song theme.
+  const digit = ws._referenceFrame ? 8 : 7
+  for (let col = 1; col <= columnCount; col++) contentWidth += ((ws.getColumn(col).width || 8.43) * digit + 5) * 0.75
+  let scale = Math.max(10, Math.min(options.maxScale || 100, Math.floor(availableWidth / Math.max(1, contentWidth) * 100)))
+  const usable = heightPt - 72 * (margins.top + margins.bottom) - 16
   const headerEnd = setup.printTitlesRow ? Number(String(setup.printTitlesRow).split(':').pop()) || 0 : 0
   const height = (r) => ws.getRow(r).height || ws.properties.defaultRowHeight || 15
   const sum = (start, end) => { let total = 0; for (let row = start; row <= end; row++) total += height(row); return total }
   const headerHeight = sum(1, headerEnd)
-  const keep = (ws._engineeringKeep || []).filter(([start, end]) => start > headerEnd && end >= start)
+  setup.fitToPage = false
+  setup.scale = scale
+  const capacity = usable / (scale / 100)
+  const keep = (ws._engineeringKeep || [])
+    .filter(([start, end]) => start > headerEnd && end >= start)
     .map((range) => [...range]).sort((a, b) => a[0] - b[0])
   const merged = []
   for (const range of keep) {
@@ -249,15 +314,10 @@ function addSlaEngineeringMatrices(wb, model) {
       const group = row.group || row.groupLabel || 'SLA'
       if (!blocks.has(group)) blocks.set(group, { key: group, title: row.groupLabel || group, rows: [] })
       const label = row.label + (row.sub ? ' ' + row.sub : '')
-      const rows = blocks.get(group).rows
-      rows.push({ label: label + (en ? ' · Calculation basis' : ' · 计算依据'), unit: row.unit, value: row.basis })
-      rows.push({ label: label + (en ? ' · Suggested' : ' · 建议值'), unit: row.unit, value: row.suggest })
-      rows.push({ label: label + (en ? ' · Adopted' : ' · 采用值'), unit: row.unit, value: row.adopt })
+      blocks.get(group).rows.push({ label, unit: row.unit, value: effectiveSlaValue(row) })
     }
     return { ...link, inputs: [...blocks.values()], segments: [] }
   })
-  // Formula/basis cells can be several lines high even in a short SLA group.
-  // Keep its heading with the first readings, allowing the rest to flow.
   addEngineeringMatrices(wb, { ...model, links }, { name: 'SLA_result', title: en ? 'SLA Engineering Results' : 'SLA 工程指标结果', inputPrefix: 'SLA · ', keepCompact: false })
 }
 
@@ -293,84 +353,93 @@ function engineeringPrintGroups(ws, headerEnd) {
   return groups
 }
 
-// The reference has no banner fills or enlarged body rows. Only a cell whose
-// actual text cannot fit its column receives wrapping and the needed height.
-function fitReferenceRows(ws) {
-  ws.eachRow((row) => {
-    if (row.number < 5) return
-    if (ws._referenceHeadings?.has(row.number)) {
-      row.eachCell((cell) => { cell.alignment = { ...cell.alignment, wrapText: false } })
-      return
-    }
-    let lines = 1
-    let neededHeight = row.height || REF_ROW_HEIGHT
-    row.eachCell((cell) => {
+// 保持紧凑列宽。按宋体全角/半角宽度和英文整词换行估计所需的行高。
+function referenceLines(value, size, width) {
+  const available = Math.max(3, width - .6)
+  const unitsPerLine = available * 7 / (size * .67)
+  const lines = value.split('\n').reduce((sum, part) => {
+    const units = [...part].reduce((n, c) => n + (/[\u2e80-\uffff]/.test(c) ? 2 : 1), 0)
+    return sum + Math.max(1, Math.ceil(units / unitsPerLine))
+  }, 0)
+  return Math.max(lines, wrapCount(value, size, available))
+}
+
+function fitReferenceRows(ws, first = 3) {
+  const last = ws.columns.length
+  const fullWidth = ws.columns.reduce((sum, col) => sum + col.width, 0)
+  ws.eachRow(row => {
+    const n = row.number
+    if (n < first) return
+    const heading = n < first + 2 || ws._referenceHeadings?.has(n)
+    const at = row.getCell(1)
+    // 开篇的单位格必须保留。其余长标题可借用同行的空格。
+    const span = heading && (at.isMerged || row.getCell(2).value == null)
+    let height = row.height || REF_ROW_HEIGHT
+    row.eachCell(cell => {
       if (cell.type === 1 || cell.value == null) return
-      if (typeof cell.value === 'number') {
-        // Decimal precision is retained even when a long value needs a modest
-        // per-cell size adjustment inside the fixed 9.125-wide link column.
+      const width = cell.isMerged || span ? fullWidth : ws.getColumn(cell.col).width
+      const size = cell.font?.size || (first === 1 ? 11 : 10)
+      const value = cellText(cell)
+      const number = typeof cell.value === 'number'
+      const unit = (ws._engineeringMatrix && cell.col === 2 && /^\(.+\)$/.test(value)) ||
+        (first === 1 && cell.col === 3)
+      const shortCode = cell.col > 1 && !ws._referenceTableHeads?.has(n) &&
+        value.length <= width + 1 && /^[\x20-\x7e]+$/.test(value)
+      if (number || (unit && value.length <= 11) || shortCode) {
+        // 部分查看器不执行缩小适应。按显示串预留数字宽度，保留原值与小数位。
+        if (number && /^0(?:\.0+)?$/.test(cell.numFmt)) {
+          const fit = Math.max(7, Math.floor((width * 8 - 6) * 3 / value.length) / 2)
+          if (fit < size) cell.font = { ...cell.font, size: fit }
+        }
         cell.alignment = { ...cell.alignment, shrinkToFit: true, wrapText: false }
         return
       }
-      const value = plain(cell.value)
-      const width = cell.isMerged ? ws._referenceLast * 12 : ws.getColumn(cell.col).width || 9.125
-      const size = cell.font?.size || 10
-      const capacity = Math.max(4, (width * 7 - 3) / (size * 0.66))
-      let count = Math.max(...value.split('\n').map((part) => Math.ceil([...part].reduce((n, c) => n + (/[\u2e80-\uffff]/.test(c) ? 2 : 1), 0) / capacity)))
-      if (value.includes('\n')) count = value.split('\n').reduce((total, part) => total + Math.max(1, Math.ceil([...part].reduce((n, c) => n + (/[\u2e80-\uffff]/.test(c) ? 2 : 1), 0) / capacity)), 0)
-      if (count > 1 || value.includes('\n')) {
-        cell.alignment = { ...cell.alignment, wrapText: true }
-        // Bold route/table heads use the native Excel line box, which is a
-        // little taller/wider than a plain numeric reading in the source grid.
-        if (ws._referenceTableHeads?.has(row.number)) count++
-        lines = Math.max(lines, count)
-        neededHeight = Math.max(neededHeight, count * Math.max(REF_ROW_HEIGHT, size * 1.3))
+      const count = referenceLines(value, size, width)
+      if (count > 1) {
+        if (span && !cell.isMerged) ws.mergeCells(n, 1, n, last)
+        cell.alignment = { ...cell.alignment, vertical: 'middle', wrapText: true }
+        height = Math.max(height, count * size * 1.4 + (heading ? 4 : 1))
       }
     })
-    row.height = Math.max(neededHeight, lines * REF_ROW_HEIGHT)
+    row.height = Math.min(409, height)
   })
 }
 
-function fitReferenceOpening(ws, last) {
-  const widthPx = Array.from({ length: last }, (_, i) => (ws.getColumn(i + 1).width || 9.125) * 7 + 5).reduce((a, b) => a + b, 0)
-  for (const r of [3, 4]) {
-    const cell = ws.getCell(r, 1), value = plain(cell.value), size = cell.font?.size || 10
-    if (!value) continue
-    const units = [...value].reduce((n, c) => n + (/[\u2e80-\uffff]/.test(c) ? 2 : 1), 0)
-    // Full-width title/meta wrapping is an exception for long project names;
-    // normal rows and the reference's default A:J widths remain untouched.
-    const count = Math.max(1, Math.ceil(units / Math.max(1, (widthPx - 12) / (size * .72))))
-    if (count > 1) {
-      if (!cell.isMerged) ws.mergeCells(r, 1, r, last)
-      cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true }
-      ws.getRow(r).height = Math.max(ws.getRow(r).height || 0, count * size * 1.3 + 4)
-    }
+// 总览、Link_result 和独立 SLA 使用同样的表头。编号始终取自对应批次的全局链路编号。
+function writeReferenceHeader(ws, r, head, numberRow) {
+  ws._referenceTableHeads ||= new Set()
+  for (const values of numberRow ? [numberRow, head] : [head]) {
+    ws._referenceTableHeads.add(r)
+    values.forEach((label, i) => {
+      const cell = ws.getCell(r, i + 1)
+      // 长路径在箭头处折行，避免站名末尾的编号单独占一行。
+      const longPath = numberRow && values === head && i >= 2 && referenceLines(label, 10, ws.getColumn(i + 1).width) > 2
+      cell.value = longPath ? label.replace(' → ', '\n→\n') : label === '' ? null : label
+      cell.font = { name: REF_FONT, size: 10, bold: true, color: { argb: RULE } }
+      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }
+      cell.border = { top: THIN, bottom: THIN, ...(i ? { left: THIN } : {}) }
+    })
+    ws.getRow(r++).height = REF_ROW_HEIGHT
   }
+  return r
 }
 
 function appendReferenceTable(ws, start, table, last) {
   if (!table.head?.length || !table.rows?.length) return start
-  const put = (r, c, value, head = false) => {
+  const put = (r, c, value, head = false, raw) => {
     const cell = ws.getCell(r, c)
     if (value === null || value === undefined || value === '') cell.value = null
-    else numericReading(cell, value)
+    else numericReading(cell, value, raw)
     cell.font = { name: head ? REF_HEADING : REF_FONT, size: head ? 12 : 10, bold: !!head, color: { argb: head ? PURPLE : RULE }, ...(head ? { underline: true } : {}) }
     cell.alignment = { horizontal: c === 1 || table.align?.[c - 1] === 'left' ? 'left' : 'right', vertical: 'middle', wrapText: false }
     return cell
   }
   let r = start
-  ws._referenceHeadings ||= new Set(); ws._referenceTableHeads ||= new Set()
+  ws._referenceHeadings ||= new Set()
   ws._referenceHeadings.add(r)
   put(r, 1, table.title || '', true); ws.getRow(r++).height = 17.25
-  const header = r
-  ws._referenceTableHeads.add(r)
-  table.head.forEach((label, i) => {
-    const cell = put(r, i + 1, label)
-    cell.font = { name: REF_FONT, size: 10, bold: true, color: { argb: RULE } }
-    cell.alignment = { ...cell.alignment, horizontal: 'center', wrapText: true }
-    cell.border = { top: THIN, bottom: THIN, ...(i ? { left: THIN } : {}) }
-  })
-  ws.getRow(r++).height = REF_ROW_HEIGHT
+  r = writeReferenceHeader(ws, r, table.head, table.numberRow)
+  const header = r - 1
   table.rows.forEach((values, ri) => {
     const group = !!table.groupRows?.[ri]
     if (group) {
@@ -379,24 +448,25 @@ function appendReferenceTable(ws, start, table, last) {
       ws._engineeringKeep = [...(ws._engineeringKeep || []), [r, r + (count <= 10 ? count - 1 : 2)]]
     }
     values.forEach((value, ci) => {
-      const cell = put(r, ci + 1, value)
+      const cell = put(r, ci + 1, value, false, table.rawRows?.[ri]?.[ci])
       if (group) cell.font = { name: REF_HEADING, size: 10, bold: true, underline: true, color: { argb: RULE } }
       cell.border = ci ? { left: THIN, ...(ci < table.head.length - 1 ? { right: THIN } : {}) } : {}
     })
     ws.getRow(r++).height = REF_ROW_HEIGHT
   })
   for (let c = 1; c <= Math.min(last, table.head.length); c++) ws.getCell(r - 1, c).border = { ...ws.getCell(r - 1, c).border, bottom: THIN }
-  ws._engineeringKeep = [...(ws._engineeringKeep || []), [start, table.rows.length <= 10 ? r - 1 : Math.min(r - 1, header + 2)]]
+  ws._engineeringKeep = [...(ws._engineeringKeep || []), [start, table.rows.length <= 24 ? r - 1 : Math.min(r - 1, header + 2)]]
   return r
 }
 
 function addCompactReferenceSheet(wb, model) {
-  const compact = require('./reportCompact').buildCompactReport(model)
-  const en = model.lang === 'en', sla = model.kind === 'sla'
-  const ncol = sla ? 10 : Math.max(3, ...compact.tables.map((table) => table.head.length))
+  const compact = buildCompactReport(model, { excel: true })
+  const sla = model.kind === 'sla'
+  const ncol = Math.max(3, ...compact.tables.map((table) => table.head.length))
   const ws = wb.addWorksheet(sla ? 'SLA_result' : 'Capacity_result', { views: [{ showGridLines: false }] })
-  ws.columns = sla ? [{ width: MATRIX_WIDTHS.parameter }, { width: MATRIX_WIDTHS.unit }, ...Array.from({ length: 8 }, () => ({ width: MATRIX_WIDTHS.link }))]
-    : [{ width: MATRIX_WIDTHS.parameter }, ...Array.from({ length: ncol - 1 }, () => ({ width: 20 }))]
+  ws.columns = sla ? [{ width: MATRIX_WIDTHS.parameter }, { width: MATRIX_WIDTHS.unit },
+    ...Array.from({ length: ncol - 2 }, () => ({ width: 12 }))]
+    : [{ width: MATRIX_WIDTHS.parameter }, ...Array.from({ length: ncol - 1 }, () => ({ width: 12 }))]
   ws._referenceFrame = true; ws._referenceLast = ncol; ws._compactReport = true
   ws.getCell(3, 1).value = compact.title
   ws.getCell(3, 1).font = { name: REF_HEADING, size: 22, bold: true, color: { argb: INK } }
@@ -412,7 +482,7 @@ function addCompactReferenceSheet(wb, model) {
     ws.mergeCells(3, 1, 3, ncol); ws.mergeCells(4, 1, 4, ncol)
     ws.getCell(3, 1).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true }
     ws.getCell(4, 1).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true }
-    const titleUnits = [...String(compact.title)].reduce((n, c) => n + (/[\u2e80-\uffff]/.test(c) ? 2 : 1), 0)
+    const titleUnits = [...String(ws.getCell(3, 1).value)].reduce((n, c) => n + (/[\u2e80-\uffff]/.test(c) ? 2 : 1), 0)
     if (titleUnits > 56) ws.getRow(3).height = 52
     if (String(ws.getCell(4, 1).value).length > 120) ws.getRow(4).height = 28
   }
@@ -429,12 +499,10 @@ function addCompactReferenceSheet(wb, model) {
 // Apply the measured Link_result defaults, without the older global autofit
 // which raised every body row from 12.95pt to 18–30pt and changed the fonts.
 function finishEngineeringWorkbook(wb, model) {
-  const en = model.lang === 'en'
   wb.worksheets.forEach((ws) => {
     const last = ws._referenceLast || Math.max(1, ws.actualColumnCount || ws.columnCount || 1)
     ws.properties.defaultRowHeight = REF_ROW_HEIGHT
     ws.getRow(1).height = REF_ROW_HEIGHT; ws.getRow(2).height = REF_ROW_HEIGHT
-    fitReferenceOpening(ws, last)
     fitReferenceRows(ws)
     ws.eachRow((row) => row.eachCell((cell) => { if (cell.type !== 1) cell.fill = { type: 'pattern', pattern: 'none' } }))
     const logo = require('./reportLogoImage').fitLogo((model.doc || {}).logo, 140, 46)
@@ -443,6 +511,8 @@ function finishEngineeringWorkbook(wb, model) {
       ws.getRow(2).height = 4
     }
     ws.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0,
+      horizontalCentered: true,
+      ...(ws._engineeringMatrix ? { printTitlesRow: '1:' + MATRIX_HEADER_END } : {}),
       printArea: 'A1:' + ws.getColumn(last).letter + ws.rowCount,
       margins: { left: .748031496062992, right: .748031496062992, top: .669291338582677, bottom: .708661417322835, header: .511811023622047, footer: .511811023622047 } }
     // A brief normally fits one page, and uses a second only when required.
@@ -466,4 +536,5 @@ function finishEngineeringWorkbook(wb, model) {
   } catch (_) { /* Explicit reference fonts are already stored on every cell. */ }
 }
 
-module.exports = { numericReading, matrixBlocks, addEngineeringMatrices, addSlaEngineeringMatrices, addCompactReferenceSheet, finishEngineeringWorkbook, paginateEngineeringSheet, engineeringPrintGroups }
+module.exports = { numericReading, matrixBlocks, MAX_COLUMNS, matrixColumns, fitReferenceRows, writeReferenceHeader,
+  addEngineeringMatrices, addSlaEngineeringMatrices, addCompactReferenceSheet, finishEngineeringWorkbook, paginateEngineeringSheet, engineeringPrintGroups }

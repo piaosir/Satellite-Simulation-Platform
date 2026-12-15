@@ -422,6 +422,18 @@ function checkSampler(label, rec, sat, cfg, basis, pts, closedForm) {
     const r = cov.overwrite(f1, t2)
     ok('overwrite 成功、内容已换、不留 .tmp、旧 .grdbin 已删', r.file === f1 && cov.raw(f1).text === t2 && !fs.existsSync(path.join(saveDir, f1 + '.tmp')) && !fs.existsSync(path.join(saveDir, f1 + '.grdbin')))
     ok('overwrite 后 grd.sample 反映新参数', JSON.stringify(grd.sample({ file: f1, sat, cfg, points: pts })) === JSON.stringify(want(E.parseRecord(t2))))
+    // 强制前后两份 .grdbin 的修改时间相同，复现同一文件系统时钟拍里覆盖及预编译的情况。
+    const bin = path.join(saveDir, f1 + '.grdbin')
+    const stamp = Math.ceil(Date.now() / 1000) + 60
+    fs.utimesSync(bin, stamp, stamp)
+    const before = grd.sample({ file: f1, sat, cfg, points: pts })
+    cov.overwrite(f1, t1)
+    ok('覆盖后预编译生成新二进制', grd.precompile(f1).ok)
+    fs.utimesSync(bin, stamp, stamp)
+    const after = grd.sample({ file: f1, sat, cfg, points: pts })
+    ok('同一修改时间重建 .grdbin 后不能命中旧方向图',
+      JSON.stringify(before) === JSON.stringify(want(E.parseRecord(t2))) && JSON.stringify(after) === JSON.stringify(want(rec1)),
+      before[0] + ' → ' + after[0] + ' dBi')
     const outside = path.join(root, 'outside.gauss.json'); fs.writeFileSync(outside, t1, 'latin1')
     fs.mkdirSync(path.join(saveDir, 'sub'), { recursive: true }); fs.writeFileSync(path.join(saveDir, 'sub', 'x.gauss.json'), t1, 'latin1')
     const rejects = (f, t = t2) => { try { cov.overwrite(f, t); return false } catch { return true } }

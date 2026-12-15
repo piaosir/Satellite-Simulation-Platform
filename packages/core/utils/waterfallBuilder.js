@@ -61,6 +61,7 @@ const WF_DICT = {
   '载波与调制参数': 'Carrier & Modulation',
   // 3GPP NTN（2026-09-06）
   '目标 BLER': 'Target BLER',
+  '目标 BER': 'Target BER',
   'NTN 频段': 'NTN Band',
   '几何与天线（上行 / 下行）': 'Geometry & Antenna (Up / Down)',
   '传播损耗（上行 / 下行）': 'Propagation Loss (Up / Down)',
@@ -464,7 +465,7 @@ const FIELD_TITLES = {
   '入射光功率通量密度': ['接收望远镜前，含发射效率、发射指向及其他路径损耗', 'Before receive optics, including transmit efficiency, transmit pointing and other path losses']
 };
 
-function createBuilder(ctx) {
+function createBuilder(ctx, detailed) {
   const lang = ctx.lang === 'en' ? 'en' : 'zh';
   const txLocation = ctx.txLocation || '';
   const rxLocation = ctx.rxLocation || '';
@@ -472,13 +473,39 @@ function createBuilder(ctx) {
   // 卫星 G/T 回填：部分（尤其是较早保存的）记录 calculationResults 中可能缺少
   // satelliteGTResult，此处用链路参数中的卫星 G/T 输入值（linkParams.G_Ts）补齐，
   // 与计算引擎 results.satelliteGTResult = G_Ts 的取值一致。
-  const results = Object.assign({}, ctx.results || {}, ctx.results?.exact);
-  if (results.downlinkAppliedAttenuationResult == null) {
+  const original = ctx.results || {};
+  const results = Object.assign({}, original, !detailed && ctx.orbitType === 'E2E' ? null : original.exact);
+  // 新补录的精确值只用于明细。保留图表开启时的原显示串及光学级联各项原有取整顺序。
+  const restoreDisplay = keys => {
+    for (const key of keys) if (Object.hasOwn(original, key) && (!detailed || original.exact?.[key] !== null)) results[key] = original[key];
+  };
+  if (!detailed) {
+    restoreDisplay(['carrierRateResult', 'ChipRateResult', 'earthAntennaEfficiencyResult',
+      'rxAntennaEfficiencyResult', 'infoRateResult', 'noiseBwResult', 'uplinkS8ElevResult', 'downlinkS8ElevResult']);
+    if (original.regenerative) restoreDisplay(['systemAvailabilityResult']);
+    if (original.linkType === 'isl' || original.linkType === 'laser') restoreDisplay(['interruptionMinutes', 'interruptionHours']);
+    if (original.linkType === 'laser') restoreDisplay(['laserPointErrTxResult', 'laserPointErrRxResult',
+      'laserDistResult', 'laserWavelengthResult', 'laserTxApertureResult', 'laserRxApertureResult']);
+  }
+  if (original.linkType === 'laser') restoreDisplay(['laserTxPowerResult', 'laserOpticsLossTxResult', 'laserOpticsLossRxResult',
+    'laserGTxResult', 'laserGRxResult', 'laserPointLossTxResult', 'laserPointLossRxResult']);
+  if (detailed && (ctx.orbitType === 'NGSO' || ctx.orbitType === 'REGEN')) {
+    const input = ctx.effectiveInputs?.linkParams;
+    for (const [key, saved, mode, arg] of [
+      ['orbitAltitudeUpResult', 'inputOrbitAltitudeUp', 'distanceMode', 'orbitAltitude'],
+      ['orbitAltitudeResult', 'inputOrbitAltitudeDown', 'rxDistanceMode', 'rxOrbitAltitude']
+    ]) {
+      if (results[key] !== undefined) continue;
+      const h = results[saved] === undefined && input?.[mode] === 'altitude' ? Number(input[arg]) : results[saved];
+      if (Number.isFinite(h) && h > 0) results[key] = h;
+    }
+  }
+  if (results.downlinkAppliedAttenuationResult == null && !(detailed && results.downlinkAppliedAttenuationResult === null)) {
     results.downlinkAppliedAttenuationResult = results.downlinkTotalAttenuationResult;
   }
   if (results.satelliteGTResult === undefined || results.satelliteGTResult === null || results.satelliteGTResult === '') {
     const gt = parseFloat(ctx.satelliteGT);
-    if (!isNaN(gt)) results.satelliteGTResult = gt.toFixed(2);
+    if (!isNaN(gt) && !(detailed && results.satelliteGTResult === null)) results.satelliteGTResult = gt.toFixed(2);
   }
 
   const b = {};
@@ -546,6 +573,15 @@ function createBuilder(ctx) {
   // 显示列 → 该列的机读数值字段。级联行只有 _col 那一列有值，另两列是空格子，
   // 对应的 num 必须留 null，不能把值挂到固定的 num 上（否则 down 列的数字挂在 up 列的字段上）。
   const NUM_FIELD = { up: 'num', down: 'numDown', total: 'numTotal' };
+  // 仅新版明细随行携带未舍入副本；原 num 系列继续履行显示精度约定。
+  const rawCells = (up, down, total) => detailed ? {
+    rawUp: Number.isFinite(up) ? up : null, rawDown: Number.isFinite(down) ? down : null,
+    rawTotal: Number.isFinite(total) ? total : null
+  } : null;
+  // 明细只用未舍入的单程时延。旧快照只留显示串时不再由该串派生 RTT。
+  const preciseRtt = delay => Number.isFinite(delay) && delay >= 0 ? delay * 2 : null;
+  const ngsoRtt = () => detailed ? preciseRtt(results.linkDelayResult) :
+    parseFloat(results.linkDelayResult) > 0 ? (parseFloat(results.linkDelayResult) * 2).toFixed(1) : null;
 
   // 构建单值行（单列段）。kind: base|gain|loss|sub|ref|kpi|margin
   // src 为结果字段名（默认从 results 取）；若 isLiteral 为 true 则 src 直接作为原始值
@@ -562,7 +598,7 @@ function createBuilder(ctx) {
     return {
       key: label, id: isLiteral ? slugOf(label) : src, kind, sign: signMap[kind], label: b._t(label),
       up: value, down: '', total: '', unit: b._t(unit) || '', unitKey: unit || '', cum: '',
-      num: b._numStrict(value), _raw: raw
+      num: b._numStrict(value), _raw: raw, ...rawCells(isLiteral ? raw : original.exact?.[src] ?? raw)
     };
   };
 
@@ -580,7 +616,8 @@ function createBuilder(ctx) {
       key: label, id: idOf(),
       kind: kind || 'ref', sign: '', label: b._t(label),
       up: cell(upKey), down: cell(downKey), total: '', unit: b._t(unit) || '', unitKey: unit || '', cum: '',
-      num: nm(upKey), numDown: nm(downKey)
+      num: nm(upKey), numDown: nm(downKey),
+      ...rawCells(isLiteral ? upKey : results[upKey], isLiteral ? downKey : results[downKey])
     };
   };
 
@@ -644,7 +681,7 @@ function createBuilder(ctx) {
       ['频谱效率', 'spectralEfficiencyResult', 'bit/s/Hz'],
       ['信息比特率', 'infoRateResult', 'kbit/s'],
       ['编码后比特率', 'carrierRateResult', 'kbit/s'],
-      ['符号速率', 'symbolRateResult', 'kBd']
+      ['符号速率', 'symbolRateResult', 'ksps']
     );
     if (o.full) rows.push(['码片速率', 'ChipRateResult', 'kcps']);
     rows.push(['调制方式', 'modulationResult', '']);
@@ -655,7 +692,7 @@ function createBuilder(ctx) {
       ['FEC 码率', (ntn && !nr) ? 'phyCodeRateResult' : 'fecResult', ''],
       // ★ 3GPP 各表的门限按【BLER 10% 首传】给，误码率对它既无意义又误导（那个数来自 DVB 的表单
       //   缺省 1×10⁻⁷）。3GPP 行出目标 BLER，DVB 行出误码率，两者互斥。
-      ntn ? ['目标 BLER', 'phyBlerResult', '%'] : ['误比特率', 'berResult', ''],
+      ntn ? ['目标 BLER', 'phyBlerResult', '%'] : [detailed ? '目标 BER' : '误比特率', 'berResult', ''],
       // —— 3GPP NTN 物理层参数，逐项一行 ——
       // 原先压成「物理层配置：NB-IoT 下行 · 12 子载波 × 15 kHz · I_TBS 4 · ×1」一句，读者得自己
       // 拆开才对得上载波面板的那几格。标签随体制走（NR 是 PRB 数，NB-IoT 是子载波数），值全是
@@ -702,6 +739,10 @@ function createBuilder(ctx) {
     };
     row[col] = val;
     row[NUM_FIELD[col] || 'num'] = b._numStrict(val);
+    if (detailed) {
+      const value = key === null || isLit ? raw : original.exact?.[key] ?? raw;
+      row[col === 'down' ? 'rawDown' : col === 'total' ? 'rawTotal' : 'rawUp'] = Number.isFinite(value) ? value : null;
+    }
     return row;
   };
 
@@ -714,7 +755,8 @@ function createBuilder(ctx) {
       key: label, id: totalKey || upKey || downKey || slugOf(label),
       kind, sign: signMap[kind], label: b._t(label),
       up: d(upKey), down: d(downKey), total: d(totalKey), unit: b._t(unit) || '', unitKey: unit || '', cum: '',
-      num: nm(upKey), numDown: nm(downKey), numTotal: nm(totalKey), _raw: null, _col: null
+      num: nm(upKey), numDown: nm(downKey), numTotal: nm(totalKey), _raw: null, _col: null,
+      ...rawCells(results[upKey], results[downKey], results[totalKey])
     };
   };
 
@@ -739,6 +781,7 @@ function createBuilder(ctx) {
         else if (running !== null && row._col) {   // 计算检查点回填（num 取回填后的显示值，两边同一个数）
           row[row._col] = b._fmt(running);
           row[NUM_FIELD[row._col] || 'num'] = b._numStrict(row[row._col]);
+          if (detailed) row[row._col === 'down' ? 'rawDown' : 'rawUp'] = running;
         }
       }
     });
@@ -762,7 +805,10 @@ function createBuilder(ctx) {
       else if (k === 'loss') { if (running !== null && n !== null) running -= n; }
       else { // sub | chk
         if (n !== null) running = n;                                             // 引擎权威检查点
-        else if (running !== null) { row.up = b._fmt(running); row.num = b._numStrict(row.up); } // 计算检查点回填（num 取回填后的显示值，两边同一个数）
+        else if (running !== null) {
+          row.up = b._fmt(running); row.num = b._numStrict(row.up);
+          if (detailed) row.rawUp = running;
+        }
       }
     });
     const hasVal = (v) => v !== '' && v !== '—';
@@ -775,28 +821,28 @@ function createBuilder(ctx) {
   // 双列对照行：晴空 / 工作点（缺项传 null → 留空）。
   // 不做第三列「雨致代价」：参考段带的栏宽按单/双列段定（28em），三列段要 34.6em 装不下，
   // 会把列挤乱并让整带横向溢出；两列之差读者一眼可减，各项代价另有明细行逐条列出。
-  b._cmpRow = function (label, clear, rain, unit) {
+  b._cmpRow = function (label, clear, rain, unit, id) {
     const f = (v) => (v === null || v === undefined || !isFinite(v)) ? '' : b._fmt(v);
     const up = f(clear), down = f(rain);
     return {
-      key: label, id: slugOf(label), kind: 'ref', sign: '', label: b._t(label),
+      key: label, id: detailed ? id : slugOf(label), kind: 'ref', sign: '', label: b._t(label),
       up, down, total: '', unit: b._t(unit) || '', unitKey: unit || '', cum: '',
-      num: b._numStrict(up), numDown: b._numStrict(down)
+      num: b._numStrict(up), numDown: b._numStrict(down), ...rawCells(clear, rain)
     };
   };
 
   // 工作点列展示相对于晴空基准的损耗增量。
-  b._costRow = function (label, cost, unit) {
+  b._costRow = function (label, cost, unit, id) {
     const down = (cost === null || cost === undefined || !isFinite(cost)) ? '' : b._fmt(cost);
     return {
-      key: label, id: slugOf(label), kind: 'ref', sign: '', label: b._t(label),
+      key: label, id: detailed ? id : slugOf(label), kind: 'ref', sign: '', label: b._t(label),
       up: '', down, total: '', unit: b._t(unit) || '', unitKey: unit || '', cum: '',
-      num: null, numDown: b._numStrict(down)
+      num: null, numDown: b._numStrict(down), ...rawCells(null, cost)
     };
   };
 
   b._weather = function (side) {
-    const n = k => b._numStrict(results[k]);
+    const n = k => detailed && !Number.isFinite(results[k]) ? null : b._numStrict(results[k]);
     const delta = (a, c) => a == null || c == null ? null : a - c;
     const compare = (prefix, attenuation, gtLoss) => {
       const thermal = n(prefix + 'ThermalCN');
@@ -812,16 +858,20 @@ function createBuilder(ctx) {
     const up = compare('uplink', 'uplinkTotalAttenuationResult', 0);
     const dn = compare('downlink', 'downlinkAppliedAttenuationResult', gt);
     const rows = [];
-    if (side !== 'down') rows.push(b._cmpRow('上行 C/(N+I)', up.clear, up.operating, 'dB'));
-    if (side !== 'up') rows.push(b._cmpRow('下行 C/(N+I)', dn.clear, dn.operating, 'dB'));
+    if (side !== 'down') rows.push(b._cmpRow('上行 C/(N+I)', up.clear, up.operating, 'dB', 'weatherUp'));
+    if (side !== 'up') rows.push(b._cmpRow('下行 C/(N+I)', dn.clear, dn.operating, 'dB', 'weatherDown'));
     if (!side) {
       const isl = n('islCascadeCNResult');
-      const clear = up.clear == null || dn.clear == null || (n('islHopsResult') > 0 && isl == null) ? null
+      const clear = up.clear == null || dn.clear == null || (b._numStrict(results.islHopsResult) > 0 && isl == null) ? null
         : -10 * Math.log10(10 ** (-up.clear / 10) + 10 ** (-dn.clear / 10) + (isl == null ? 0 : 10 ** (-isl / 10)));
-      rows.push(b._cmpRow('合成 C/(N+I)', clear, n('carrierTotalCN'), 'dB'));
+      rows.push(b._cmpRow('合成 C/(N+I)', clear, n('carrierTotalCN'), 'dB', 'weatherTotal'));
     }
-    if (side !== 'down') rows.push(b._costRow('上行总衰减增量', up.extra, 'dB'));
-    if (side !== 'up') rows.push(b._costRow('下行总衰减增量', dn.extra, 'dB'), b._costRow('接收系统 G/T 劣化量', gt, 'dB'));
+    if (detailed) {
+      const clearMargin = delta(rows[rows.length - 1].rawUp, n('thresholdCN'));
+      if (clearMargin != null) rows.push(b._cmpRow('链路余量', clearMargin, n('linkmargin'), 'dB', 'weatherMargin'));
+    }
+    if (side !== 'down') rows.push(b._costRow('上行总衰减增量', up.extra, 'dB', 'weatherUpCost'));
+    if (side !== 'up') rows.push(b._costRow('下行总衰减增量', dn.extra, 'dB', 'weatherDownCost'), b._costRow('接收系统 G/T 劣化量', gt, 'dB', 'weatherGtCost'));
     // 历史记录若没有晴空气体吸收，不用原来的 PFDc 或单独雨衰猜算。
     if (!rows.some(row => row.up !== '')) return null;
     const seg = b._seg('工况对照（固定 EIRP、C/I）', 2, rows.filter(row => row.up || row.down),
@@ -867,7 +917,8 @@ function createBuilder(ctx) {
     if (r.linkmargin === undefined) return [];
     const segs = [];
     // 往返时延 RTT ＝ 单程 ×2（引擎只出单程）。TCP 吞吐、话音质量按 RTT 判，故在卫星段一并给出。
-    const rttMs = (b._num(r.linkDelayResult) === null) ? null : (b._num(r.linkDelayResult) * 2).toFixed(1);
+    const rttMs = detailed ? preciseRtt(r.linkDelayResult) :
+      (b._num(r.linkDelayResult) === null) ? null : (b._num(r.linkDelayResult) * 2).toFixed(1);
 
     // ① 载波与调制参数（链路级，单列）——只留「定义这条载波」的参数。
     // 实际 Eb/N₀ / Es/N₀ 与系统余量是算出来的结果，已移入 ⑧「性能与余量」：
@@ -1110,7 +1161,7 @@ function createBuilder(ctx) {
   // 合成为 上行 ⊕ ISL ⊕ 下行，并新增 ISL 性能评估段。改动本函数不影响 GEO。
   b.buildNGSO = function () {
     // 往返时延 RTT ＝ 单程 ×2（引擎只出单程）；TCP 吞吐与话音质量按 RTT 判
-    const rttMs = (parseFloat(results.linkDelayResult) > 0) ? (parseFloat(results.linkDelayResult) * 2).toFixed(1) : null;
+    const rttMs = ngsoRtt();
     const r = results;
     if (r.linkmargin === undefined) return [];
     const segs = [];
@@ -1145,7 +1196,7 @@ function createBuilder(ctx) {
     const visRow = (label, upKey, downKey, unit) => ({
       key: label, id: upKey, kind: 'ref', sign: '', label: b._t(label),
       up: b._disp(r[upKey]), down: b._disp(r[downKey]), total: '', unit: b._t(unit) || '', unitKey: unit || '', cum: '',
-      num: b._numStrict(r[upKey]), numDown: b._numStrict(r[downKey])
+      num: b._numStrict(r[upKey]), numDown: b._numStrict(r[downKey]), ...rawCells(r[upKey], r[downKey])
     });
     geoSeg.rows.push(
       visRow('轨道周期', 'orbitPeriodUpResult', 'orbitPeriodDownResult', 'min'),
@@ -1436,7 +1487,7 @@ function createBuilder(ctx) {
   // 读取的结果 d 由 computeRegenUplinkMode 产出并已把 carrierTotalCN/linkmargin 重标为上行口径。
   b.buildRegenUplink = function () {
     // 往返时延 RTT ＝ 单程 ×2（引擎只出单程）；TCP 吞吐与话音质量按 RTT 判
-    const rttMs = (parseFloat(results.linkDelayResult) > 0) ? (parseFloat(results.linkDelayResult) * 2).toFixed(1) : null;
+    const rttMs = ngsoRtt();
     const r = results;
     if (r.linkmargin === undefined) return [];
     const segs = [];
@@ -1575,7 +1626,7 @@ function createBuilder(ctx) {
   // downlinkThermalCN/downlinkCN/carrierTotalCN 已按再生下行口径（卫星直发 EIRP、永远计下行雨衰）重算。
   b.buildRegenDownlink = function () {
     // 往返时延 RTT ＝ 单程 ×2（引擎只出单程）；TCP 吞吐与话音质量按 RTT 判
-    const rttMs = (parseFloat(results.linkDelayResult) > 0) ? (parseFloat(results.linkDelayResult) * 2).toFixed(1) : null;
+    const rttMs = ngsoRtt();
     const r = results;
     if (r.linkmargin === undefined) return [];
     const segs = [];
@@ -1883,19 +1934,21 @@ function createBuilder(ctx) {
     // —— 逐项分组的参考段（逐段体制 / 逐跳几何 / 逐颗透明星 / 逐段解调）——
     // 每项一个小标题行（k-shead），标题下的读数行只留短标签。行行重复「1·星间微波 」这种前缀会把
     // 标签挤到折行，一屏下来全是同一个前缀，反倒看不出分组——标题挑出来一行，表才读得动。
-    const groupOf = (out, title, list, idPre) => {
+    const groupOf = (out, title, list, idPre, groupNo) => {
       const rows = [];
       for (const [label, val, unit] of list) {
         if (val === '' || val === null || val === undefined) continue;
+        const value = detailed ? b._disp(val) : '' + val;
         rows.push({
-          key: idPre + title + label, id: '#' + idPre + title + label, kind: 'ref', sign: '', label: b._t(label),
-          up: '' + val, down: '', total: '', unit: b._t(unit) || '', unitKey: unit || '', cum: '',
-          num: b._numStrict(val)
+          key: idPre + title + label, id: '#' + idPre + (detailed ? groupNo : title) + label, kind: 'ref', sign: '', label: b._t(label),
+          up: value, down: '', total: '', unit: b._t(unit) || '', unitKey: unit || '', cum: '',
+          num: b._numStrict(value), ...(detailed ? { groupNo, labelZh: label, labelEn: WF_DICT[label] || label, ...rawCells(val) } : null)
         });
       }
       if (!rows.length) return;
       out.push({
-        key: idPre + title, id: '#' + idPre + title, kind: 'shead', sign: '', label: title,
+        key: idPre + title, id: '#' + idPre + (detailed ? groupNo : title), kind: 'shead', sign: '', label: title,
+        ...(detailed ? { groupNo } : null),
         up: '', down: '', total: '', unit: '', unitKey: '', cum: '', num: null
       });
       out.push(...rows);
@@ -1911,15 +1964,18 @@ function createBuilder(ctx) {
     const CARR_TAIL = [['门限 C/N', 'thresholdCN', 'dB']];
     const CARR_ROWS = b._carrierRows({ tail: CARR_TAIL });
     const rowsOf = (c) => b._carrierRows({ tail: CARR_TAIL, src: c });
-    const carrs = Array.isArray(r.carriers) ? r.carriers : [];
+    const rawRecord = rec => detailed ? { ...rec, ...rec.exact } : rec;
+    const optical = new Set((r.segments || []).filter(s => s.laser).map(s => s.no));
+    const carrs = (Array.isArray(r.carriers) ? r.carriers : []).filter(c => !detailed || !optical.has(c.no)).map(rawRecord);
+    const noBer = new Set([...optical, ...carrs.filter(c => c.phyKindResult).map(c => c.no)]);
     const sig = (c) => rowsOf(c).map((t) => t[0] + '=' + c[t[1]]).join('|');
     const oneCarrier = carrs.length <= 1 || carrs.every((c) => sig(c) === sig(carrs[0]));
-    if (oneCarrier) {
+    if (oneCarrier && (!detailed || !optical.size)) {
       segs.push(b._refSeg('载波与调制参数', carrs.length ? rowsOf(carrs[0]) : CARR_ROWS, { id: 'carrier', cls: 'param' }));
     } else {
       const cRows = [];
       carrs.forEach((c) => {
-        groupOf(cRows, b._t('段') + ' ' + c.no + endsOf(c), rowsOf(c).map((t) => [t[0], c[t[1]], t[2]]), 'carr');
+        groupOf(cRows, b._t('段') + ' ' + c.no + endsOf(c), rowsOf(c).map((t) => [t[0], c[t[1]], t[2]]), 'carr', c.no);
       });
       segs.push(b._seg('载波与调制参数', 1, cRows, { id: 'carrier', cls: 'param' }));
     }
@@ -1963,7 +2019,7 @@ function createBuilder(ctx) {
     // 三个分项的数值不能因此丢掉（那是雨衰之外的全部常态损耗，报告要能逐条查）。
     const geoRows = [];
     const HOP_T = { up: '星地上行', down: '星地下行', isl: '星间微波', laser: '星间激光' };
-    (r.hops || []).forEach((h, i) => {
+    (r.hops || []).map(rawRecord).forEach((h, i) => {
       // 大气 / 雨 / 云只对星地跳有意义：星间是真空段，引擎那三个数恒为 0，摆出来是三行假账
       const air = (h.type === 'up' || h.type === 'down');
       groupOf(geoRows, (i + 1) + ' ' + b._t(HOP_T[h.type] || h.type) + endsOf(h), [
@@ -1988,10 +2044,10 @@ function createBuilder(ctx) {
         [h.type === 'laser' ? '自由空间光功率通量密度' : '自由空间到达 PFD', h.freePFDResult, 'dBW/m²'],
         ['到达通量密度（晴天）', h.clearPFDResult, 'dBW/m²'],
         [h.type === 'laser' ? '入射光功率通量密度' : '到达端通量密度', h.arrivalPFDResult, 'dBW/m²'],
-        ['本跳 C/N（热噪声）', h.thermalCNResult || h.cnResult, 'dB'],
+        ['本跳 C/N（热噪声）', h.thermalCNResult === '' ? h.cnResult : h.thermalCNResult ?? h.cnResult, 'dB'],
         ['本跳 C/I', h.interferenceCNResult, 'dB'],
-        ['本跳 C/(N+I)', h.interferenceCNResult ? h.cnResult : '', 'dB']
-      ], 'geo');
+        ['本跳 C/(N+I)', h.interferenceCNResult !== '' && h.interferenceCNResult != null ? h.cnResult : '', 'dB']
+      ], 'geo', i + 1);
     });
     segs.push(b._seg('逐跳传播与接收参数', 1, geoRows, { id: 'geometry', cls: 'param' }));
 
@@ -1999,7 +2055,7 @@ function createBuilder(ctx) {
     // 一个数不丢：上行跳出发信站那四项，下行跳出收信站 G/T 的十项分解（增益 / 馈线 / 四路噪温 /
     // 系统噪温 K 与 dB）。星间微波与激光跳没有地面收发链，整组不出（groupOf 无行即不成组）。
     const rfRows = [];
-    (r.hops || []).forEach((h, i) => {
+    (r.hops || []).map(rawRecord).forEach((h, i) => {
       const title = (i + 1) + ' ' + b._t(HOP_T[h.type] || h.type) + endsOf(h);
       if (h.type === 'up') {
         groupOf(rfRows, title, [
@@ -2008,7 +2064,7 @@ function createBuilder(ctx) {
           ['功放输出功率(W)', h.paWResult, 'W'],
           // UPC 补偿为 0（没开上行功率控制）时不占一行——原级联列也是有值才摆
           ['UPC 补偿', b._num(h.upcMarginResult) ? h.upcMarginResult : '', 'dB']
-        ], 'rfc');
+        ], 'rfc', i + 1);
       } else if (h.type === 'down') {
         groupOf(rfRows, title, [
           ['天线口径', h.rxDiameterResult, 'm'],
@@ -2024,7 +2080,7 @@ function createBuilder(ctx) {
           ['工作点系统噪声温度', h.appliedNoiseTempKResult, 'K'],
           ['工作点 G/T', h.appliedGTResult, 'dB/K'],
           ['接收机输入载波功率', h.rxInputPowerResult, 'dBW']
-        ], 'rfc');
+        ], 'rfc', i + 1);
       }
     });
     segs.push(b._seg('收发链参数', 1, rfRows, { id: 'rfchain', cls: 'param' }));
@@ -2033,7 +2089,7 @@ function createBuilder(ctx) {
     // 这一条载波在该转发器上占了多少功率、多少带宽。功率占比由载波占转发器回退换算
     // （回退 0 dB 即吃满转发器输出功率），带宽占比 = 载波带宽 / 转发器带宽。
     const txpRows = [];
-    (r.transponders || []).forEach((t, i) => {
+    (r.transponders || []).map(rawRecord).forEach((t, i) => {
       groupOf(txpRows, (i + 1) + ' ' + (t.name || ''), [
         ['转发器带宽', t.transponderBandwidthResult, 'MHz'],
         ['分配带宽', t.carrierBandwidthResult, 'kHz'],
@@ -2045,7 +2101,7 @@ function createBuilder(ctx) {
         ['转发器功率占比', t.powerRatioResult, '%'],
         ['每载波输出 EIRP', t.eirpPerCarrierResult, 'dBW'],
         ['可容纳同类载波数', t.maxCarrierCount, '']
-      ], 'txp');
+      ], 'txp', i + 1);
     });
     segs.push(b._seg('透明转发器占用', 1, txpRows, { id: 'transponder', cls: 'result' }));
 
@@ -2055,21 +2111,22 @@ function createBuilder(ctx) {
     // 纯激光段没有 C/N 也就没有门限：判据是「收到的光功率比所需接收功率高多少」，
     // 实现损失照样抬高所需接收功率（P_req + 实现损失 = 实际所需接收功率）。
     const demRows = [];
-    (r.segments || []).forEach((sg) => {
+    (r.segments || []).map(rawRecord).forEach((sg) => {
+      const ber = detailed && noBer.has(sg.no) ? null : sg.berResult;
       groupOf(demRows, b._t('段') + ' ' + sg.no + endsOf(sg), sg.laser ? [
         ['所需接收功率 P_req', sg.preqResult, 'dBm'],
         ['解调实现损失', sg.demodLossResult, 'dB'],
         ['实际所需接收功率', sg.preqEffResult, 'dBm'],
         ['接收光功率 P_rx', sg.prxResult, 'dBm'],
-        ['设计 BER', sg.berResult, ''],
+        ['设计 BER', ber, ''],
         ['段余量', sg.marginResult, 'dB']
       ] : [
         ['门限 C/N', sg.thresholdCN, 'dB'],
         ['解调实现损失', sg.demodLossResult, 'dB'],
         ['实际解调门限', sg.thresholdEffResult, 'dB'],
-        ['设计 BER', sg.berResult, ''],
+        ['设计 BER', ber, ''],
         ['段余量', sg.marginResult, 'dB']
-      ], 'dem');
+      ], 'dem', sg.no);
     });
     segs.push(b._seg('逐段解调结算', 1, demRows, { id: 'demod', cls: 'result' }));
 
@@ -2095,11 +2152,12 @@ function createBuilder(ctx) {
       ['系统可用度', 'systemAvailabilityResult', '%'],
       ['年中断(分钟)', 'interruptionMinutes', 'min'],
       ['年中断(小时)', 'interruptionHours', 'h'],
-      ['端到端 BER', 'e2eBerResult', ''],
+      ...(!detailed || !noBer.size ? [['端到端 BER', 'e2eBerResult', '']] : []),
       ['传播时延合计', 'propDelayResult', 'ms'],
       ['处理时延合计', 'procDelayResult', 'ms'],
       ['端到端时延', 'e2eDelayResult', 'ms'],
-      ['链路时延(往返 RTT)', (parseFloat(r.e2eDelayResult) > 0) ? fmt(parseFloat(r.e2eDelayResult) * 2, 3) : null, 'ms', true]
+      ['链路时延(往返 RTT)', detailed ? preciseRtt(r.e2eDelayResult) :
+        (parseFloat(r.e2eDelayResult) > 0) ? fmt(parseFloat(r.e2eDelayResult) * 2, 3) : null, 'ms', true]
     ], { id: 'performance', cls: 'result' }));
 
     return b._number(segs);
@@ -2112,13 +2170,22 @@ function createBuilder(ctx) {
 // 出口统一过显示单位自适应（W→mW、kHz→MHz、独立行 dBW→dBm 等；级联算式行不动），
 // UI 瀑布 / TSV 复制 / Excel 详表同源同口径。
 // 换不换档由 ctx.adaptUnits 决定（四窗功能区的「单位」档，出厂锁定；不给即锁定）。
-function buildWaterfallSegments(ctx) {
-  const builder = createBuilder(ctx || {});
+function baseSegments(ctx, detailed) {
+  const builder = createBuilder(ctx || {}, detailed);
   let segs;
   if (ctx && ctx.orbitType === 'E2E') segs = builder.buildChain();
   else if (ctx && ctx.orbitType === 'REGEN') segs = builder.buildRegen();
   else segs = (ctx && ctx.orbitType === 'NGSO') ? builder.buildNGSO() : builder.buildGEO();
-  return adaptiveUnits.adaptSegments(segs, !!(ctx && ctx.adaptUnits));
+  return segs;
+}
+
+function buildWaterfallSegments(ctx) {
+  return adaptiveUnits.adaptSegments(baseSegments(ctx, false), !!(ctx && ctx.adaptUnits));
+}
+
+function buildDetailedSegments(ctx = {}, segments) {
+  const { detailedSegments } = require('./detailedBudget.js');
+  return detailedSegments(ctx, baseSegments(ctx, true), segments, WF_DICT);
 }
 
 // 链路总览关键指标（多链路专业版报告首页对比表用）：值为引擎展示字符串，单位由报告端补
@@ -2154,5 +2221,6 @@ function buildLinkSummary(results, meta) {
 module.exports = {
   WF_DICT,
   buildWaterfallSegments,
+  buildDetailedSegments,
   buildLinkSummary
 };

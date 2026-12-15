@@ -31,7 +31,23 @@ export function e2eSystemResultData(data) {
 // In particular, an RF/laser hop's specified availability must not disappear in a backend echo.
 export function reconcileChainAvailability(data, chain) {
   if (!data || !Array.isArray(data.hops) || !data.hops.length) return data
-  const avails = data.hops.map((hop) => numeric(hop.availabilityResult))
+  // exact 中的 null 表示晴空算例没有年统计，不能用逐跳显示串重建。
+  const fields = ['systemAvailabilityResult', 'interruptionMinutes', 'interruptionHours']
+  const hasAnnual = fields.every(key => numeric(data[key]) !== null)
+  let clear = fields.some(key => data.exact?.[key] === null)
+  const avails = data.hops.map((hop, i) => {
+    const j = hop.index ?? i
+    const station = hop.type === 'up' ? chain?.nodes?.[j] : hop.type === 'down' ? chain?.nodes?.[j + 1] : null
+    const full = Object.hasOwn(hop.exact || {}, 'availabilityResult') ? numeric(hop.exact.availabilityResult) : numeric(station?.availability)
+    const value = full ?? numeric(hop.availabilityResult)
+    // 旧回包：100% 的星地输入是晴空，纯星间跳则可取 100%。若只剩五位显示串，
+    // 它也可能由 99.999996 舍入而来，优先相信已有的完整汇总。
+    if (hop.type === 'up' || hop.type === 'down') {
+      if (!Object.hasOwn(data.exact || {}, 'systemAvailabilityResult') &&
+          (full === 100 || (!hasAnnual && value === 100))) clear = true
+    }
+    return value
+  })
   let changed = false
   const hops = data.hops.map((hop, i) => {
     if (hop.type !== 'isl' && hop.type !== 'laser') return hop
@@ -42,18 +58,26 @@ export function reconcileChainAvailability(data, chain) {
     if (value == null || value < 0 || value > 100) return hop
     // 回显只有五位小数；修复旧回包时，乘积仍须使用本次输入的完整精度。
     avails[i] = value
-    if (numeric(hop.availabilityResult) !== Number(value.toFixed(5))) changed = true
-    return { ...hop, availabilityResult: value.toFixed(5) }
+    if (numeric(hop.availabilityResult) !== Number(value.toFixed(5)) ||
+        (Object.hasOwn(hop.exact || {}, 'availabilityResult') && numeric(hop.exact.availabilityResult) !== value)) changed = true
+    return { ...hop, availabilityResult: value.toFixed(5), exact: { ...hop.exact, availabilityResult: value } }
   })
+  if (clear) return {
+    ...data, hops, systemAvailabilityResult: '', interruptionMinutes: '', interruptionHours: '',
+    exact: { ...data.exact, systemAvailabilityResult: null, interruptionMinutes: null, interruptionHours: null }
+  }
   // 正确回包的汇总由引擎用未舍入值计算，不能再用逐跳显示值反算覆盖它。
-  if (!changed && ['systemAvailabilityResult', 'interruptionMinutes', 'interruptionHours'].every((key) => numeric(data[key]) !== null)) return { ...data, hops }
+  if (!changed && hasAnnual) return { ...data, hops }
   if (avails.some((v) => v == null || v < 0 || v > 100)) return { ...data, hops }
-  const availability = avails.reduce((product, v) => product * v / 100, 100)
+  const availability = (!changed ? numeric(data.exact?.systemAvailabilityResult) : null) ??
+    avails.reduce((product, v) => product * v / 100, 100)
+  const hours = (100 - availability) / 100 * 365.25 * 24
   const format = (key, value, dp) => value.toFixed(Math.max(dp, Math.min(13, String(data[key] ?? '').split('.')[1]?.length || 0)))
   return {
     ...data, hops,
     systemAvailabilityResult: format('systemAvailabilityResult', availability, 5),
-    interruptionMinutes: format('interruptionMinutes', (100 - availability) / 100 * 365.25 * 24 * 60, 2),
-    interruptionHours: format('interruptionHours', (100 - availability) / 100 * 365.25 * 24, 2)
+    interruptionMinutes: format('interruptionMinutes', hours * 60, 2),
+    interruptionHours: format('interruptionHours', hours, 2),
+    exact: { ...data.exact, systemAvailabilityResult: availability, interruptionMinutes: hours * 60, interruptionHours: hours }
   }
 }

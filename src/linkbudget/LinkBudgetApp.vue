@@ -47,12 +47,14 @@ import WaterfallTable from './WaterfallTable.vue'
 import LbVizPane from '../components/LbVizPane.vue'
 import LbSlaDialog from '../components/LbSlaDialog.vue'
 import LbCapDialog from '../components/LbCapDialog.vue'
-import { CAP_PBW, capKeySat, buildCapModel, normCapParams, applyRowCap, setCapIncluded, setCapCount, setCapTpParam, remapCapParams, capReportBlock } from '../shared/lbCapacity.js'   // 容量汇总（三窗共用纯逻辑）
-import { deriveSla, normSlaParams, applyRowSla, setAdopt, setInclude, setAllInclude, clearAdopt, slaIncludeCount, slaSamplesFor, slaLoopback, slaReportBlock, slaParamRows, sunOutageSummary, DEFAULT_SLA_PARAMS , slaScanReportRows, slaComposition} from '../shared/lbSla.js'   // SLA 建议（四窗共用纯逻辑）
+import { capacityKbpsOf, CAP_PBW, capKeySat, buildCapModel, normCapParams, applyRowCap, setCapIncluded, setCapCount, setCapTpParam, remapCapParams, capReportBlock } from '../shared/lbCapacity.js'   // 容量汇总（三窗共用纯逻辑）
+import { deriveSla, normSlaParams, applyRowSla, setAdopt, setInclude, setAllInclude, clearAdopt, slaIncludeCount, slaSamplesFor, slaLoopback, slaReportBlock, slaParamRows, slaSunSpecs, sunOutageSummary, DEFAULT_SLA_PARAMS , slaScanReportRows, slaComposition} from '../shared/lbSla.js'   // SLA 建议（四窗共用纯逻辑）
 import { getPlan, checkAgainstChannel, resyncAll } from '../shared/lbFreqPlanRef.js'   // 发射合规：卫星条目引用了频率计划时的数值核对；resyncAll＝计划改了按引用重套
 import LbDispCtl from '../components/LbDispCtl.vue'
 import WinStatusBar from '../components/WinStatusBar.vue'
 import LbCapFoot from '../components/LbCapFoot.vue'
+import LbBudgetDetails from '../components/LbBudgetDetails.vue'
+import { requestBudgetDocument } from '../shared/budgetWaterfallLoader.js'
 import LbMultiBudget from '../components/LbMultiBudget.vue'
 import { resultRowIndices } from '../shared/lbResultSelection.js'
 import LbCustomColsDialog from '../components/LbCustomColsDialog.vue'
@@ -238,16 +240,20 @@ function removeSatConfig(cfg) { removeLibEntry(satConfigs, cfg, 'sat') }
 // —— 库条目删除守卫：被链路行 / 已保存场景引用时先提示引用数 ——
 function refCount(kind, id) {
   let n = 0
-  // 卫星：配置级看场景单选，链路级看各行「卫星」列（按该场景自己的归属判，另一种归属下的残留值不算引用）
-  const rowHit = (r, link) => (kind === 'es' ? (r.stationId === id || r.rxStationId === id) : kind === 'bb' ? r.basebandId === id : kind === 'sat' ? (link && r.satelliteId === id) : false)
+  // 空值、旧名称和悬空引用都按实际组参解析。每条链路只计一次，卫星只计当前归属下的引用。
+  const rowHit = (r, link) => {
+    if (kind === 'es') return resolveEs(r.stationId)?.id === id || resolveEs(r.rxStationId)?.id === id
+    if (kind === 'bb') return resolveBaseband(r.basebandId)?.id === id
+    return kind === 'sat' && link && resolveSat(r.satelliteId)?.id === id
+  }
   for (const r of linkRows) if (rowHit(r, satLink.value)) n++
-  if (kind === 'sat' && !satLink.value && (satId.value === id || (!satId.value && satConfigs[0] && satConfigs[0].id === id))) n++
+  if (kind === 'sat' && !satLink.value && resolveSat(satId.value)?.id === id) n++
   for (const c of configs.value) {
     const st = c && c.state
-    if (!st) continue
+    if (!Array.isArray(st?.rows)) continue   // v1 双表自带内嵌库
     const link = st.satScope === 'link'
-    if (Array.isArray(st.rows)) for (const r of st.rows) if (r && rowHit(r, link)) n++
-    if (kind === 'sat' && !link && st.satId === id) n++
+    for (const r of st.rows) if (r && rowHit(r, link)) n++
+    if (kind === 'sat' && !link && resolveSat(st.satId)?.id === id) n++
   }
   return n
 }
@@ -256,7 +262,8 @@ async function removeLibEntry(arr, cfg, kind) {
   const n = refCount(kind, cfg.id)
   if (n > 0 && !(await askConfirm(`「${cfg.name}」正被 ${n} 处链路/场景引用，删除后相关引用将回退到库中第一份配置。确定删除？`))) return
   const idx = arr.findIndex((c) => c.id === cfg.id)
-  if (idx >= 0) arr.splice(idx, 1)
+  if (idx < 0 || arr.length <= 1) return   // 等待确认时库可能已更新
+  arr.splice(idx, 1)
   _libGone.add(cfg.id)   // 获焦并库（mergeLibFromDisk）不许把它从盘上的旧副本里捡回来
   if (kind === 'sat') await dropImportedGrdOf(cfg)
 }
@@ -385,8 +392,7 @@ const siteNameOf = (row, key, fields, i, pre) => {
   return (f && (ghostOf(row, f) || f.def)) || (pre + (i + 1))
 }
 function newLinkRow() {
-  const r = seedDefaultSite({ ...defaultsFor(TX_FIELDS), ...defaultsFor(RX_FIELDS) }, defSite.value)
-  r.rxStationId = (esConfigs[1] && esConfigs[1].id) || ''   // 默认收端引用第二份站型（经典 6.2m 发 / 3.7m 收基线）
+  const r = blankState().rows[0]
   r._id = 's' + (_sid++)
   return r
 }
@@ -634,6 +640,9 @@ function cellTagFn(f, row) {
 // 否则传给 waterfall IPC 时结构化克隆会报 “could not be cloned”。
 const links = shallowRef([])  // [{ i, rowId, txName, rxName, data, ok, error }]（瀑布/导出/汇总数据源）
 const selected = ref(0)       // 当前查看的链路下标（与链路表聚焦行联动）
+const detailView = ref({ tab: 'common', query: '' })
+let documentVersion = 0
+const chartSegments = ref([])
 const segments = ref([])      // 当前链路瀑布
 const computing = ref(false)
 const error = ref('')
@@ -766,7 +775,10 @@ const preview = createPreviewJob({
   apply: (list) => {
     const m = {}
     // _paW＝实时功放功率（原值不 toFixed：小功率靠 fmtQty 换 mW 档显示，见 cellTagFn）
-    for (const { id, r } of list) if (r && r.success) m[id] = { _eirp: fix2(r.data.stationEIRPResult), _gt: fix2(r.data.gOverTeResult), _paW: r.data.paRecommendation }
+    for (const { id, r } of list) {
+      if (r && r.success) m[id] = { _eirp: fix2(r.data.stationEIRPResult), _gt: fix2(r.data.gOverTeResult), _paW: r.data.paRecommendation }
+      else m[id] = { _eirp: '', _gt: '', _paW: '' }
+    }
     patchVals(m)
   }
 })
@@ -1072,7 +1084,7 @@ const selParams = computed(() => (sel.value ? (sweepParamsByRow.value[sel.value.
 // 采用值/勾选存在链路行上（row.sla），随场景与分享包自然带走；SLA 参数是场景级。
 const slaParams = reactive({ ...DEFAULT_SLA_PARAMS })
 const slaScanByRow = ref({})          // 会话态：可用度档位扫描（compute 后批量求得，不入存档）
-const slaSunByRow = ref({})           // 会话态：日凌预计中断（惰性算，按入参哈希缓存，不入存档）
+const slaSunByRow = shallowRef({})    // 与本轮链路预算同寿命，弹窗和报告引用同一组快照。
 const slaOpen = ref(false)
 const slaIdx = ref(0)
 const slaLink = computed(() => links.value[slaIdx.value] || null)
@@ -1088,56 +1100,45 @@ async function openSlaDlg() {
   refreshSlaSun()
 }
 
-// —— 日凌预计中断（免责事件，只 GSO 有）——
-// 惰性：弹窗打开或导出报告时才算。一条链路两次 IPC（春分 + 秋分），按【入参哈希】缓存到会话态，
-// 重算即作废（同 slaScanByRow 的生命周期）。算不出来就没有这一条 —— 没有就是没有。
-// 入参一律取【留底入参 + 引擎出参】，与其余建议值同源（见 lbSla 头注口径①）。
-function slaSunSpec(l) {
-  const p = sweepParamsByRow.value[l.rowId]
-  if (!p || !l.data) return null
-  const n = (v) => { const x = parseFloat(v); return isFinite(x) ? x : null }
-  const lat = n(l.data.rxLatitudeResult) !== null ? n(l.data.rxLatitudeResult) : n(p.linkParams.rxLatitude)
-  const lon = n(l.data.rxLongitudeResult) !== null ? n(l.data.rxLongitudeResult) : n(p.linkParams.rxLongitude)
-  const dia = n(p.linkParams.rxAntennaDiameter)
-  const satLon = n(p.satParams.orbitPosition)
-  const freq = n(p.linkParams.rxCenterFrequency)
-  const sysTemp = n(l.data.systemNoiseTempKResult)
-  if (lat === null || lon === null || !(dia > 0) || satLon === null || !(freq > 0)) return null
-  // degThreshold 1 dB＝行业预报惯例口径（与日凌工具默认一致）
-  return { lat, lon, satLon, diameter: dia, customFreq: freq, sysTemp: sysTemp > 0 ? sysTemp : 0, degThreshold: 1, year: new Date().getFullYear() }
-}
+// 日凌两种判据置于同一批次，固定流量版本。重算链路才更新快照，导出复用在途任务。
+let slaSunRun = null
 async function refreshSlaSun() {
-  if (!api || !api.sunOutage || !api.sunOutage.compute) return
+  const sun = api?.sunOutage
+  if (!sun || (!sun.computeBatch && !sun.compute)) return
+  const year = new Date().getUTCFullYear()
+  const gen = _slaScanGen
+  if (slaSunRun?.gen === gen && slaSunRun.year === year) return slaSunRun.promise
   const jobs = []
   for (const l of links.value) {
-    if (!l || !l.data) continue
-    const spec = slaSunSpec(l)
-    if (!spec) continue
-    const key = JSON.stringify(spec)
-    const had = slaSunByRow.value[l.rowId]
-    if (had && had.key === key) continue
-    jobs.push({ rowId: l.rowId, key, spec })
+    if (!l?.data || l.ok === false) continue
+    const specs = slaSunSpecs(l.data, sweepParamsByRow.value[l.rowId], year)
+    for (const [key, spec] of Object.entries(specs || {})) jobs.push({ rowId: l.rowId, key, spec })
   }
   if (!jobs.length) return
-  // 整表一次 IPC（主进程逐链路让出事件循环，见 sunoutage:computeBatch）；期间重算过（会话态已清）
-  // 这批结果就作废，与档位扫描同一套代号判据
-  const gen = _slaScanGen
-  try {
-    const res = api.sunOutage.computeBatch
-      ? await api.sunOutage.computeBatch(jobs.map((j) => j.spec))
-      : await Promise.all(jobs.map(async (j) => ({
-        vernal: await api.sunOutage.compute({ ...j.spec, season: 'vernal' }),
-        autumnal: await api.sunOutage.compute({ ...j.spec, season: 'autumnal' })
+  const run = { gen, year }
+  slaSunRun = run
+  run.promise = Promise.resolve().then(async () => {
+    const res = sun.computeBatch
+      ? await sun.computeBatch(jobs.map(j => j.spec))
+      : await Promise.all(jobs.map(async ({ spec }) => ({
+        vernal: await sun.compute({ ...spec, season: 'vernal' }),
+        autumnal: await sun.compute({ ...spec, season: 'autumnal' })
       })))
-    if (gen !== _slaScanGen) return
-    const next = { ...slaSunByRow.value }
-    jobs.forEach((j, i) => {
-      const r = res && res[i]
-      if (!r) return
-      next[j.rowId] = { key: j.key, sum: sunOutageSummary({ vernal: r.vernal, autumnal: r.autumnal }) }
+    if (run !== slaSunRun || gen !== _slaScanGen || resultsStale.value) {
+      if (run === slaSunRun) slaSunRun = null
+      return
+    }
+    const next = {}
+    jobs.forEach(({ rowId, key }, i) => {
+      const sum = sunOutageSummary(res?.[i])
+      if (sum) (next[rowId] ||= {})[key] = sum
     })
     slaSunByRow.value = next
-  } catch (e) { /* 算不出就没有日凌那一行，其余条款不受影响 */ }
+  }).catch(() => {
+    // 取不到日凌的情况下，其他合同条款仍然可用；下一次打开允许重试。
+    if (run === slaSunRun) slaSunRun = null
+  })
+  return run.promise
 }
 // 重算后链路可能变少：下标越界就退回第一条，免得弹窗里一片空白、看着像算漏了
 watch(links, () => { if (slaIdx.value >= links.value.length) slaIdx.value = 0 })
@@ -1172,7 +1173,7 @@ function slaDerivedFor(l, fp) {
     carrierForm: form,
     modcodRows: (basebandOpts.value.modcod || {})[form.dvbStandard] || [],
     scan: slaScanByRow.value[l.rowId] || null,
-    sunOutage: (slaSunByRow.value[l.rowId] || {}).sum || null,
+    ...slaSunByRow.value[l.rowId],
     fp: fp || null,
     slaParams
   })
@@ -1191,7 +1192,7 @@ function slaReportExtra(l) {
   return {
     carrierStd: f.dvbStandard || 'custom', modcod: f.modcodLabel || '',
     scan: slaScanReportRows(slaDerivedFor(l)),
-    sunOutage: (slaSunByRow.value[l.rowId] || {}).sum || null
+    ...slaSunByRow.value[l.rowId]
   }
 }
 function slaDefaultNameOf(en) {
@@ -1224,21 +1225,12 @@ const slaAllOn = computed(() => {
 
 // 图表区显示开关（功能区「视图 → 图表」）。关掉时详细预算只剩表：图表整块不渲染，
 // 里头的扫描自然也不会跑——不出图还占着 CPU 逐格重算引擎是说不过去的。
-const showViz = ref((() => { try { return localStorage.getItem('linkbudget/viz/show') !== '0' } catch (e) { return true } })())
+const showViz = ref((() => { try { return localStorage.getItem('linkbudget/viz/show') === '1' } catch (e) { return false } })())
 watch(showViz, (v) => { try { localStorage.setItem('linkbudget/viz/show', v ? '1' : '0') } catch (e) { /* ignore */ } })
 // 链路视图的场景：站址与轨位取本行送进引擎的那份入参，仰角/方位/斜距取本行算出的结果——
 // 图与左边的表说的是同一条链路的同一组数（见 shared/lbLinkScene.js）
 const linkScene = computed(() => buildGeoScene(sel.value, selParams.value))
 
-// 单链路容量 = 频谱效率 η(bit/s/Hz) × 载波带宽 B(kHz) = 容量(kbit/s)；各链路载波信号配置可不同（η 各异），
-// 故逐链路相乘再求和，而非用单一 η 乘总带宽。engine 已按链路输出 allocBandwidthResult / spectralEfficiencyResult。
-// capacityKbpsOf 是单链路口径的唯一出处：列表/矩阵「容量」指标、容量汇总都从这里换算。
-function capacityKbpsOf(d) {
-  if (!d) return NaN
-  const bw = parseFloat(d.allocBandwidthResult)       // 载波带宽 kHz
-  const eta = parseFloat(d.spectralEfficiencyResult)  // 频谱效率 bit/s/Hz
-  return (isFinite(bw) && isFinite(eta)) ? eta * bw : NaN   // 容量 kbit/s
-}
 
 // —— 容量汇总（功能区「导出 › 容量」→ LbCapDialog，纯逻辑在 shared/lbCapacity.js）——
 // 一组＝一只转发器（一份卫星配置）：功率带宽 = 功率占用 × 本转发器带宽，只在组内求和、对照可用资源出剩余与
@@ -1259,7 +1251,7 @@ const capItems = computed(() => { const byRow = new Map(links.value.map((x) => [
     gkey: capKeySat(sat && sat.id), gname: sat ? (sat.name || satForm.satelliteName || sat.id) : '',
     // 转发器带宽取引擎回显（＝这一行真正算用的那份），没结果的行退到卫星条目
     tpBwMHz: parseFloat(d ? d.transponderBandwidthResult : satForm.transponderBandwidth),
-    ok: !!(d && !l.error), error: l ? (l.error || '') : '',
+    data: d, ok: !!(d && !l.error), error: l ? (l.error || '') : '',
     capKbps: capacityKbpsOf(d),
     bwKHz: d ? parseFloat(d.allocBandwidthResult) : NaN,
     pbwKHz: d ? parseFloat(d.PowerBWResult) : NaN,
@@ -1327,7 +1319,7 @@ const rowReadouts = computed(() => {
 })
 const selectedBudgetRows = computed(() => rowReadouts.value.map((r) => {
   const link = readoutLinksById.value.get(r.rowId)
-  return { ...r, data: link?.data, txName: link?.txName, rxName: link?.rxName }
+  return { ...r, data: link?.data, effectiveInputs: link?.effectiveInputs, txName: link?.txName, rxName: link?.rxName }
 }))
 
 // 「详细预算」节头那枚行号：由 sel 反算，与该节自己的摘要（站对名）同源。
@@ -1554,15 +1546,18 @@ onMounted(() => { _offUnitMode = onUnitModeChange((v) => { unitAdaptive.value = 
 onBeforeUnmount(() => { if (_offUnitMode) _offUnitMode() })
 
 async function loadWaterfall() {
+  const version = ++documentVersion
   const l = sel.value
-  if (!l || !l.data) { segments.value = []; return }
-  const segs = await api.linkBudget.waterfall({
-    results: JSON.parse(JSON.stringify(l.data)), lang: reportLang.value, orbitType: 'GEO',
-    adaptUnits: isUnitAdaptive(),
-    txLocation: String(l.txName || ''), rxLocation: String(l.rxName || '')
-  })
-  // 等回包期间换了链路 / 换了配置（结果已清）：这份是上一条的，不往上贴
-  if (sel.value === l) segments.value = segs
+  segments.value = []
+  chartSegments.value = []
+  if (!l?.data) return
+  try {
+    const { details: segs, original } = await requestBudgetDocument(api, l, 'GEO', reportLang.value, isUnitAdaptive())
+    // 同一结果也可能在等待期间切换语言或单位。
+    if (version !== documentVersion || sel.value !== l) return
+    chartSegments.value = original
+    segments.value = segs
+  } catch (e) { if (version === documentVersion) toast(e.message || String(e)) }
 }
 // 「详细预算」节头上一条 / 下一条、序号格右键「查看详细预算」：切到第 i 条链路的详细预算，聚焦行一并跟过去
 function showDetailAt(i) {
@@ -1619,13 +1614,13 @@ const advRows = computed(() => linkRows.map((row, i) => {
     satKey: sat ? sat.id : '', satName: sat ? (sat.name || satForm.satelliteName || sat.id) : '',
     // 转发器带宽：取引擎回显（＝这一行真正算用的那份），没结果的行退到卫星条目
     tpBwMHz: parseFloat(d ? d.transponderBandwidthResult : satForm.transponderBandwidth),
-    bwKHz: d ? parseFloat(d.allocBandwidthResult) : NaN,
-    pbwKHz: d ? parseFloat(d.PowerBWResult) : NaN,
+    bwKHz: d ? parseFloat(d.exact?.allocBandwidthResult ?? d.allocBandwidthResult) : NaN,
+    pbwKHz: d ? parseFloat(d.exact?.PowerBWResult ?? d.PowerBWResult) : NaN,
     marginDb,
     // 基准余量：本功能上一轮自己写进去的余量不算「当前」（含着那一轮的偏置，再当基准就一轮叠一层）
     baseDb: advBaseMargin(bb.form, marginDb),
     error: l ? (l.error || '') : '未计算',
-    paW: d ? parseFloat(d.paRecommendation) : NaN,
+    paW: d ? parseFloat(d.exact?.paRecommendation ?? d.paRecommendation) : NaN,
     paPresetW: parseFloat(resolveEs(row.stationId).form.paPowerW),
     booDb: parseFloat(satForm.BOo), boiDb: parseFloat(satForm.BOi)
   }
@@ -1923,7 +1918,8 @@ function isFactoryRow(r) {
   return [...TX_FIELDS, ...RX_FIELDS].every((f) => {
     const v = r[f.key] == null ? '' : String(r[f.key]).trim()
     if (v === '' || v === String(f.def) || isDefaultSiteSeed(f.key, v, defSite.value)) return true
-    if (f.key === 'rxStationId') return v === ((esConfigs[1] && esConfigs[1].id) || '')
+    if (f.key === 'stationId') return v === esConfigs[0]?.id
+    if (f.key === 'rxStationId') return v === (esConfigs[1] || esConfigs[0])?.id
     if (f.key === 'satelliteId') return satLink.value && !!curSat.value && v === curSat.value.id
     return !!m && m.auto[f.key] !== undefined && v === String(m.auto[f.key])
   })
@@ -1957,8 +1953,8 @@ async function importChains(chains, newConfig) {
     for (const [g, s] of [[TX_SITE, tx], [RX_SITE, rx]]) { r[g.name] = s.name || ''; r[g.lon] = String(s.lon); r[g.lat] = String(s.lat); if (Number.isFinite(s.altM)) r[g.alt] = String(s.altM / 1000) }
     const tRef = esRefForSite(tx, esConfigs[0], e, true)
     const xRef = esRefForSite(rx, esConfigs[1] || esConfigs[0], e)
-    r.stationId = tRef ? tRef.id : ''
-    r.rxStationId = xRef ? xRef.id : ((esConfigs[1] && esConfigs[1].id) || '')
+    r.stationId = (tRef || esConfigs[0])?.id || ''
+    r.rxStationId = (xRef || esConfigs[1] || esConfigs[0])?.id || ''
     linkRows.push(r)
     const row = linkRows[linkRows.length - 1]   // 取回响应式代理：autoGeo 异步回填才触发重绘
     autoGeoRow(row, Number.isFinite(tx.altM) ? new Set([TX_SITE.alt]) : undefined, 'tx')
@@ -2162,7 +2158,10 @@ function cfgLabelOf(st) {
 function blankState() {
   return {
     v: 3, altitudeUnit: 'km',
-    rows: [seedDefaultSite({ ...defaultsFor(TX_FIELDS), ...defaultsFor(RX_FIELDS), rxStationId: (esConfigs[1] && esConfigs[1].id) || '' }, defSite.value)],
+    rows: [seedDefaultSite({
+      ...defaultsFor(TX_FIELDS), ...defaultsFor(RX_FIELDS),
+      stationId: esConfigs[0]?.id || '', rxStationId: (esConfigs[1] || esConfigs[0])?.id || ''
+    }, defSite.value)],
     satScope: 'config',
     satId: '',
     slaParams: { ...DEFAULT_SLA_PARAMS },
@@ -2392,7 +2391,12 @@ const { reportDlg, reportVariant, reportFigureCapture, openReportDialog, openSla
   },
   // 导出含 SLA 的报告前把惰性会话态补齐：档位扫描（MIR / 档位表）与日凌（免责事件那一行）——
   // 两条导出路径都走这里，条款数不再随「有没有开过 SLA 弹窗」变
-  beforeSla: async () => { await ensureSlaScan(); await refreshSlaSun() },
+  beforeSla: async () => {
+    const gen = _slaScanGen
+    await ensureSlaScan()
+    await refreshSlaSun()
+    if (gen !== _slaScanGen || resultsStale.value) throw new Error('计算输入已被修改')
+  },
   // 计算方式随载波逐链路而定：封面/表头只在全表口径一致时报该方式（不一致则不报，各链路详情自带「计算设置」块）
   calc: (lang) => {
     const modes = new Set(links.value.map((l) => calcOfLink(l).key).filter(Boolean))
@@ -2700,7 +2704,7 @@ onMounted(async () => {
               <button class="lb-mini lb-mini-ico" :disabled="!links.length || selected <= 0" title="上一条" @click="stepDetail(-1)"><Icon name="chevron-up" :size="12" /></button>
               <button class="lb-mini lb-mini-ico" :disabled="!links.length || selected >= links.length - 1" title="下一条" @click="stepDetail(1)"><Icon name="chevron-down" :size="12" /></button>
             </template>
-            <LbMultiBudget v-if="selectedBudgetRows.length > 1 && !reportFigureCapture" :rows="selectedBudgetRows" :lang="reportLang" orbit-type="GEO" :adaptive="unitAdaptive" />
+            <LbMultiBudget v-if="selectedBudgetRows.length > 1 && !reportFigureCapture" :rows="selectedBudgetRows" :show-viz="showViz" :lang="reportLang" orbit-type="GEO" :adaptive="unitAdaptive" />
             <div v-else-if="error" class="lb-err">{{ error }}</div>
             <div v-else-if="!links.length" class="lb-placeholder">尚无预算结果。</div>
             <div v-else-if="sel && sel.error" class="lb-err">链路 {{ sel.txName }} → {{ sel.rxName }} 计算失败：{{ sel.error }}</div>
@@ -2710,7 +2714,7 @@ onMounted(async () => {
               <div v-if="showViz" class="lbx-doc-side"><LbVizPane ref="vizRef" engine="geo" :params="selParams" :sweep2D="api ? api.linkBudget.sweep2D : null"
                 :output-defs="api ? api.linkBudget.outputDefs : null" :link-scene="linkScene" :geo-link="geoLink"
                 store-key="linkbudget" :lang="reportLang" @exported="toastFile" /></div>
-              <div class="lbx-doc-ref"><WaterfallTable :segments="segments" pick="rest" :lang="reportLang" /></div>
+              <div class="lbx-doc-ref"><WaterfallTable v-if="showViz" :segments="chartSegments" pick="rest" :lang="reportLang" /><LbBudgetDetails v-else :segments="segments" :lang="reportLang" orbit-type="GEO" v-model:view="detailView" /></div>
             </div>
           </LbSection>
         </div>

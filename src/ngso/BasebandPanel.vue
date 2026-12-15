@@ -622,7 +622,7 @@ function onBwInput(e) { setAnchor('bw', e.target.value) }
       <label class="bb-f"><span class="bb-l">码片速率 <i>(kchip/s)</i></span>
         <input :value="disp.chip" class="bb-i mono" :class="{ 'bb-anch': rateAnchor === 'chip' && !rateLocked }" :readonly="rateLocked" @change="onChipInput" />
       </label>
-      <label class="bb-f"><span class="bb-l">符号速率 <i>(kBd)</i></span>
+      <label class="bb-f"><span class="bb-l">符号速率 <i>(ksps)</i></span>
         <input :value="disp.symbol" class="bb-i mono" :class="{ 'bb-anch': rateAnchor === 'symbol' && !rateLocked }" :readonly="rateLocked" @change="onSymbolInput" />
       </label>
       <label class="bb-f"><span class="bb-l">分配带宽 <i>(kHz)</i></span>

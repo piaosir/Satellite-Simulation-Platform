@@ -1,7 +1,7 @@
 // 卫星 / 天线树 ↔ 星座 双向联动的纯逻辑（无 Vue、无场景，node 可直接测：packages/core/test/treeLink.test.mjs）。
 //
 // 身份口径（全模块唯一）：
-//   · 树节点（folder）只凭 node.noradId 与星座关联，比对一律 String(noradId) —— 存盘里的号有字符串也有数字；
+//   · 树节点（folder）凭 node.noradId 与星座关联，自建星座另核对星座 ID 与生成序号（ccRef）。存盘里的号有字符串也有数字；
 //     绝不按星名、绝不按对象身份（同一颗星在「在场集 / 全量池 / 自定义星座」里是几份不同的对象）。
 //     例外：天线树虚拟星（定点星 / 轨道根数星）没有 noradId，它在星座里的条目用合成号（viz/grd/treeGeo.js），「号 ↔ folder」一律走 nodeLinkId。
 //   · 仰角线节点（kind:'elevline'）没有星座身份，也不挂天线：一律不参与联动。
@@ -23,7 +23,7 @@ export function createNoradResolver(getSrc) {
   let s0 = null, s1 = null, s2 = null, s3 = null, s4 = null
   let memo = new Map(), eIdx = null, pIdx = null, xIdx = null
   const index = (arr) => { const m = new Map(); for (const x of arr) { const k = idOf(x && x.noradId); if (k && !m.has(k)) m.set(k, x) } return m }   // 同号取第一份（与 Array.find 同口径）
-  function resolve(noradId) {
+  function resolve(noradId, ccRef) {
     const id = idOf(noradId)
     if (!id) return null
     const src = getSrc() || {}
@@ -31,6 +31,15 @@ export function createNoradResolver(getSrc) {
     if (entries !== s0 || pool !== s1 || src.ccList !== s2 || src.ccEpoch !== s3 || eph !== s4) {
       s0 = entries; s1 = pool; s2 = src.ccList; s3 = src.ccEpoch; s4 = eph
       memo = new Map(); eIdx = null; pIdx = null; xIdx = null
+    }
+    // 与普通按号查询分开缓存，避免目录同号或场景切换后把另一颗星送给旧天线。
+    if (ccRef) {
+      const key = 'cc:' + ccRef + '/' + id
+      if (!memo.has(key)) {
+        const e = src.ccFind?.(id)
+        memo.set(key, e?.ccRef === ccRef ? e : null)
+      }
+      return memo.get(key)
     }
     const hit = memo.get(id)
     if (hit !== undefined) return hit
@@ -167,7 +176,7 @@ export function linkedNodesOf(nodes, noradId, geoIds) {
 // 关联星「在当前星历里找不到」：只在全量目录已就绪时下这个判断 —— 池没好之前找不到是常态（还没载入），不是缺失。
 export function linkMissing(node, poolReady, resolve) {
   if (!node || node.kind === 'elevline' || !idOf(node.noradId) || !poolReady) return false
-  return !resolve(node.noradId)
+  return !resolve(node.noradId, node.ccRef)
 }
 
 // 树卫星行「聚焦 / 跟随」两钮的状态（对地 / 对星两棵树共用）：点亮 / 置灰 / 悬停说明。

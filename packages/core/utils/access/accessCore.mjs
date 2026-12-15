@@ -416,34 +416,62 @@ export function satSpeedBound(o) {
 }
 
 /**
- * 访问扫描的连续有效弧段。星历缺口不扫描，叠加表的首尾也分开扫描，避免粗步跨过短表或源切换。
- * 普通 SGP4 没有叠加时返回 null，完全沿用原来的整段扫描路径；单点段仅是瞬时状态，不产生有时长的窗口。
+ * 逐个有效弧段选择取位源，优先级与 positionAt 一致。区间两端都从本段取位，
+ * 即使切换时刻左右极限不同也不混用。普通 SGP4 无叠加时返回 null 走整窗快路。
+ * 同刻双状态在表里错开 1 ms；能逐段取位的调用方传入 nudgeMs 还原有标记的原始段界。
  */
-export function accessSpans(o, overlayTables, t0, t1) {
-  const ov = Array.isArray(overlayTables) ? overlayTables : []
-  if (!(o && o.__ephem) && !ov.length) return null
-  if (!(t1 > t0)) return []
-  const ranges = [], cuts = new Set([t0, t1])
-  const add = (a, b) => {
-    if (!Number.isFinite(a) || !Number.isFinite(b) || b < t0 || a > t1 || b < a) return
-    a = Math.max(t0, a); b = Math.min(t1, b)
-    ranges.push([a, b]); cuts.add(a); cuts.add(b)
+export function ephemerisArcs(base, overlays, t0, t1, nudgeMs = 0) {
+  const sources = Array.isArray(overlays) ? [...overlays] : []
+  if (!base?.__ephem && !sources.length) return null
+  if (!(t1 >= t0)) return []
+  sources.push(base)
+  const events = []
+  function add(rank, start, end, firstMs = start) {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < t0 || start > t1 || end < start) return
+    const arc = { source: sources[rank], firstMs }
+    events.push({ ms: Math.max(start, t0), rank, arc }, { ms: Math.min(end, t1), rank, arc: null })
   }
-  for (const tab of [o, ...ov]) {
-    if (!(tab && tab.__ephem)) continue
-    if (tab.sg && tab.sgA && tab.sgB) {
-      for (let s = 0; s < tab.sgA.length; s++) if (tab.sgA[s] >= 0) add(tab.t[tab.sgA[s]], tab.t[tab.sgB[s]])
-    } else add(tab.t0, tab.t1)
-  }
-  const points = [...cuts].sort((a, b) => a - b), out = []
-  const unlimited = !(o && o.__ephem)
-  for (let i = 1; i < points.length; i++) {
-    const a = points[i - 1], b = points[i], mid = a + (b - a) / 2
-    if (unlimited || ranges.some((r) => mid >= r[0] && mid <= r[1])) out.push([a, b])
+  sources.forEach((tab, rank) => {
+    if (!tab?.__ephem) { if (tab === base) add(rank, t0, t1); return }
+    if (!tab.sg || !tab.sgA || !tab.sgB) { add(rank, tab.t0, tab.t1); return }
+    const shared = nudgeMs && tab.boundaries?.length ? new Set(tab.boundaries) : null
+    for (let k = 0; k < tab.sgA.length; k++) {
+      const i = tab.sgA[k]
+      if (i < 0) continue
+      const ms = tab.t[i]
+      const start = shared && i > 0 && ms - tab.t[i - 1] === nudgeMs && shared.has(tab.t[i - 1]) ? tab.t[i - 1] : ms
+      add(rank, start, tab.t[tab.sgB[k]], ms)
+    }
+  })
+  events.sort((a, b) => a.ms - b.ms)
+  const active = new Array(sources.length).fill(null), out = []
+  let prev = null
+  for (let i = 0; i < events.length;) {
+    const start = events[i].ms
+    let point = null
+    while (i < events.length && events[i].ms === start) {
+      const { rank, arc } = events[i++]
+      active[rank] = arc
+      if (arc && !point) point = arc
+    }
+    const current = active.find(Boolean)
+    if (current && i < events.length) {
+      const end = events[i].ms
+      if (current === prev) out[out.length - 1].end = end
+      else out.push({ ...current, start, end })
+    } else if (point && !prev) {
+      // 孤立点可导出，但没有可累计的访问时长。
+      out.push({ ...point, start, end: start })
+    }
+    prev = current
   }
   return out
 }
 
+export function accessSpans(o, overlayTables, t0, t1, withSource = false) {
+  const arcs = ephemerisArcs(o, overlayTables, t0, t1, withSource ? 1 : 0)
+  return arcs && arcs.filter((a) => a.end > a.start).map((a) => withSource ? [a.start, a.end, a] : [a.start, a.end])
+}
 // 一颗星（地固系状态 st）对一个观测者 ob 的仰角余量 → s.g[i] / s.gd[i] / s.sf[i]
 //   V = 相对速度上界（km/s），wUp = 观测者天顶方向转动角速率上界（rad/s，移动目标才有）
 function elevInto(st, ob, thr, V, wUp, s, i) {
@@ -471,10 +499,10 @@ function elevInto(st, ob, thr, V, wUp, s, i) {
 /**
  * 仰角门限访问窗口（单星 × 目标）。
  * spec = {
- *   stateAt(tMs, out) → true/false：卫星地固系位置 / 速度写进 out.{x,y,z,vx,vy,vz}（km、km/s）
+ *   stateAt(tMs, out, arc?) → true/false：卫星地固系位置 / 速度写进 out.{x,y,z,vx,vy,vz}（km、km/s）
  *   obs:[观测者基]（静止目标，observerOf 产物；多点 = 任一点可见即算）| obsAt(tMs) → [观测者基]（移动目标，取第 1 个；可带 vx/vy/vz）
  *   thrDeg, t0, t1（ms）, periodMin（轨道周期，未知可空）, vSat（satSpeedBound）, vObs（移动目标速度上界 km/s，缺省 1.4）
- *   peakTolMs?, edgeTolMs?, spans?:[[startMs,endMs],…]（连续有效弧段，已与分析时段相交）
+ *   peakTolMs?, edgeTolMs?, spans?:[[startMs,endMs,arc?],…]（连续有效弧段，已与分析时段相交）
  * }
  * 返回 { windows:[{ startMs, endMs, peakMs, peakEl(°), truncStart, truncEnd }], evals, budgetHit, minDetectMs }
  */
@@ -492,8 +520,8 @@ export function elevWindows(spec) {
   const V = vSat + vObs
   const wUp = moving ? vObs / RE : 0
   const st = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 }
-  const evalAt = (tMs, s, k) => {
-    if (!sp.stateAt(tMs, st)) return false
+  const evalAt = (tMs, s, k, arc) => {
+    if (!sp.stateAt(tMs, st, arc)) return false
     let list = obsList
     if (moving) { list = sp.obsAt(tMs); if (!list || !list.length) return false }
     const k0 = k >= 0 ? k : 0, k1 = k >= 0 ? k + 1 : K
@@ -508,7 +536,8 @@ export function elevWindows(spec) {
   for (const range of ranges) {
     const a = Math.max(sp.t0, range[0]), b = Math.min(sp.t1, range[1])
     if (!(b > a)) continue
-    const part = scanWindows(evalAt, a, b, { K, stepMinMs, stepMaxMs, peakTolMs, edgeTolMs: sp.edgeTolMs })
+    const at = range[2] ? (t, s, k) => evalAt(t, s, k, range[2]) : evalAt
+    const part = scanWindows(at, a, b, { K, stepMinMs, stepMaxMs, peakTolMs, edgeTolMs: sp.edgeTolMs })
     for (const w of part.windows) {
       const last = r.windows[r.windows.length - 1]
       // 源切换会拆扫描区间，不应拆开持续可见的同一过境；真实缺口即使小于求根容差也不合并。
