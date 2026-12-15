@@ -1,4 +1,4 @@
-// 保留独立 P.2041 函数测试，站址海拔不能触发机载模式。
+// P.2041 云柱和闪烁闸，P.676 分层路径与地面站统计法的分离。
 import { createRequire } from 'node:module'
 import { readFileSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -32,13 +32,14 @@ const haveData = ['p837_r001_v2.bin', 'topo_v1.bin', 'p836_v2.bin', 'p840_logn_v
 if (haveData) {
   quiet(() => core.loadFullPrecisionData({ rain: rd('p837_r001_v2.bin'), elev: rd('topo_v1.bin'), vapor: rd('p836_rho_v1.bin'), vapor2: rd('p836_v2.bin'), cloud: rd('p840_logn_v1.bin') }))
 
-  // §4.2 气体：离地高度 → e^(−h/h_o)；V 取站址高度
+  // 高空不再对地表气象做线性外推。直接从实际机高积分。
   {
     const g0 = gs.gaseousAttenuationSite({ f: 20, el: 62.74, lat: 23.13, lon: 113.26, hsKm: 0.02, pPct: 0.5 })
     const g10 = gs.gaseousAttenuationSite({ f: 20, el: 62.74, lat: 23.13, lon: 113.26, hsKm: 10, pPct: 0.5 })
     ok('地面气象取站址海拔', g10.agl === 0 && g10.hSurf === 10)
     ok('氧气与水汽分项闭合', Math.abs(g10.Ao + g10.Aw - g10.A) < 1e-12)
-    ok('10 km：水汽用站址高度 V(p)（式 7）', g10.V < g0.V * 0.1, `V ${g0.V.toFixed(1)} → ${g10.V.toFixed(2)} kg/m²`)
+    ok('10 km：P.835 参考大气、无虚假年分位数', g10.method === 'annex1-layered' && g10.V == null &&
+      g10.Aw < g0.Aw * 0.1 && Math.abs(g10.rhoMean - 7.5*Math.exp(-5))<1e-10)
     // 离地不足 0.1 km 按地面站（楼顶天线 / 手填海拔与平滑地形之差），且门限两侧无可见跳变
     const ter = gs.terrainKm(39.9, 116.4)
     const lo = gs.gaseousAttenuationSite({ f: 20, el: 40, lat: 39.9, lon: 116.4, hsKm: ter + 0.0999, pPct: 0 })
@@ -57,7 +58,9 @@ if (haveData) {
   }
   const run = (altM, sat = KA) => quiet(() => core.computeLinkMode(sat, Object.assign({}, base, { rxAltitude: altM }), { mode: 'power', powerW: 10 })).data
   const g = run(core.geoAutoFill(23.13, 113.26).altitude || 0), a = run(10000)
-  ok('高站 10 km：雨为零、云和闪烁保留', +a.downlinkRainAttenuationResult === 0 && +a.downlinkCloudAttenuation > 0 && +a.downlinkScintillationResult > 0)
+  ok('机高 10 km：P.2041 §4.3–4.5 超过云顶和雨高', a.exact.downlinkRainAttenuationResult === 0 &&
+    a.exact.downlinkCloudAttenuation === 0 && a.exact.downlinkScintillationResult === 0 &&
+    a.downlinkCloudStatus === 'above-cloud' && a.downlinkScintillationStatus === 'above-rain')
   ok('高站 10 km：系统噪温约 120 K（晴空系统噪温）', +a.systemNoiseTempKResult > 115 && +a.systemNoiseTempKResult < 130 && +g.systemNoiseTempKResult > +a.systemNoiseTempKResult,
     `${g.systemNoiseTempKResult} → ${a.systemNoiseTempKResult} K`)
   const dCN = +a.downlinkThermalCN - +g.downlinkThermalCN
@@ -69,7 +72,9 @@ if (haveData) {
 
   // 雨衰页同一判据
   const rp = core.calculateRainAttenuation({ lat: 23.13, lon: 113.26, satLon: 110.5, freq: 20, pol: 'C', diameter: 0.6, efficiency: 60, availability: 99.5, altitude: 10000, systemNoiseTemp: 150, direction: 'down' })
-  ok('雨衰页 10 km：仅雨为 0、气体 < 0.15 dB', rp.rainAtten === 0 && rp.cloudAtten > 0 && rp.scintillation > 0 && rp.gasAtten < 0.15, `气体 ${rp.gasAtten.toFixed(3)} dB`)
+  ok('雨衰页 10 km：云雨闪烁与预算一致、气体分层积分', rp.rainAtten === 0 && rp.cloudAtten === 0 &&
+    rp.scintillation === 0 && rp.gasAtten>0 && rp.gasAtten<0.15 &&
+    Math.abs(rp.gasAtten-high.exact.downlinkAtmosphericAttenuationResult)<1e-9, `气体 ${rp.gasAtten.toFixed(3)} dB`)
 } else {
   ok('随包数据缺失', false)
 }

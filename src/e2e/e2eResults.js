@@ -1,15 +1,16 @@
 // Only system-wide quantities belong in the chain comparison table and formula pool.
-// Segment C/N, carrier MODCOD, satellite power and station parameters stay in the detailed budget.
+// Hop C/N, carrier MODCOD, satellite power and station parameters stay in the detailed budget.
 export const E2E_RESULT_DEFS = [
-  { key: 'e2eMarginResult', label: '端到端余量', unit: 'dB', tip: '各段独立解调，端到端余量取所有段余量的最小值' },
-  { key: 'systemAvailabilityResult', label: '系统可用度', unit: '%', tip: '在各跳独立假设下，系统可用度为各跳可用度之积' },
-  { key: 'e2eBerResult', label: '端到端 BER', unit: '', scientific: true, tip: '低误比特率下以各段设计误比特率之和近似' },
+  { key: 'e2eMarginResult', label: '端到端余量', unit: 'dB', tip: '各跳独立解调，端到端余量取各跳余量的最小值' },
+  { key: 'systemAvailabilityResult', label: '系统可用度', unit: '%', tip: '在各段独立假设下，系统可用度为各段可用度之积' },
+  { key: 'e2eBerResult', label: '端到端 BER', unit: '', scientific: true, tip: '低误比特率下以各跳设计误比特率之和近似' },
   { key: 'e2eDelayResult', label: '端到端时延', unit: 'ms' },
   { key: 'propDelayResult', label: '传播时延', unit: 'ms' },
   { key: 'interruptionMinutes', label: '年不可用时间', unit: 'min' },
   { key: 'interruptionHours', label: '年不可用时间（小时）', unit: 'h' },
   { key: 'totalDistanceResult', label: '全链路总距离', unit: 'km' },
-  { key: 'hopCount', label: '总跳数', unit: '' }
+  // 列设置和公式沿用 hopCount。引擎的 segments 以解调节点划分，每个区间是一跳。
+  { key: 'hopCount', sourceKey: 'segmentCount', label: '总跳数', unit: '', tip: '以再生卫星和地面转接站为分界的跳数' }
 ]
 export const E2E_DEFAULT_RESULT_KEYS = ['e2eMarginResult', 'systemAvailabilityResult', 'e2eBerResult', 'e2eDelayResult']
 
@@ -21,17 +22,20 @@ export function systemBerValue(v) {
 export function e2eSystemResultData(data) {
   if (!data) return null
   const out = {}
-  for (const def of E2E_RESULT_DEFS) out[def.key] = def.scientific ? systemBerValue(data[def.key]) : numeric(data[def.key])
+  for (const def of E2E_RESULT_DEFS) {
+    const value = data[def.sourceKey ?? def.key]
+    out[def.key] = def.scientific ? systemBerValue(value) : numeric(value)
+  }
   const distances = (data.hops || []).map((hop) => numeric(hop.distanceResult))
   out.totalDistanceResult = distances.length && distances.every((v) => v !== null) ? Number(distances.reduce((a, b) => a + b, 0).toFixed(2)) : null
   return out
 }
 
-// Reconcile the result with this calculation's exact hop inputs before any view or report consumes it.
-// In particular, an RF/laser hop's specified availability must not disappear in a backend echo.
+// Reconcile the result with this calculation's exact segment inputs before any view or report consumes it.
+// In particular, an RF/laser segment's specified availability must not disappear in a backend echo.
 export function reconcileChainAvailability(data, chain) {
   if (!data || !Array.isArray(data.hops) || !data.hops.length) return data
-  // exact 中的 null 表示晴空算例没有年统计，不能用逐跳显示串重建。
+  // exact 中的 null 表示晴空算例没有年统计，不能用逐段显示串重建。
   const fields = ['systemAvailabilityResult', 'interruptionMinutes', 'interruptionHours']
   const hasAnnual = fields.every(key => numeric(data[key]) !== null)
   let clear = fields.some(key => data.exact?.[key] === null)
@@ -40,7 +44,7 @@ export function reconcileChainAvailability(data, chain) {
     const station = hop.type === 'up' ? chain?.nodes?.[j] : hop.type === 'down' ? chain?.nodes?.[j + 1] : null
     const full = Object.hasOwn(hop.exact || {}, 'availabilityResult') ? numeric(hop.exact.availabilityResult) : numeric(station?.availability)
     const value = full ?? numeric(hop.availabilityResult)
-    // 旧回包：100% 的星地输入是晴空，纯星间跳则可取 100%。若只剩五位显示串，
+    // 旧回包：100% 的星地输入是晴空，纯星间段则可取 100%。若只剩五位显示串，
     // 它也可能由 99.999996 舍入而来，优先相信已有的完整汇总。
     if (hop.type === 'up' || hop.type === 'down') {
       if (!Object.hasOwn(data.exact || {}, 'systemAvailabilityResult') &&
@@ -66,7 +70,7 @@ export function reconcileChainAvailability(data, chain) {
     ...data, hops, systemAvailabilityResult: '', interruptionMinutes: '', interruptionHours: '',
     exact: { ...data.exact, systemAvailabilityResult: null, interruptionMinutes: null, interruptionHours: null }
   }
-  // 正确回包的汇总由引擎用未舍入值计算，不能再用逐跳显示值反算覆盖它。
+  // 正确回包的汇总由引擎用未舍入值计算，不能再用逐段显示值反算覆盖它。
   if (!changed && hasAnnual) return { ...data, hops }
   if (avails.some((v) => v == null || v < 0 || v > 100)) return { ...data, hops }
   const availability = (!changed ? numeric(data.exact?.systemAvailabilityResult) : null) ??

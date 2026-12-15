@@ -1,8 +1,8 @@
 // 总报告「逐参数对照」头两行（标准 / 调制编码）的口径（electron/services/report.js 的 enrichReportModel）：
-//   标准     = 各窗从载波表单带来的 link.carrier.stds（端到端逐段一份），引擎不认识「标准」；
+//   标准     = 各窗从载波表单带来的 link.carrier.stds（端到端逐跳一份），引擎不认识「标准」；
 //   调制编码 = 引擎回显 modulationResult / fecResult（与详细预算「载波」段同源），3GPP 行前缀
 //              MCS 序号（NR）/ I_TBS（NB-IoT），NB-IoT 用引擎现算的有效码率；
-//   端到端逐段并列（同则写一次、缺段写「—」）；再生式激光整个不出这两行；单位自适应不碰文本行。
+//   端到端逐跳并列（同则写一次、缺跳写「—」）；再生式激光整个不出这两行；单位自适应不碰文本行。
 // 渲染端那半（shared/lbReport.js 的 carrierStdLabel / carrierIdentity）一并对拍。
 // 另两段同在 lbReport.js 的报告口径（体检 #12 / #13）：
 //   10. 输入清单 buildInputDigest：功放功率预设（GSO paPowerW / 再生式 opPowerW）进清单；对象字段不进；
@@ -59,7 +59,7 @@ const L = (no, data, carrier) => ({ no, rowId: 'r' + no, txName: 'T' + no, rxNam
   const m = metricsOf('GEO', 'uplink', [L(1, null, null), L(2, { linkmargin: '1.00' }, { stds: [] })])
   assert.deepEqual(m[0].values, ['—', '—']); assert.deepEqual(m[1].values, ['—', '—'])
 }
-// 6. 端到端逐段：不同按段序并列、相同写一次、没回显的段写「—」
+// 6. 端到端逐跳：不同按跳序并列、相同写一次、没回显的跳写「—」
 {
   const m = metricsOf('E2E', 'uplink', [
     L(1, { carriers: [{ modulationResult: 'QPSK', fecResult: '3/4' }, { modulationResult: '8PSK', fecResult: '2/3' }] }, { stds: ['DVB-S2', 'DVB-S2X'] }),
@@ -69,6 +69,12 @@ const L = (no, data, carrier) => ({ no, rowId: 'r' + no, txName: 'T' + no, rxNam
   assert.equal(m[0].label, '标准'); assert.deepEqual(m[0].values, ['DVB-S2 / DVB-S2X', 'DVB-S2', 'DVB-S2'])
   assert.deepEqual(m[1].values, ['QPSK 3/4 / 8PSK 2/3', 'QPSK 3/4', 'QPSK 3/4 / —'])
   assert.equal(m[2].label, '节点数')
+}
+// 引擎的历史字段 hopCount 是传播段数，segmentCount 是独立解调的跳数。
+for (const lang of ['zh', 'en']) {
+  const m = metricsOf('E2E', '', [L(1, { nodeCount: 3, hopCount: 2, segmentCount: 1 })], lang)
+  assert.deepEqual(m.find(r => r.label === (lang === 'zh' ? '跳数' : 'Hops')).rawValues, [1])
+  assert.deepEqual(m.find(r => r.label === (lang === 'zh' ? '段数' : 'Segments')).rawValues, [2])
 }
 // 7. 再生式：上行 / 下行 / 星间微波有这两行，星间激光没有
 {

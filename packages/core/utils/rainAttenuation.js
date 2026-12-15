@@ -27,7 +27,7 @@ function availabilityStats(pct) {
 function s8EquivalentElevation(q = {}) {
   try {
     const path = itu.propagation({
-      allowRainTail: true,
+      allowRainTail: true, engineering:true,
       lat: q.lat, lon: q.lon, f: q.freq, pol: String(q.pol || 'C').toUpperCase(), tau: q.tau,
       hsKm: q.altKm, R001: q.R001, p: q.p, el: q.minElevDeg,
       D: q.diameter ?? q.D ?? 1, eta: q.eta ?? (q.efficiency ?? 60) / 100,
@@ -82,7 +82,7 @@ function evaluateRain(p, inverse, solverPct, sweepTarget) {
   const rainAuto = p.rainRate == null || String(p.rainRate).trim() === '';
   try {
     altInput = itu.altitudeAt(p.altitude, lat, lon, p.altitudeUnit);
-    R001 = itu.rainRateAt(p.rainRate, lat, lon);
+    R001 = itu.rainRateAt(p.rainRate, lat, lon,availability);
   } catch (e) { return { error: true, message: e.message }; }
   const altKm = p.altitudeUnit === 'km' ? altInput : altInput / 1000;
   const satLon = (p.ngsoStat || p.satLon === '' || p.satLon === null || p.satLon === undefined) ? null : num(p.satLon);
@@ -132,7 +132,7 @@ function evaluateRain(p, inverse, solverPct, sweepTarget) {
   let path;
   const quantileOnly = ngsoStat && pct && sweepTarget ? TARGET_KEYS[sweepTarget] : null;
   try {
-    path = itu.propagation({ allowRainTail:true, f: freq, el: elevation, pol, tau: p.tau, satLon, lat, lon, hsKm: altKm,
+    path = itu.propagation({ allowRainTail:true, engineering:true, f: freq, el: elevation, pol, tau: p.tau, satLon, lat, lon, hsKm: altKm,
       D: diameter, eta: efficiency / 100, p: pct, R001, inverse, quantileOnly, feederLoss,
       systemNoiseTemp: direction === 'down' ? systemNoiseTemp : undefined, pL: p.pL, waterFraction: p.waterFraction,
       orbit: ngsoStat ? { orbitAltKm, inclDeg, minElevDeg, binDeg: num(p.s8BinDeg, 1) } : null });
@@ -142,7 +142,7 @@ function evaluateRain(p, inverse, solverPct, sweepTarget) {
   elevation = path.el;
   s8Info = path.s8 || null;
   const { AG: gasAtten, AC: cloudAtten, AR: pathRain, AS: pathScint, AT: totalAtten,
-    XPD: rainXPD, tau, rain: { hR: rainHeight } } = path;
+    predictedXPD: rainXPD, estimatedXPD: estimatedRainXPD, tau, rain: { hR: rainHeight } } = path;
   const rainAtten = pct > 5 ? null : s8Info?.ar ? s8Info.ar.value : pathRain;
   const scintillation = path.scint.status === 'total-only' ? null : pathScint;
   const precipAtten = cloudAtten == null || rainAtten == null ? null : pathRain + cloudAtten;
@@ -165,10 +165,10 @@ function evaluateRain(p, inverse, solverPct, sweepTarget) {
     gasAtten, scintillation, cloudAtten, rainAtten, precipAtten, totalAtten, totalAttenItu: totalAtten,
     oxygenAtten: path.gas.Ao, waterAtten: path.gas.Aw, skyTemp: path.sky?.total ?? null,
     rawCloud: path.rawCloud, rawGas: path.rawGas?.A ?? null, propagation: path, altitude: altKm, altitudeUnit: 'km',
-    extrapolated: path.extrapolated,
+    extrapolated: path.extrapolated, totalStatus:path.totalStatus,
     warning: path.reason || (pct > 5 ? '独立雨衰超出概率范围' :
       s8Info?.ar?.status === 'bounded' ? '雨衰分位数超出可确定范围' : ''),
-    rainNoiseTemp, noiseIncrease, dnd, gtDegradation, rainXPD,
+    rainNoiseTemp, noiseIncrease, dnd, gtDegradation, rainXPD, estimatedRainXPD, xpdStatus:path.xpdStatus,
     // 可用度 / 停时
     unavailPct: pct || null, ...availabilityStats(pct || null),
     ...(ngsoStat ? { annualAvailability:s8Info.systemAvailability,

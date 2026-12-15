@@ -129,13 +129,40 @@ function getLiquidWater(lat, lon, p) {
 // P.840-9 §3.2 (13)–(14). p=0 is the explicit clear-sky engineering case.
 function calculateCloudAttenuation(frequency, elevation, p, lat, lon, lFactor = 1) {
   if (p === 0) return 0;
-  if (!(frequency >= 1 && frequency <= 200 && elevation >= 5 && elevation <= 90 &&
+  if (![frequency,elevation,lFactor].every(Number.isFinite) ||
+      !(frequency >= 1 && frequency <= 200 && elevation >= 5 && elevation <= 90 &&
         lFactor >= 0 && lFactor <= 1)) return NaN;
   return cloudMassAbsorptionKL(frequency) * getLiquidWater(lat, lon, p) * lFactor /
     Math.sin(elevation * Math.PI / 180);
 }
 
+// 在 5° 以下延用 P.840 的垂直柱质量吸收，路径倍率用 P.2041 §4.3
+// 的云层上下界和 P.618 的 8500 km 等效地球半径求球壳弦长。用同一云层
+// 在 5° 的弦长归一，接续平面近似，避免 1/sin(el) 在地平线发散。
+function budgetCloud(q, el, p, hR, fraction) {
+  if (fraction === 0 || p === 0) return 0;
+  if (!Number.isFinite(fraction) || (el < 5 && !Number.isFinite(hR))) return NaN;
+  const { f, lat, lon, hsKm } = q;
+  const high = q.highFrequencyBudget && f > 200;
+  if (!q.engineering || (el >= 5 && f >= 1 && !high))
+    return calculateCloudAttenuation(f, el, p, lat, lon, fraction);
+  // 超过 200 GHz 后仅延用边界处的经验修正因子，双 Debye 比吸收仍用实际频率。
+  // 直接外推式 (12) 的修正因子在约 725 GHz 会变成负数。
+  const kl = high ? cloudSpecificAttenuation(f, KL_T) * (cloudMassAbsorptionKL(200) / cloudSpecificAttenuation(200, KL_T))
+    : cloudMassAbsorptionKL(f);
+  const vertical = kl * getLiquidWater(lat,lon,p) * fraction;
+  const rad = Math.PI / 180;
+  if (el >= 5) return vertical / Math.sin(el*rad);
+  const base = Math.max(0,hR-hsKm);
+  const top = Math.max(base,6-hsKm);
+  const invLength = angle => {
+    const s2 = Math.sin(angle*rad) ** 2;
+    return Math.sqrt(s2+2*top/8500) + Math.sqrt(s2+2*base/8500);
+  };
+  return vertical * invLength(5) / (Math.sin(5*rad) * invLength(el));
+}
+
 module.exports = {
   erfinv, erfcinv, cloudSpecificAttenuation, cloudMassAbsorptionKL, cloudLWCFromLognormal,
-  getLiquidWater, isCloudReady, CLOUD_PROBABILITIES, calculateCloudAttenuation
+  getLiquidWater, isCloudReady, CLOUD_PROBABILITIES, calculateCloudAttenuation, budgetCloud
 };

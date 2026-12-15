@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { slaSunSpecs, sunOutageSummary, deriveSla, slaReportBlock } from '../../../src/shared/lbSla.js'
+import { num, berExpOf, slaSunSpecs, sunOutageSummary, deriveSla, slaReportBlock } from '../../../src/shared/lbSla.js'
 import { buildSlaReportModel } from '../../../src/shared/lbSlaReport.js'
 const require = createRequire(import.meta.url)
 const { computeLinkMode } = require('../utils/modeSolver.js')
@@ -24,7 +24,7 @@ for (const rxFeederLoss of [0, 0.5, 1, 2]) {
   assert.equal(sunOutage.altitudeM, d.downlinkStationAltitudeResult * 1000)
   // 独立线性功率域重建晴空 (N+I)/C，检查端到端实际噪声与门限。
   const inv = db => 10 ** (-db / 10)
-  const up = inv(d.uplinkThermalCN) * inv(d.uplinkTotalAttenuationResult) / inv(d.uplinkClearGasResult)
+  const up = inv(d.uplinkThermalCN) * inv(d.uplinkAppliedAttenuationResult) / inv(d.uplinkClearGasResult)
   const down = inv(d.downlinkThermalCN) * inv(d.downlinkAppliedAttenuationResult) /
     inv(d.downlinkClearGasResult) * inv(d.appliedGtLossResult)
   const other = up + inv(d.uplinkInterferenceCN) + inv(d.downlinkInterferenceCN)
@@ -66,6 +66,16 @@ const lower = deriveSla({ data: geo.data, params, ok: true, orbitType: 'GEO', su
 assert.equal(lower.items.sunOutage.suggest, a.minutes)
 assert.match(lower.items.sunOutage.sub, /1\/2.*80\/184.*≥/)
 assert.equal(sunOutageSummary({ vernal: { dailyResults: [], dayCount: 0 } }).vernal.minutes, 0)
+for (const bad of [null, '', ' ', '1.2.3', '3 dB', '0x10', Infinity, NaN]) {
+  assert.equal(num(bad), null)
+  assert.equal(berExpOf(bad), null)
+  assert.equal(sunOutageSummary({ vernal: { dailyResults: [{ durationExactSec: bad, durationSec: 60 }] } }), null)
+}
+assert.equal(num('－３．５'), -3.5)
+assert.equal(sunOutageSummary({ vernal: { dailyResults: [{ durationSec: 0 }] } }).vernal.minutes, 0)
+const absent = key => ({ ...geo.data, exact: { ...geo.data.exact, [key]: null } })
+assert.equal(slaSunSpecs(absent('uplinkAppliedAttenuationResult'), params).sunService, undefined)
+assert.equal(slaSunSpecs(absent('downlinkClearGasResult'), params), null)
 const times = [Date.parse('2026-12-31T23:58:59Z'), Date.parse('2027-01-01T00:00:02Z'), Date.parse('2027-01-01T00:03:27Z')]
 const yearEnd = sunOutageSummary({ autumnal: { dailyResults: [
   { startMs: times[0], peakMs: times[1], endMs: times[2], durationSec: 268 }

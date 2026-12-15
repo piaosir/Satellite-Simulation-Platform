@@ -116,7 +116,7 @@ import { Q_BODY2L_NADIR, makeBasis } from '@core/models/attitude.mjs'
 import { modelToBody, quatNormalize, defaultImportQ } from '@core/models/bodyFrame.mjs'
 // 本体系 → 模型轴米的包围盒：与工作台「保存到库」写 geometry.bboxM 的是同一个函数（wbStore.paramGeomFields），读数逐位同源
 import { bodyBoxToModelBox } from '../model/wbLogic.js'
-import { IMAGERY_SOURCES, DEFAULT_IMAGERY, imagerySource, loadImagery } from '../viz/imagery.js'
+import { IMAGERY_SOURCES, DEFAULT_IMAGERY, IMAGERY_BRIGHTNESS, savedImageryBrightness, imagerySource, loadImagery } from '../viz/imagery.js'
 import { flatGeomOf } from '../viz/flatmap/focusGeometry.js'
 import { createFlatCoverage, planeSigOf } from '../viz/flatmap/flatCoverage.js'
 // 标记符号形状表（2D/3D 两个渲染器共用同一支画笔，见 viz/markers/markSymbols.js）
@@ -533,7 +533,7 @@ const hexPolyGroups = computed(() => polygonGroups(polys.value, '选择多边形
 watch(() => env.on.value, (v) => { if (v && envLive.on.value) envLive.on.value = false })
 watch(() => envLive.on.value, (v) => { if (v && env.on.value) env.on.value = false })
 
-// 时区（视图菜单与工具栏）：tzdb 2026e 规则 + timezone-boundary-builder 2026e 边界，按平台底图与主权层重绘。
+// 时区（视图菜单与工具栏）：tzdb 2026f 规则 + timezone-boundary-builder 2026f 边界，按平台底图与主权层重绘。
 // 打开即是一张时区图（CIA 体例：陆地按时区实色、海区航海带浅调、时区号、上下时区条、日界线）；悬停勾出同偏移的全部区域。
 // 自成一层，不占环境场的栅格槽 —— 与 ITU 场 / 实时气象同屏共存。
 // tzMode 在下方定义 → getter 传入避免 TDZ（仅运行时调用）
@@ -1022,7 +1022,8 @@ const perfHost = createPerfWinHost({
   satcovSearch: (q, limit, exclude) => satcovSearch(q, limit, exclude),
   satcovTimes: () => satcovTimes(),
   // 对地性能表里带时刻的行（航迹航点）：源星 / 对星指向的目标星 / 姿态挂点按那一刻解 —— 与对星表时段扫描同一组钩子
-  perfGeomEnv: (ctx) => ({ srcRec: satcovSourceRec(ctx), boreRec: satcovBoreRec(ctx), attAt: satcovAttAt(ctx) }),
+  perfGeomEnv: (ctx) => ({ srcRec: satcovSourceRec(ctx), boreRec: satcovBoreRec(ctx), attAt: satcovAttAt(ctx),
+    attVersion: ctx.settings.boreType === 'att' ? bodyRt.version() : 0, strictPointing: true }),
   satcovResolveTargets: (ctx, key) => satcovResolveTargets(ctx, key),
   satcovAddInBeam: (key) => satcovAddInBeam(key),
   satcovScanWindows: (key) => satcovScanWindows(key),
@@ -1150,11 +1151,11 @@ function liveSatPosAt(id, tMs) {
   } catch { return null }            // 根数异常 / 已衰减 / setup 期：一律如实报不出来
 }
 // 帧内缓存：一次重算里 basisKeyOf + beamBasis 会反复问同一颗星，逐次 SGP4 太浪费。
-// 桶宽 100 ms —— 实时档 calcAt() 每次调用都不同毫秒，不分桶就等于没缓存。
+// calcAt() 按 clock.tMs 取时刻，同一帧内共享，跨拍（包括不足 100 ms 的拖动）绝不复用。
 let _tgtBucket = -1, _tgtMap = new Map()
 function satTargetEcef(id) {
   if (!id) return null
-  const t = calcAt(), bucket = Math.floor(t.getTime() / 100)
+  const t = calcAt(), bucket = t.getTime()
   if (bucket !== _tgtBucket) { _tgtBucket = bucket; _tgtMap = new Map() }
   if (_tgtMap.has(id)) return _tgtMap.get(id)
   let P = null
@@ -1162,7 +1163,7 @@ function satTargetEcef(id) {
   if (e) {
     const cc = isCustomEntry(e), tm = cc ? ccTimeAt(t) : t
     try {
-      const pv = posAt(e, tm)
+      const pv = posAt(e, tm, 0)
       if (pv && pv.position) { const ecf = sat.eciToEcf(pv.position, sat.gstime(tm)); P = [ecf.x, ecf.y, ecf.z] }
     } catch { P = null }
   }
@@ -1226,10 +1227,11 @@ function grdBodyCtx(node, meta, tMs, en) {
     if (node && node.noradId) { rec = en !== undefined ? en : bodyEntryOf(node.noradId, node.ccRef); if (rec && isCustomEntry(rec)) dp = ccTimeAt(d) }
     else if (node && node.elements) rec = orbitSatrec(node)
     if (rec) {
-      const pv = posAt(rec, dp)
+      const pv = posAt(rec, dp, 0)
       if (pv && pv.position) return { pv, gmstRad: sat.gstime(dp), tMs }
     }
-  } catch { /* 根数异常：退回存盘星位 */ }
+  } catch { return null }
+  if (node?.noradId || node?.elements) return null
   if (meta && Number.isFinite(meta.satLon) && Number.isFinite(meta.satAlt)) return { rEcef: W.geodeticToEcef(meta.satLon, meta.satLat || 0, meta.satAlt), tMs }
   if (node && Number.isFinite(node.lon)) return { rEcef: W.geodeticToEcef(node.lon, node.lat || 0, Number(node.altKm) || 35786), tMs }
   return null
@@ -1242,7 +1244,7 @@ function grdMountIdFor(satKey, antKey, st) {
   return hit ? hit.id : ''
 }
 // hooks.getAttAxes(meta, st) → {z, up, S}（标准 ECEF 单位矢量；S = 解算用的星位 km）| null。逐波束热路径
-// （syncBeamProj / peakPoint / beamRefPos…）会反复问同一根天线：按 calcAt 的 100 ms 分桶缓存（同 satTargetEcef），返回纯数组，不经响应式。
+// （syncBeamProj / peakPoint / beamRefPos…）会反复问同一根天线：按 calcAt 的仿真时刻缓存（同 satTargetEcef），返回纯数组，不经响应式。
 // ★ 缓存键带齐「这一刻的答案还取决于什么」：天线 + 挂点 + 星位（meta 的经纬高：固定星改星位、reprojectSat 之后立刻失效）
 //   + 树节点身份（NORAD / 轨道根数：关联 / 解除关联 / 改根数立刻失效）。只靠时间桶的话，停表时同一个桶会一直命中旧星位的轴
 let _attBucket = -1, _attMap = new Map()
@@ -1254,7 +1256,7 @@ function _elSig(el) {
 }
 function grdAttAxes(meta, st) {
   if (!meta || !meta.folder) return null
-  const tMs = calcAt().getTime(), bucket = Math.floor(tMs / 100)
+  const tMs = calcAt().getTime(), bucket = tMs
   if (bucket !== _attBucket) { _attBucket = bucket; _attMap = new Map() }
   const antKey = meta.folder + '|' + meta.name
   const node = grdNodeOf(meta.folder)
@@ -1445,8 +1447,7 @@ function attEqUnload() { if (_attEqSaveTimer) attEqFlushSave() }
 if (typeof window !== 'undefined') window.addEventListener('beforeunload', attEqUnload)
 function grdLiveKeys() { return [...grd.angleLines.drawnKeys.value, ...perfHost.liveKeys(), satcov.active.value || null, ...satcov.angleLines.drawnKeys.value, grd.active.value || null] }
 // 对星时段扫描的姿态钩子（W12 useSatPerfTable.makeGeom 消费 env.attAt）：att 档天线在任意时刻的挂点轴 {z, up}
-// （与实时路 grdAttAxes 同一口径 —— 同一身份键、同一挂点选择，只是时刻由扫描给）；非 att 档 / 解不到 → null（W12 退天底）。
-// 钩子的 tMs 是【源星自己的历元轴】（W12 已加 srcOff），这里不再换轴。只做姿态指向（本体遮挡不接入分析模块，用户 09-24 叫停）
+// tMs 是场景时刻（太阳、跟踪目标），tPosMs 是源星轨道历元轴，与 srcMetaAt 取位一致。
 function satcovAttAt(ctx) {
   const st = ctx && ctx.settings
   if (!st || st.boreType !== 'att' || !ctx.meta) return null
@@ -1458,23 +1459,23 @@ function satcovAttAt(ctx) {
   const meta0 = { satLon: ctx.meta.satLon, satLat: ctx.meta.satLat || 0, satAlt: ctx.meta.satAlt }
   // 同一时刻只传播一次（扫描边界二分会反复问同一刻）；上下文对象只读，可以复用
   let _cT = NaN, _cC = null
-  const ctxAt = (tMs) => {
+  const ctxAt = (tMs, tPosMs) => {
     if (tMs === _cT) return _cC
     let c = null
     if (src && (src.rec || src.eph)) {
-      const d = new Date(tMs)
+      const d = new Date(tPosMs)
       let pv = null
-      try { pv = posAt(src, d) } catch { pv = null }
+      try { pv = posAt(src, d, 0) } catch { pv = null }
       c = pv && pv.position ? { pv, gmstRad: sat.gstime(d), tMs } : null
     } else c = { rEcef: W.geodeticToEcef(meta0.satLon, meta0.satLat, meta0.satAlt), tMs }
     _cT = tMs; _cC = c
     return c
   }
   const mount = grdMountIdFor(satKey, antKey, st)
-  return (tMs) => {
-    const c = ctxAt(tMs)
+  return (tMs, tPosMs = tMs) => {
+    const c = ctxAt(tMs, tPosMs)
     const ax = c ? bodyRt.mountAxesAt(satKey, mount, c) : null
-    return ax ? { z: ax.z, up: ax.up } : null
+    return ax ? { z: ax.z, up: ax.up, body: ax.body } : null
   }
 }
 // target 律的目标星（params.target = {kind:'sat', satKey}）→ 该时刻 ECEF（km）
@@ -1613,17 +1614,16 @@ function satcovBoreRec(ctx) {
 }
 async function satcovScanWindows(key) {
   const k = key || satcov.active.value
-  let ctx = k ? grd.getPerfContext(perfHost.tables.antennaOf(k)) : null
+  const ctx = k ? grd.getPerfContext(perfHost.tables.antennaOf(k)) : null
   if (!ctx) { status.value = '未选择天线。'; return }
-  if (ctx.noEph && (!satcovSourceRec(ctx) || satPerf.targetModeOf(k)==='beam')) { status.value = '关联卫星当前无星历'; return }       // 源星解不出：时段扫描会把它当固定星钉在存盘旧位置上
+  const source = satcovSourceRec(ctx)
+  if ((ctx.dynamic && !source) || (ctx.noEph && satPerf.targetModeOf(k)==='beam')) { status.value = '关联卫星当前无星历'; return }
   // 波束内档：目标 = 点「计算」那一刻在波束里的那批星（成员本身随时刻变，扫描得先钉住一份名单）
   const tgts = satcovResolveTargets(ctx, k)
   if (!tgts.length) { status.value = satPerf.targetModeOf(k) === 'beam' ? '方向图范围内暂无卫星。' : '暂无目标卫星。'; return }
-  const source = satcovSourceRec(ctx)
-  if (ctx.noEph && source) ctx = grd.analysisContext(ctx.key)
   // 姿态 + 挂点（att）档：挂点轴随扫描时刻由 bodyRt 解（satcovAttAt；非 att 档为 null）
   await satPerf.computeWindows(ctx, satPerf.getOpts(k), tgts, satcovTimes(), satcov.shells.value, satcov.s.hEx,
-    { srcRec: satcovSourceRec(ctx), boreRec: satcovBoreRec(ctx), attAt: satcovAttAt(ctx) }, k)
+    { srcRec: source, boreRec: satcovBoreRec(ctx), attAt: satcovAttAt(ctx), strictPointing: true }, k)
 }
 // 「同步到时间轴」：把主时间轴跳到时窗游标那一刻（与「跳到指定时刻」同一路径——窗口以该时刻重新居中）。
 // 表本身不用动：win.on 档下 satcovClockTick 不接管，表仍是游标那一刻的数，这一步只是让画面追上表。
@@ -1952,7 +1952,7 @@ const oceanColor = ref('#a3ccff')
 const imageryOn = toRef(view, 'imagery')
 watch(imageryOn, () => applyImagery())
 const imageryKey = ref(DEFAULT_IMAGERY)
-const imageryBright = ref(1)
+const imageryBright = ref(IMAGERY_BRIGHTNESS.default)
 let img2d = null, img3d = null   // 两个视图此刻各贴着哪一档（imagery.js 的源对象；null = 矢量底图）—— 去重：3D 重贴一次就是 716 MB 重传
 let imgBusy = ''                 // 正在解码的那一份 url（''=空闲）：同一时刻只解一张，见 applyImagery
 const imgFailed = new Set()      // 解码失败过的 url：本会话不再重试（否则回调里补跑会无限重解），该视图退到瓦片档
@@ -3802,7 +3802,7 @@ function onBodyRtChange(e) {
   // 绑定到齐（启动时 grd.restoreState 往往早于绑定经 IPC 到达，那一刻「姿态 + 挂点」按天底投了影）：补一拍完整画面，
   // GRD 投影签名里带着姿态轴，变了自动重投；连续几次绑定广播合成一拍，再补一拍 D9 等效指向（停表时没有下一拍）
   clearTimeout(_bodyRtT)
-  _bodyRtT = setTimeout(() => { if (scene) refreshPositions(); grdAttKick() }, 60)
+  _bodyRtT = setTimeout(() => { if (scene) { refreshPositions(); perfHost.refreshAll() } grdAttKick() }, 60)
 }
 bodyRt.onChange(onBodyRtChange)
 let _libT = 0
@@ -4210,7 +4210,7 @@ function toggleFollow() {
   if (following.value) stopFollow(); else startFollow(selEntry)
 }
 // 地球影像 → 两个视图，各自对齐到「此刻该用哪一档」（imageryPlan）。
-// 高精在两个视图都按视野选级，整幅 16K / 8K 仍可单独选择。
+// 高精度地图在两个视图都按视野选级，整幅 16K / 8K 仍可单独选择。
 // 不用解码的（关 / 瓦片档）当场给；整幅档要解码（16K 几秒）：同一时刻只解一张（两张并行就是两份 537 MB），
 // 在飞的回来后按【那时】该用哪一档贴给还要它的视图，再补跑一遍（另一视图要另一张 / 期间又改过档）。
 // 两个视图各记着自己贴的是哪一档（img2d / img3d），没变就不重贴 —— 3D 重贴一次就是 716 MB 重传，开关星空之类也会走到这里。
@@ -4447,6 +4447,7 @@ watch(poolTick, onPoolSwapped)
 // ★ _grdLiveGate 声明在后面（persistGrdLive 旁）：relinkTick 只在挂载后（scene 就绪）才跑，不踩 TDZ。
 function relinkTick() {
   if (!scene) return
+  _attMap.clear(); _tgtMap.clear()
   _grdLiveGate.due()
   refreshPositions()
   if (_grdLiveGate.pending()) persistGrdLive()
@@ -4454,6 +4455,8 @@ function relinkTick() {
     const tk = grd.invalidateLive()
     if (tk && tk.moved && tk.moved.size) { perfHost.onMoved(tk.moved); satcovTick(tk.moved) }
   }
+  // 当前星位没变（包括仍在星历区间外）时，历史航点也可能换了数据源。
+  perfHost.refreshAll()
   redrawSats(); grd.recompute(); satcov.scheduleRecompute()
 }
 // ★ 池换了一批 → 停在屏上的搜索结果与筛选显示集按 NORAD 重映射到新池。
@@ -7479,7 +7482,7 @@ function toggleMapFrame() { setMapFrame({ on: !mapCrs.frame.on }) }
 function mapViewItems() {
   return [
     { id: 'imagery-resolution', label: '卫星图分辨率', imagerySettings: true, options: IMAGERY_SOURCES, selected: imageryKey.value, title: imageryTitle,
-      select: setImageryKey, bright: imageryBright.value, setBright: setImageryBright, reset: () => resetSec('imagery') },
+      select: setImageryKey, brightRange: IMAGERY_BRIGHTNESS, bright: imageryBright.value, setBright: setImageryBright, reset: () => resetSec('imagery') },
     { sep: true },
     { id: 'border-presets', label: '边界线预设', options: BORDER_PRESETS, selected: borderPresetOn.value,
       select: applyBorderPreset, title: opt => opt.tip },
@@ -7492,7 +7495,8 @@ function mapViewItems() {
       id: 'geo.name.' + row.k, label: row.zh, check: nameVisible(row.k), keepOpen: true,
       disabled: (row.k === 'prov' && !admSel1.value.length) || (row.k === 'city' && !admSel1.value.includes('CHN')),
       run: () => toggleMapName(row)
-    }))
+    })),
+    { id: 'geo.chain', label: '岛链', check: chainOn.value, keepOpen: true, menuOnly: true, run: toggleChains }
   ]
 }
 // 「地名」整节恢复出厂：五档的档位 / 字号 / 颜色 / 透明度，加上水域两档的逐条勾选，一起回出厂值。
@@ -9996,7 +10000,7 @@ function satLivePos(node, strict = false) {
     const en = liveEntryOf(node.noradId, node.ccRef)   // 自定义星座合成星(含隐藏)：关联后按合成星历实时跟踪
     if (!en) return null
     try {
-      const now = isCustomEntry(en) ? ccTimeAt() : calcAt(); const pv = posAt(en, now)
+      const now = isCustomEntry(en) ? ccTimeAt() : calcAt(); const pv = posAt(en, now, 0)
       if (pv && pv.position) {
         const gd = sat.eciToGeodetic(pv.position, sat.gstime(now))
         const lon = sat.degreesLong(gd.longitude), lat = sat.degreesLat(gd.latitude), altKm = gd.height
@@ -10029,7 +10033,7 @@ function persistGrdLive() {
   if (_grdLiveTrail) { clearTimeout(_grdLiveTrail); _grdLiveTrail = 0 }
   _grdLiveLast = nowMs
   // 关联星此刻解不出 → 进 noEph 一段（不写 pos）：链路预算窗口据此仍当它是实时星（回填指纹不翻、不按存盘旧星位取值），见 grdLivePayload
-  const { pos, noEph } = grdLivePayload(sats, satLivePos)
+  const { pos, noEph } = grdLivePayload(sats, satLivePos, true)
   // t：写入的墙钟（节流用）；tMs：这批星位所在的场景时刻（时间轴此刻，satLivePos 按 calcAt 解算）
   try { localStorage.setItem('globe3d/grdLive', JSON.stringify({ t: nowMs, tMs: clock.tMs, pos, noEph })) } catch { /* ignore */ }
   fileBridge.liveTick++   // 驱动文件管理器 GRD 树行经度跟随实时
@@ -12587,7 +12591,7 @@ function snapshot() {
     oceanMode: oceanNameMode.value, seaMode: seaNameMode.value, oceanName: oceanNameSize.value, seaName: seaNameSize.value, waterOff: { ...waterOff },
     chain: { on: chainOn.value, off: { ...chainOff }, style: { ...chainStyle } },
     refAxes: { ...refAxes },
-    showProvinces: showProvinces.value, showCities: showCities.value, admSel1: [...admSel1.value], admName1: admName1.value, admName2: admName2.value, borderStyle: { ...borderStyle }, labelStyle: { ...labelStyle }, spaceOn: spaceOn.value, space: { ...space }, tzMode: tzMode.value, crs: { ...mapCrs, rev: MAP_CRS_REV }, oceanColor: oceanColor.value, imagery: { on: imageryOn.value, k: imageryKey.value, bright: imageryBright.value }, landScheme: landScheme.value, landOverrides: { ...landOverrides }, groupColors: { ...groupColors }, viewRev: VIEW_PREFS_REV, frame: viewPrefs.frame, dragDamping: viewPrefs.dragDamping, wheelStep3d: viewPrefs.wheelStep3d, wheelStep2d: viewPrefs.wheelStep2d, live: live.value, clock: { stepSec: clock.stepSec, speed: clock.speed }, beamLock: beamLock.value, fpMode: fpMode.value, beam: beam.value, elevMin: elevMin.value, fpExact: fpExact ? { ...fpExact } : null, focusStyle: { ...focusStyle }, windowMin: windowMin.value, tl: { mode: tlMode.value, startMs: tlStart.value, stopMs: tlStop.value, end: tlEnd.value },
+    showProvinces: showProvinces.value, showCities: showCities.value, admSel1: [...admSel1.value], admName1: admName1.value, admName2: admName2.value, borderStyle: { ...borderStyle }, labelStyle: { ...labelStyle }, spaceOn: spaceOn.value, space: { ...space }, tzMode: tzMode.value, crs: { ...mapCrs, rev: MAP_CRS_REV }, oceanColor: oceanColor.value, imagery: { rev: 1, on: imageryOn.value, k: imageryKey.value, bright: imageryBright.value }, landScheme: landScheme.value, landOverrides: { ...landOverrides }, groupColors: { ...groupColors }, viewRev: VIEW_PREFS_REV, frame: viewPrefs.frame, dragDamping: viewPrefs.dragDamping, wheelStep3d: viewPrefs.wheelStep3d, wheelStep2d: viewPrefs.wheelStep2d, live: live.value, clock: { stepSec: clock.stepSec, speed: clock.speed }, beamLock: beamLock.value, fpMode: fpMode.value, beam: beam.value, elevMin: elevMin.value, fpExact: fpExact ? { ...fpExact } : null, focusStyle: { ...focusStyle }, windowMin: windowMin.value, tl: { mode: tlMode.value, startMs: tlStart.value, stopMs: tlStop.value, end: tlEnd.value },
     markStyle: { ...markStyle },
     mkPtLayer: showPtLayer.value, mkStLayer: showStLayer.value, mkTrajLayer: showTrajLayer.value,
     lnkStyle: { ...lnkStyle },
@@ -12681,10 +12685,8 @@ async function restoreSettings() {
   // 淡蓝默认 #a3ccff，让老用户更新后即用新默认海色；想要旧蓝再点回该色块即可。
   if (typeof s.oceanColor === 'string') setOceanColor(s.oceanColor === '#2a85c4' ? '#a3ccff' : s.oceanColor)
   imageryOn.value = !tz.on.value && savedImageryOn(s)
-  if (s.imagery && typeof s.imagery === 'object') {
-    imageryKey.value = imagerySource(s.imagery.k).k          // 存档里的源没了（换版本）→ 落回第一个，不留空
-    if (Number.isFinite(Number(s.imagery.bright))) imageryBright.value = Math.max(0.05, Math.min(2, Number(s.imagery.bright)))
-  }
+  imageryKey.value = imagerySource(s.imagery?.k).k
+  imageryBright.value = savedImageryBrightness(s.imagery)
   // 大地颜色：基调 + 逐国覆盖。默认态（LAND_DEFAULT 且无覆盖）不触发陆地重建，避免启动白做一次
   // 一次性默认升级：旧默认米黄 #e8e0c9（从未手动改过大地色的旧快照）自动升到新的米绿 #e4eccf，与海色同一手法
   if (s.landScheme === 'morandi' || (typeof s.landScheme === 'string' && HEX6.test(s.landScheme))) landScheme.value = s.landScheme === '#e8e0c9' ? LAND_DEFAULT : s.landScheme
@@ -13877,7 +13879,7 @@ const RESET_SECS = {
   imagery: {
     snap: () => ({ key: imageryKey.value, bright: imageryBright.value }),
     put: (v) => { setImageryKey(v.key); setImageryBright(v.bright) },
-    run: () => { setImageryKey(DEFAULT_IMAGERY); setImageryBright(1) }
+    run: () => { setImageryKey(DEFAULT_IMAGERY); setImageryBright(IMAGERY_BRIGHTNESS.default) }
   },
   border: { snap: () => borderValues(borderStyle, boundaryKeys), put: putBorderValues, run: resetBorderAll },
   'border-part': { snap: k => borderValues(borderStyle, BORDER_PARTS[k]), put: putBorderValues, run: resetBorderPart },

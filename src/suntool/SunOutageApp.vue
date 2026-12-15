@@ -406,7 +406,7 @@ async function applyToolContext(c) {
     })
     const at = fresh ? 0 : stations.length
     stations.splice(at, fresh ? stations.length : 0, ...rows)
-    await Promise.all(rows.map((_, i) => autoGeo(stations[at + i])))
+    await Promise.all(rows.map((row, i) => autoGeo(stations[at + i], row._siteAltitude != null ? new Set(['altitude']) : undefined)))
   }
   toast((sites.length
     ? byLang(`已添加 ${sites.length} 个地球站（${sat.name}）`, `Added ${sites.length} station${sites.length === 1 ? '' : 's'} (${sat.name})`)

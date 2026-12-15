@@ -34,11 +34,12 @@ export function loadSatTree() {
     // 该星的实时位置：只认存盘树里【此刻仍是】关联星 / 轨道根数星的节点。grdLive 的条目按 folder 记，可能是旧的：
     // 3D 页在树里一颗实时星都没有时不再重写它（persistGrdLive 早退），「取消关联」改成固定星、或删了再以同名 folder 建一颗固定星，
     // 上一份 pos / noEph 就一直留着 —— 不按节点自身判的话，固定星会被旧星位顶掉、或被旧 noEph 判成「无星历」而整列不取值。
-    const lp = (s.noradId || s.elements) ? live[s.folder] : undefined
-    // 关联星此刻解不出星历（3D 页写进 noEph 一段）：仍是实时星（live，回填指纹照旧记 'live' 不翻），但此刻没有星位（noEph）——
-    // 采样一律不取值（sampleAntennaParams / antennaSampleSpec），不拿存盘快照顶替。下面的 lon/lat/altKm 回退到存储值只作显示。
-    // noEph 只由关联星（noradId）产生（轨道根数星恒解得出，见 treeLink.grdLivePayload）。
-    const noEph = !lp && !!s.noradId && gone.has(String(s.folder))
+    const dynamic = !!(s.noradId || s.elements)
+    const pos = dynamic && !gone.has(String(s.folder)) && live[s.folder]
+    // 旧缓存没有 noEph。关联星的位置缺失、损坏或已明确失效时，快照只作显示。
+    const lp = pos && Number.isFinite(pos.lon) && Number.isFinite(pos.lat) && Math.abs(pos.lat) <= 90 &&
+      Number.isFinite(pos.altKm) && pos.altKm > 0 ? pos : null
+    const noEph = dynamic && !lp
     const lon = lp ? Number(lp.lon) : (Number(s.lon) || 0)
     const lat = lp ? Number(lp.lat) : (Number(s.lat) || 0)
     const altKm = lp ? Number(lp.altKm) : (Number(s.altKm) || GEO_ALT)
@@ -87,15 +88,19 @@ export function antennaSampleSpec(node, ant, cfg) {
 
 // 对外：取某天线在【一批】经纬度上的「多波束最大 Parameter」（绝对 dB）。
 // 解析+采样在主进程完成，一次 IPC 处理所有站点；返回与 points 等长同序的 (number|null)[]。
-// 关联星此刻无星历（node.noEph）→ 全 null：调用方（fillFromAnt）把指纹退回原样、格子原样不动；
-// 星历回来后指纹仍是那一份，与实时星位漂移同口径 —— 空格照常补，自动值走「刷新」重取，手改值不碰。
-export async function sampleAntennaParams(node, ant, cfg, points) {
+// 严格请求保留整批失败和波束外空点的区别。
+export async function sampleAntennaParams(node, ant, cfg, points, strict = false) {
   const pts = points || []
-  if (!api || !node || node.noEph || !ant || !ant.file) return pts.map(() => null)
+  if (!api || !node || node.noEph || !ant || !ant.file) {
+    if (strict) throw new Error('方向图不可用')
+    return pts.map(() => null)
+  }
   try {
-    const vals = await api.linkBudget.grdSample({ file: ant.file, sat: satOf(node, ant), cfg: cfg || {}, points: pts })
+    const vals = await api.linkBudget.grdSample({ ...specOf(node, ant, cfg), points: pts, strict })
+    if (strict && !Array.isArray(vals)) throw new Error('方向图采样失败')
     return Array.isArray(vals) ? vals : pts.map(() => null)
   } catch (e) {
+    if (strict) throw e
     console.warn('GRD 采样失败', ant.file, e)
     return pts.map(() => null)
   }
@@ -149,17 +154,8 @@ export function grdFillBase(node, ant, cfg) {
   return JSON.stringify(att ? { file: spec.file, sat: node.live ? 'live' : spec.sat, cfg: c, att } : { file: spec.file, sat: node.live ? 'live' : spec.sat, cfg: c })
 }
 
-// 对外：链路表某一格该不该由自动取值改写（判据本身是纯函数，便于自测；用法见 LinkBudgetApp 的 fillFromAnt）。
-// 回填是派生量：值由【匹配的天线 + 采样吃的天线设置 + 卫星几何 + 本行取值站址】唯一决定，故把这几项拼成
-// 指纹 fp 逐行留底（会话态，不入场景），据此判：
-//   · 指纹变了（prev 有值且不等）⇒ 输入都变了、旧值必然对不上 ⇒ 重算写回，不问那格是不是用户改过的
-//     （口径同 NGSO/再生式斜距回填 refreshSlant、端到端几何建议值 scanGeoSeeds）
-//   · 头一回见（prev === undefined —— 载入场景/分享包/复制来的行都是这一档）⇒ 只在【空格】或【还是
-//     字段缺省值】时才填：存档里用户手改过的 EIRP / G·T 必须原样留着（「关掉再打开就被自动取值冲掉」
-//     的那个坑）。代价是手填的数正好等于缺省值时仍会被改写，可忽略。
-//   · 空格恒填 ⇒ 「清空该格」即恢复自动取值的手势。
-//   · force（顶栏「刷新」）⇒ 现值就是本会话上次自动写进去的 auto ⇒ 肯定没被用户碰过 ⇒ 按最新星位 / 天线重取；
-//     存档里载入、本会话没写过的格子（auto 为 undefined）刷新也不碰——分不清是不是手改的就当手改的。
+// 兼容未记录来源的历史行。新行由 grdBinding 单独记录手填与自动值，
+// 旧行只对空值或出厂值启动自动取样。显式的非缺省值仍按手动指定。
 export function grdFillNeeded(prev, fp, cur, def, force, auto) {
   const v = String(cur == null ? '' : cur).trim()
   if (v === '') return true

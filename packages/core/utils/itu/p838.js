@@ -34,8 +34,8 @@ function fit(table, x, m, c) {
 
 const cache = new Map();
 // 保留历史函数名。P.838-3 式 (2)、(3) 对任意频率直接求值。
-function interpolateP838(freq) {
-  if (!(freq >= 1 && freq <= 1000)) return null;
+function interpolateP838(freq, extrapolate = false) {
+  if (!(freq >= 1 && (freq <= 1000 || (extrapolate === true && Number.isFinite(freq))))) return null;
   if (cache.has(freq)) return cache.get(freq);
   const x = Math.log10(freq);
   const result = Object.freeze({
@@ -65,8 +65,8 @@ function polarizationTilt(pol, tauDeg) {
 }
 
 // ITU-R P.838-3 式 (4)、(5)。
-function getCoefficients(freq, pol, elevationDeg = 0, tauDeg) {
-  const entry = interpolateP838(freq);
+function getCoefficients(freq, pol, elevationDeg = 0, tauDeg, extrapolate = false) {
+  const entry = interpolateP838(freq, extrapolate);
   if (!entry) return [NaN, NaN];
   const { k_H, k_V, alpha_H, alpha_V } = entry;
   const tau = polarizationTilt(pol, tauDeg);

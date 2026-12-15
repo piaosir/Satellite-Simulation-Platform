@@ -1,4 +1,5 @@
 <script setup>
+import { limitWarning } from '../shared/lbValidate.js'
 // 通用字段栅格（端到端窗口的资源库编辑器与检查器共用）：按字段声明渲染「标签 … 数值」读数行。
 // 类名沿用 sp-f / sp-l / sp-i —— lbworkbench.css 的检查器密排规则按这几个类写死（定高行 +
 // 行间发丝线 + 无框数值，hover/focus 才浮出边框），套上即与三窗的资源库面板同一套版式。
@@ -10,12 +11,19 @@ const props = defineProps({
   // 只读字段（值由别处确定，如选星后的轨道高度/倾角）：单位位置改显「自动」，输入框锁死
   readonlyKeys: { type: Array, default: () => [] }
 })
+function recordInput(key, event) {
+  const node = props.form
+  if (node.kind !== 'es' || !['altitude', 'rainRate'].includes(key)) return
+  node._manualSite = { ...node._manualSite, [key]: !!event.target.value.trim() }
+  if (key === 'altitude') delete node._siteAltitude
+}
 const ph = (f) => (props.base && props.base[f.key] != null ? String(props.base[f.key]) : '')
 const ro = (f) => props.readonlyKeys.includes(f.key)
 // 覆盖模式下的下拉：select 没有占位符，故补一个空值项充当「跟随库条目」——显示库里的值（库也空则
 // 字段缺省，与 buildChain 的回落同口径），选它即清掉覆盖（写回 ''，buildChain 视 '' 为跟随库）。
 // 不用 v-model：覆盖值 undefined 与空值项 '' 在 looseEqual 下不等，会渲成 selectedIndex = -1 的空白框。
 const inherits = (f) => props.form[f.key] == null || props.form[f.key] === ''
+const warning = (f) => limitWarning(f, inherits(f) ? ph(f) : props.form[f.key], props.form)
 const selVal = (f) => (inherits(f) ? '' : String(props.form[f.key]))
 </script>
 
@@ -30,7 +38,8 @@ const selVal = (f) => (inherits(f) ? '' : String(props.form[f.key]))
         <option value="" class="inh">{{ ph(f) || f.def }}</option>
         <option v-for="o in f.options" :key="o" :value="o">{{ o }}</option>
       </select>
-      <input v-else v-model="form[f.key]" class="sp-i" :class="{ auto: ro(f) }" :readonly="ro(f)" :placeholder="ph(f)" :inputmode="f.type === 'num' ? 'decimal' : undefined" />
+      <input v-else v-model="form[f.key]" @input="recordInput(f.key, $event)" class="sp-i" :class="{ auto: ro(f) }" :readonly="ro(f)" :placeholder="ph(f)" :inputmode="f.type === 'num' ? 'decimal' : undefined" :title="warning(f) || null" />
+      <small v-if="warning(f)" class="lb-limit">{{ warning(f) }}</small>
     </label>
   </div>
 </template>

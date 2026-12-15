@@ -11,7 +11,7 @@ import { generatorOf, defaultGenerator } from './contourScheme.js'
 import { parseGrd } from './parse.js'
 import { sniffPatternFormat, foreignPatternToGrd } from './patFormats.js'
 import { numericLabelGroup } from './contourLabels.js'
-import { antennaBasis, antennaBasisEcef, beamBasisFrom, attAxesReadout, attBiasTags, POINT_KEYS, bumpPointRev, dirAzElAbout, dirToAzEl, azElGround, surfaceAzEl, projectGrid, projectGridShared, projShare, projectLimb, gridDir, gridDirs, fieldDb, bandGeometry, edgeRefineFor, refineAtDens, projectRefine, peakRefDb, stitchLoops } from './coverage.js'
+import { antennaBasis, antennaBasisEcef, beamBasisFrom, attAxesReadout, attBiasTags, POINT_KEYS, bumpPointRev, dirAzElAbout, dirToAzEl, azElGround, surfaceAzEl, projectGrid, projectGridShared, projShare, projectLimb, gridDir, gridDirs, fieldDb, bandGeometry, edgeRefineFor, refineAtDens, projectRefine, peakRefDb, stitchLoops, isAxis } from './coverage.js'
 import { boresightShellPoint } from './shellProj.js'
 import { useAngleLines } from './useAngleLines.js'
 import { angleLayer, beamContour, contourSegmentsFor } from './angleContours.js'
@@ -190,12 +190,12 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     return beamBasisFrom(meta, st, T)
   }
   // att 档的挂点轴 {z, up}（标准 ECEF 单位矢量）或 null。宿主缺钩子 / 抛错一律 null（退天底，不让覆盖凭空消失）。
-  // ★ 逐波束热路径（syncBeamProj / basisKeyOf / peakPoint / beamRefPos）会反复问同一根天线：缓存在宿主那边（100 ms 分桶），这里不再缓存。
+  // ★ 逐波束热路径（syncBeamProj / basisKeyOf / peakPoint / beamRefPos）会反复问同一根天线：缓存在宿主那边（按仿真时刻），这里不再缓存。
   function attAxesOf(meta, st) {
     if (!hooks.getAttAxes || !meta) return null
     let r = null
     try { r = hooks.getAttAxes(meta, st) } catch { r = null }
-    return r && Array.isArray(r.z) && r.z.length === 3 && Number.isFinite(r.z[0]) && Number.isFinite(r.z[1]) && Number.isFinite(r.z[2]) ? r : null
+    return r && Array.isArray(r.z) && isAxis(r.z) ? r : null
   }
   // 解算这组挂点轴用的星位（宿主随轴带回的 r.S，ECEF km）→ meta（等效指向 / 读数 / 落点用）。
   // ★ 有星历的星，宿主按【当前仿真时刻】SGP4 取位解姿态、不看 meta；而 c.meta 只在 tickLive 里刷新（画着的 / 性能表 / 对星那几根），
@@ -217,13 +217,12 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     const mm = attMetaOf(m, ax)
     return { ax, meta: mm, b: beamBasisFrom(mm, st, null, ax) }
   }
-  // att 档的投影签名（z / up 取到 1e-6，≈ GEO 处 36 m）：签名变了才重投影。解不到给 'x'（退天底那一版）
+  // 投影签名保留挂点轴和目标位置的原始精度。量化到 1e-6 会使 GEO 足迹在约 36 m 内沿用上一拍。
   const attSigOf = (meta, st) => {
     const r = attAxesOf(meta, st)
     if (!r) return 'x'
-    const q = (v) => Math.round(v * 1e6)
     const u = Array.isArray(r.up) && r.up.length === 3 ? r.up : [0, 0, 0]
-    return q(r.z[0]) + ',' + q(r.z[1]) + ',' + q(r.z[2]) + ',' + q(u[0]) + ',' + q(u[1]) + ',' + q(u[2])
+    return r.z.join(',') + ',' + u.join(',')
   }
   // 挂点下拉候选 / 姿态律名（面板读；宿主注入，缺省只有「缺省挂点」一项）。key 缺省 = 聚焦天线
   function mountOptions(key) {
@@ -1175,7 +1174,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     if (b.boreType === 'att') p = 'T' + (b.boreMount || '') + ',' + attSigOf(m, b)
     else if (b.boreType === 'sat' || b.boreType === 'satoff') {
       const T = b.boreSat && hooks.getTargetEcef ? hooks.getTargetEcef(b.boreSat) : null
-      p = 'S' + (b.boreSat || '') + ',' + (T ? T[0].toFixed(3) + ',' + T[1].toFixed(3) + ',' + T[2].toFixed(3) : 'x')
+      p = 'S' + (b.boreSat || '') + ',' + (T ? T.join(',') : 'x')
       if (b.boreType === 'satoff') p += ',O' + (b.boreOffAz || 0) + ',' + (b.boreOffEl || 0)
     } else if (b.boreType === 'point') p = 'P' + (b.borePtLon == null ? m.satLon : b.borePtLon) + ',' + (b.borePtLat || 0) + ',' + (b.borePtAlt || 0)
     else if (b.boreType === 'azel') p = 'A' + (b.boreAz || 0) + ',' + (b.boreEl || 0)
@@ -1241,7 +1240,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     const plot = (s.beamsToPlot || [])
     // 预投影绘制中的波束（拖拽每帧核心）：用已缓存的场算热区盒（拖拽中 pol/gain 不变 → 场稳定）
     const dens = densOf(active.value, c, c.settings, plot.filter((i) => i < c.beams.length))
-    for (const bi of plot) { const beam = beamFor(c, c.settings, c.beams[bi], dens); if (beam) syncBeamProj(c, beam, c.settings, (c.settings.pathLoss === 'none' && beam._fld) ? beam._fld.field : null) }
+    for (const bi of plot) { const beam = beamFor(c.beams[bi], dens); if (beam) syncBeamProj(c, beam, c.settings, (c.settings.pathLoss === 'none' && beam._fld) ? beam._fld.field : null) }
   }
 
   // lab = 数值标签要印的数：绝对档恒是档值本身；相对档默认印相对值，勾了「绝对标签」则印绝对 dB。
@@ -1269,14 +1268,20 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
   // 线 = 相邻档公共边 → 二者精确重合；地平/接缝裁剪在 bandGeometry 内完成（无需再 clipSegsVisible）。
   // 方向图 dB 只随 极化/增益 变，与指向(投影)无关 → pathLoss='none' 时按 (pol,gain) 缓存到波束上，
   // 拖拽时直接复用，免去每帧整张网格的 log10 重算。pathLoss 依赖斜距(随指向变)，此时照常重算不缓存。
-  function beamField(beam, cfg, hNadir) {
-    const arg = { P1: beam.P1, P2: beam.P2, NX: beam.proj.NX, NY: beam.proj.NY }
-    if (cfg.pathLoss !== 'none') return fieldDb(arg, beam.proj, { pol: cfg.pol, gainOffset: cfg.gainOffset, pathLoss: cfg.pathLoss, hNadir })
+  function beamField(c, beam, cfg) {
+    const arg = { P1: beam.P1, P2: beam.P2, NX: beam.grid.NX, NY: beam.grid.NY }
+    // 路损场依赖本帧斜距，须先全域投影。无路损时顺序相反，按场裁剪热区再投影。
+    if (cfg.pathLoss !== 'none') {
+      syncBeamProj(c, beam, cfg, null)
+      return fieldDb(arg, beam.proj, { pol: cfg.pol, gainOffset: cfg.gainOffset, pathLoss: cfg.pathLoss, hNadir: c.meta.satAlt })
+    }
     const cc = beam._fld
-    if (cc && cc.pol === cfg.pol && cc.gain === cfg.gainOffset) return cc.field
-    const field = fieldDb(arg, beam.proj, { pol: cfg.pol, gainOffset: cfg.gainOffset, pathLoss: 'none' })
-    beam._fld = { pol: cfg.pol, gain: cfg.gainOffset, field }
-    return field
+    if (!cc || cc.pol !== cfg.pol || cc.gain !== cfg.gainOffset) {
+      const field = fieldDb(arg, null, { pol: cfg.pol, gainOffset: cfg.gainOffset, pathLoss: 'none' })
+      beam._fld = { pol: cfg.pol, gain: cfg.gainOffset, field }
+    }
+    syncBeamProj(c, beam, cfg, beam._fld.field)
+    return beam._fld.field
   }
   // ---- Whittaker 插值密度（SATSOFT Contour Dialog「Whittaker Interpolation Density」，1 = 关）----
   // 密度 N > 1：复场按周期 sinc 上采样成 N 倍细的网格（whittaker.js），下游投影 / 场 / 热区盒 / 分带 / 峰值全部在细网格上跑，
@@ -1296,12 +1301,8 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     if (!_whitWarned.has(tag)) { _whitWarned.add(tag); appAlert(`Whittaker 插值 ${N} 倍，${plot.length} 个波束共 ${(pts / 1e6).toFixed(1)} M 点，超出 ${WHIT_BUDGET / 1e6} M 上限，已使用原始网格`) }
     return 1
   }
-  function beamFor(c, cfg, beam, dens) {
-    if (!beam || !(dens > 1)) return beam
-    const b = whittakerBeam(beam, dens)
-    // 与载入时的原波束同款：先有一份全网格投影（beamField 读 proj.NX、路损读 slant），syncBeamProj 再按热区盒原地重投
-    if (!b.proj) b.proj = projectGrid(b.grid, c.meta.igrid, beamBasis(c.meta, cfg), null, null, true)
-    return b
+  function beamFor(beam, dens) {
+    return beam && dens > 1 ? whittakerBeam(beam, dens) : beam
   }
   // 对星视图（useShellCoverage）取派生波束：它自己按壳层 / 对地投影，不要这里的 proj
   function beamAtDensity(key, beam) {
@@ -1381,13 +1382,11 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
   // glMesh=true：2D 的分带填充走 GPU 网格着色 —— 此时 bandGeometry 只出等值线（省掉逐档裁剪与
   // 全部 Path2D 烘制），fillBands 置空，改送 fieldMesh。3D / 导出 / 投影档 / 无 WebGL2 一切照旧。
   function buildBeamLayer(key, bi, c, cfg, beam, name, glMesh) {
-    const field = beamField(beam, cfg, c.meta.satAlt)
+    const field = beamField(c, beam, cfg)
     const peakRef = peakOf(beam, field, cfg)
     const lv = absLevels(peakRef, cfg)
     const asc = [...lv].sort((a, b) => a.abs - b.abs)   // 升序档：外圈冷、内圈热（与 jet 配色一致）
-    // 用新场算热区盒并确保投影覆盖它（权威同步：处理电平/极化变化导致盒变大、未过 reproject 的情形）
     const box = beamBox(beam, cfg, field)
-    syncBeamProj(c, beam, cfg, field)
     const need = cfg.fill || cfg.line
     const wantFills = cfg.fill && !glMesh
     const stride = autoStride(beam, box, _viewVm)
@@ -1446,7 +1445,7 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     const out = plot.map((bi) => {
       // 投影同步在 buildBeamLayer 内用新场完成（覆盖 reproject 未触及/新勾选的波束，且按热区盒裁剪）
       // 标注一律用波束名（自定义或默认「波束 N」）—— 不再用「天线名+波束名」形式
-      const L = buildBeamLayer(key, bi, c, cfg, beamFor(c, cfg, c.beams[bi], dens), beamName(c, bi), glMesh)
+      const L = buildBeamLayer(key, bi, c, cfg, beamFor(c.beams[bi], dens), beamName(c, bi), glMesh)
       L.id = `${key}#${bi}`   // 稳定层 id（天线键|波束序号）：渲染层据此做拖拽增量更新（只重建聚焦天线层）
       // 填充 / 线不透明度是这根天线自己的（PA 里逐天线存）：层上带着，渲染端按层取 —— 不能用面板态 s 的那份整场套
       //（那是聚焦天线的值：多天线同显时一换聚焦，所有天线的透明度一起跳到新聚焦那根）
@@ -1692,14 +1691,15 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
   const _liveMemo = new Map()
   let _liveGen = 0
   function liveOf(sat) {
-    const p = _livePosFn && _livePosFn(sat)
-    const out = (p && Number.isFinite(p.lon)) ? p : ((_livePosFn && sat.noradId) ? null : { lon: sat.lon, lat: sat.lat || 0, altKm: sat.altKm })
+    const p = _livePosFn && _livePosFn(sat, true)
+    const valid = p && Number.isFinite(p.lon) && Number.isFinite(p.lat) && Math.abs(p.lat)<=90 && Number.isFinite(p.altKm) && p.altKm>0
+    const out = valid ? p : ((_livePosFn && (sat.noradId || sat.elements)) ? null : { lon: sat.lon, lat: sat.lat || 0, altKm: sat.altKm })
     if (sat.folder) _liveMemo.set(sat.folder, { gen: _liveGen, p: out })
     return out
   }
   // 关联星此刻解不出星历（本拍备忘，没问过就现解一次）。非关联星恒 false。
   function nodeEphGone(node) {
-    if (!node || !node.noradId || !_livePosFn) return false
+    if (!node || !(node.noradId || node.elements) || !_livePosFn) return false
     const m = _liveMemo.get(node.folder)
     return (m && m.gen === _liveGen ? m.p : liveOf(node)) === null
   }
@@ -2442,16 +2442,17 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
     const node = satIdx >= 0 ? sats.value[satIdx] : null
     const antIdx = node ? node.antennas.findIndex((a) => a.name === key.split('|')[1]) : -1
     const ant = node?.antennas[antIdx]
+    const dynamic = !!(node?.noradId || node?.elements)
     c.meta.src = ant?.src || (ant?.analytic ? 'analytic' : ant?.imported ? '' : 'preset')
     // anRev：这份上下文里 beams 对应的方向图修订号（解析天线就地改参 +1，见 updateAnalyticAntenna；其余天线恒 0）
     const anRev = c.meta.anRev || 0
     if (nodeEphGone(node)) {
-      return withPattern({ key, igrid: c.meta.igrid, icomp: c.meta.icomp, basis: null, meta: c.meta, settings: c.settings, noEph: true, anRev,
+      return withPattern({ key, dynamic, igrid: c.meta.igrid, icomp: c.meta.icomp, basis: null, meta: c.meta, settings: c.settings, noEph: true, anRev,
         satNo: satIdx + 1, antNo: antIdx + 1, satName: (node && node.satName) || c.meta.sat || '', antName: key.split('|')[1], beams: [] }, c)
     }
     const basis = beamBasis(c.meta, c.settings)
     return withPattern({
-      key, igrid: c.meta.igrid, icomp: c.meta.icomp, basis, meta: c.meta, settings: c.settings, anRev,
+      key, dynamic, igrid: c.meta.igrid, icomp: c.meta.icomp, basis, meta: c.meta, settings: c.settings, anRev,
       satNo: satIdx + 1, antNo: antIdx + 1,
       satName: (node && node.satName) || c.meta.sat || '', antName: key.split('|')[1],
       beams: perfBeamsOf(c)
@@ -2480,12 +2481,11 @@ export function useGrdCoverage(getScene, getFlat, isFlat = () => false, hooks = 
       const plot = (cfg.beamsToPlot || []).filter((i) => i < c.beams.length)
       const dens = densOf(key, c, cfg, plot)
       for (const bi of plot) {
-        const beam = beamFor(c, cfg, c.beams[bi], dens)   // 导出的线与屏上同一份网格（含 Whittaker 密度）
-        const field = beamField(beam, cfg, c.meta.satAlt)
+        const beam = beamFor(c.beams[bi], dens)   // 导出的线与屏上同一份网格（含 Whittaker 密度）
+        const field = beamField(c, beam, cfg)
         const peakDb = peakOf(beam, field, cfg)
         const asc = [...absLevels(peakDb, cfg)].sort((a, b) => a.abs - b.abs)
         const box = beamBox(beam, cfg, field)
-        syncBeamProj(c, beam, cfg, field)
         const ascAbs = asc.map((x) => x.abs), stride = displayQuality.value.gridStride || 1
         const refine = (cfg.pathLoss === 'none' && stride === 1 && refineAtDens(beam)) ? edgeRefineFor(beam, field, ascAbs, cfg.pol, cfg.gainOffset) : null   // 导出的线与屏上同一份细化
         const pos = refine ? beamRefPos(c, beam, cfg, refine) : null

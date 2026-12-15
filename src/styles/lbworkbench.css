@@ -210,6 +210,10 @@ html[data-theme='dark'] {
 .lb-shell .lb-libpane :is(.bb-tg, .bb-tg-fix) { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .lb-shell .lb-libpane .es-f-big { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; max-width: 100%; }
 .lb-shell .lb-libpane .es-ibox { min-width: 0; max-width: 100%; }
+.lb-shell :is(.sp-f, .rsp-f):has(> .lb-limit) { flex-wrap: wrap; row-gap: 0; height: auto; }
+.lb-shell :is(.sp-f, .rsp-f):has(> .lb-limit) > input { color: var(--danger); border-color: var(--danger); }
+.lb-shell .lb-limit { grid-column: 2; flex: 1 0 100%; color: var(--danger); font-size: var(--fs-2); text-align: right; }
+.lb-shell .lb-libpane .lb-limit { grid-column: 1 / -1; text-align: left; }
 /* 卫星分区（NGSO「卫星与轨道」）：库单选 + 纯文本摘要一行 */
 .lbx-satrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
 .lbx-satpick { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-3); color: var(--text-muted); }
@@ -323,9 +327,6 @@ html[data-theme='dark'] .sg-cell .sg-fillbar::after {
                       （关掉时整块不渲染，参考段带由 :has() 兜底补位到级联表右侧，右半边不空着）。
      ③ .lbx-doc-ref   参考段带＝flex-basis:100% 必换行，独占下一整行横向铺满。实测 1500px 窗口
                       六张参考表并排成一行：段带高 833→338px，标签数值间距 255→56px。
-     ④ 其余整块（NGSO/再生式的「卫星几何」折叠）flex-basis:100% 独占末行，内部自限宽不拉伸。
-   ①②③ 在 DOM 里位于几何折叠之后（避免大段模板搬迁），靠 flex order 负值视觉提到最前——
-   互相独立、折叠块本身不可聚焦，不产生阅读序/键盘序错位。
    窄到左轨+右栏放不下时自动换行：级联表一行、图表一行、参考段带照样自己换行。
 
    尺寸一律用 em（.lbx-doc 把 font-size 钉到 --lb-fs，故 1em = 数据区基准字号）：功能区「字号」组
@@ -390,7 +391,6 @@ html[data-theme='dark'] .sg-cell .sg-fillbar::after {
 .lbx-doc-ref .wf.wf-en > .wf-seg > .wf-row.cols2 { grid-template-columns: minmax(0, 14.5em) 4.9em 4.9em 3.4em 1fr; }
 .lbx-doc-ref .wf .wf-sign { display: none; }        /* 参考段全是 ref 行，符号列恒空，整列收掉 */
 .lbx-doc-ref .wf .wf-l { max-width: 15em; }         /* 超长标签折行显示全，不把整段撑宽 */   /* 165px */
-.lbx-doc > .lbx-fold { flex: 1 1 100%; max-width: 69em; }         /* 几何折叠：独占末行但内容自限宽 */
 
 /* —— SLA 建议（LbSlaPane，四窗共用，挂在 LbSlaDialog 里）——
    三块的分工由「列数」定：条款表六列、参数轨三列，两者并排；档位表十列全是数，挤进右轨
@@ -623,19 +623,6 @@ html[data-theme='dark'] .sg-cell .sg-fillbar::after {
 .lbx-rr-v.bad { color: var(--danger); }
 .lbx-rr-err { font-size: var(--lb-fs); color: var(--danger); padding-top: 2px; }
 .lbx-rr-none { font-size: calc(var(--lb-fs) - 1px); color: var(--text-faint); padding-top: 2px; }
-
-/* 文档区折叠小节（卫星几何等）：细头退为带下缘线的题注行，与三线表题注同语言 */
-.lbx-fold { margin-bottom: 10px; }
-.lbx-fold-hd {
-  display: flex; align-items: center; gap: 6px; padding: 2px 1px 3px; cursor: pointer; user-select: none;
-  font-size: var(--lb-fs); font-weight: 700; letter-spacing: var(--ls-tight); color: var(--text-muted);
-  background: transparent; border: 0; border-bottom: 1px solid var(--lb-rule-soft);
-}
-.lbx-fold-hd:hover { color: var(--text); }
-.lbx-fold-hd .chev { display: inline-flex; transition: transform var(--dur-2) ease; color: var(--text-faint); }
-.lbx-fold-hd.closed .chev { transform: rotate(-90deg); }
-.lbx-fold-sum { font-size: calc(var(--lb-fs) - 1px); font-weight: 400; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-left: auto; }
-.lbx-fold-bd { margin-top: 6px; }
 
 /* —— 功能区「字号」组（LbFontCtl）：数据区基准字号步进 —— */
 .lbf-btn {

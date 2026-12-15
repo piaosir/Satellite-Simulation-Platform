@@ -9,6 +9,7 @@
 // 本组件只按字段声明通用渲染，不掺业务逻辑。
 import { computed } from 'vue'
 import LbPrimaryFields from './LbPrimaryFields.vue'
+import { limitWarning } from '../shared/lbValidate.js'
 
 const props = defineProps({
   form: { type: Object, required: true },      // 该份配置的表单（公共/发/收字段合在一个对象里，key 与引擎入参一致）
@@ -24,6 +25,9 @@ const sections = computed(() => [
   { key: 'tx', title: '发射参数', sub: '发信站引用', main: vis(props.txFields).filter((f) => !f.hero) },
   { key: 'rx', title: '接收参数', sub: '收信站引用', main: vis(props.rxFields).filter((f) => !f.hero) }
 ])
+const warnings = computed(() => Object.fromEntries(sections.value.flatMap(s =>
+  s.main.filter(f => f.softMax != null).map(f => [f.key, limitWarning(f, props.form[f.key])])
+)))
 const heroVis = computed(() => [
   ...vis(props.commonFields),
   ...vis(props.txFields).filter((f) => f.hero),
@@ -48,11 +52,11 @@ const heroVis = computed(() => [
           </div>
           <div class="es-grid">
             <label v-for="f in s.main" :key="f.key" class="es-f" :title="f.tip || ''">
-              <span class="es-l">{{ f.label }}<i v-if="f.unit"> ({{ f.unit }})</i></span>
+              <span class="es-l">{{ f.label }}<i v-if="f.unit"> ({{ f.unit }})</i><span v-if="warnings[f.key]" class="es-warning"> {{ warnings[f.key] }}</span></span>
               <select v-if="f.type === 'select'" v-model="form[f.key]" class="es-i">
                 <option v-for="o in f.options" :key="o" :value="o">{{ o }}</option>
               </select>
-              <input v-else v-model="form[f.key]" class="es-i mono" :placeholder="f.def" />
+              <input v-else v-model="form[f.key]" class="es-i mono" :class="{ 'es-over': warnings[f.key] }" :placeholder="f.def" />
             </label>
           </div>
         </section>
@@ -76,4 +80,6 @@ const heroVis = computed(() => [
 .es-i { font: inherit; font-size: var(--fs-3); padding: 4px 7px; width: 100%; background-color: var(--field-bg); color: var(--text); border: 1px solid var(--field-border); border-radius: var(--r-ctl, 2px); }
 .es-i:focus { outline: none; border-color: var(--accent-ui); }
 .es-i.mono { font-family: var(--font-mono); }
+.es-warning { color: var(--danger); font-size: var(--fs-2); white-space: nowrap; }
+.es-grid .es-i.es-over { color: var(--danger); border-color: var(--danger); }
 </style>

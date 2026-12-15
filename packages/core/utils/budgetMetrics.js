@@ -19,18 +19,20 @@ function carrierLimit(pct) {
   return Number.isSafeInteger(limit) ? limit : null;
 }
 
-// 单载波平衡点和详细预算使用同一求解域。边界只消除对数运算的舍入误差。
-const BALANCE_LIMIT_DB = 50;
+// ±50 dB 仅用于显示提示。判定时排除对数运算在边界处的舍入误差。
+const BALANCE_WARNING_DB = 50;
 const BALANCE_TOL_DB = 1e-11;
+function isBalanceExtreme(margin) {
+  return Number.isFinite(margin) && Math.abs(margin) > BALANCE_WARNING_DB + BALANCE_TOL_DB;
+}
+
 function balanceMarginOf(margin, powerToBandwidthDb) {
   if (!Number.isFinite(margin) || !Number.isFinite(powerToBandwidthDb)) return null;
   const m = margin - powerToBandwidthDb;
-  if (Math.abs(m) > BALANCE_LIMIT_DB + BALANCE_TOL_DB) return null;
-  return Math.max(-BALANCE_LIMIT_DB, Math.min(BALANCE_LIMIT_DB, m));
+  return Number.isFinite(m) ? m : null;
 }
 
-// 单载波闭式标度律见 modeSolver.findBalanceMargin。超过求解区间时
-// 不外推平衡点。上下行雨工况共用一份转发器资源，取内核实际占用率。
+// 单载波闭式标度律见 modeSolver.findBalanceMargin。上下行雨工况共用一份转发器资源，取内核实际占用率。
 function resourceMetrics(results) {
   const n = key => exactNumber(results, key);
   const p = n('powerUsageRatio'), b = n('bandwidthUsageRatio');
@@ -95,4 +97,4 @@ function visibilityMetrics(results = {}) {
 }
 
 module.exports = { exactNumber, resultNumber, resourceMetrics, receiverMetrics, visibilityMetrics,
-  BALANCE_LIMIT_DB, BALANCE_TOL_DB, balanceMarginOf };
+  BALANCE_WARNING_DB, BALANCE_TOL_DB, isBalanceExtreme, balanceMarginOf };

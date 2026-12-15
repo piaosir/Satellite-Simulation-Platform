@@ -64,7 +64,7 @@ for (const f of ['src/suntool/SunOutageApp.vue', 'src/rain/RainApp.vue']) {
   const i = s.indexOf('async function applyToolContext(c) {'), j = s.indexOf('\n}\n', i)
   const body = i >= 0 && j > i ? s.slice(i, j) : ''
   // 自动保存下回填值随写盘落盘；仍要等回填落定再回执，免得「已添加」时表里还是出厂海拔
-  const push = body.indexOf('fills.push(autoGeo(cases[i]))'), wait = body.indexOf('await Promise.all(fills)'), tip = body.lastIndexOf('toast(')
+  const push = body.search(/fills\.push\(autoGeo\(cases\[i\](?:, [^\n]*)?\)\)/), wait = body.indexOf('await Promise.all(fills)'), tip = body.lastIndexOf('toast(')
   ok(push > 0 && wait > push && tip > wait, 'src/rain/RainApp.vue：带站先 await 全部 autoGeo，再回执')
   ok(!/\n\s*for \([^)]*\) autoGeo\(cases\[i\]\)/.test(body), 'src/rain/RainApp.vue：不再有不等结果的 autoGeo 循环')
 }

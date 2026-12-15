@@ -78,10 +78,10 @@ function slaTables(model, excel) {
     tables.push({
       title: en ? 'SLA metrics' : 'SLA 指标',
       ...(excel ? { numberRow: [en ? 'Link No.' : '链路编号', '', ...numbers] } : {}),
-      head: [en ? 'Metric' : '指标', en ? 'Unit' : '单位', ...paths.map((path, i) => excel ? path : numbers[i] + ' ' + path)],
+      head: [en ? 'Metric' : '指标', model.t?.unit || (en ? 'Dimension' : '量纲'), ...paths.map((path, i) => excel ? path : numbers[i] + ' ' + path)],
       rows, groupRows, rawRows,
-      widths: [30, 10, ...batch.map(() => 60 / batch.length)],
-      align: ['left', 'left', ...batch.map(() => 'right')]
+      widths: [en ? 28 : 30, en ? 16 : 10, ...batch.map(() => (en ? 56 : 60) / batch.length)],
+      align: ['left', excel ? 'center' : 'left', ...batch.map(() => 'right')]
     })
   }
   return tables
@@ -179,7 +179,7 @@ function buildCompactReport(model = {}, { excel = false } = {}) {
   const t = model.t || {}, meta = [], notes = []
   const add = (label, value) => { if (has(value)) meta.push({ label, value: String(value) }) }
   add(t.docNo || L('编号', 'Document No.'), doc.docNo)
-  add(t.org || L('单位', 'Organisation'), doc.org)
+  add(t.org || L('编制单位', 'Organisation'), doc.org)
   add(t.date || L('日期', 'Date'), doc.date)
   add(t.satellite || L('卫星', 'Satellite'), calc.satelliteName)
   add(t.band || L('频段', 'Band'), calc.frequencyBand)

@@ -65,7 +65,9 @@ function point(row, col) {
 // Correct all four grid points separately, including those below sea level.
 // No extrapolation of a probability outside the published CCDF.
 function annualClimate(lat, lon, hsKm, p) {
-  if (![lat, lon, hsKm, p].every(Number.isFinite) || Math.abs(lat) > 90 || p < 0.01 || p > 99) {
+  // 地表图给出距地面 2 m 的气温统计；不把线性温度改正外推到高于所有地表的位置。
+  if (![lat, lon, hsKm, p].every(Number.isFinite) || Math.abs(lat) > 90 || p < 0.01 || p > 99 ||
+      hsKm < -0.5 || hsKm >= 9) {
     throw new RangeError('P.2145 年统计参数超出范围');
   }
   init();
@@ -107,13 +109,17 @@ function annualClimate(lat, lon, hsKm, p) {
   }
   const P = interpolate('P', 'mean'), T = interpolate('T', 'mean'), rhoMean = interpolate('RHO', 'mean');
   const Pp = quantile('P'), Tp = quantile('T'), rho = quantile('RHO');
-  return {
+  const c = {
     P, T, rhoMean, VMean: interpolate('V', 'mean'), e: rhoMean * T / 216.7,
     Pp, Tp, rho, V: quantile('V'), ep: rho * Tp / 216.7,
     PStd: interpolate('P', 'std'), TStd: interpolate('T', 'std'),
     rhoStd: interpolate('RHO', 'std'), VStd: interpolate('V', 'std'),
     kV: interpolate('kV'), lambdaV: interpolate('lambdaV')
   };
+  if (!Object.values(c).every(Number.isFinite) || !(T>150 && T<350 && Tp>150 && Tp<350 &&
+      P>c.e && c.e>=0 && Pp>c.ep && c.ep>=0 && c.V>=0 && c.VMean>=0))
+    throw new RangeError('P.2145 地表气象统计无效');
+  return c;
 }
 
 module.exports = { annualClimate };

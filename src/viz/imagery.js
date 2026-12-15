@@ -39,15 +39,26 @@
 // 独立运行的测试和未配置该常量的开发工具采用出厂 L6。
 const bmngMaxZ = typeof __BMNG_MAX_Z__ === 'number' ? __BMNG_MAX_Z__ : 6
 export const IMAGERY_SOURCES = [
-  { k: 'bmTiles', zh: '高精', en: 'High', tiles: 'bmng', maxZ: bmngMaxZ, resKm: Math.round(0.5625 * 111320 / 2 ** bmngMaxZ) / 1000, vramMB: 268, credit: 'NASA Blue Marble' },
+  { k: 'bmTiles', zh: '高精度地图', en: 'High-res map', tiles: 'bmng', maxZ: bmngMaxZ, resKm: Math.round(0.5625 * 111320 / 2 ** bmngMaxZ) / 1000, vramMB: 268, credit: 'NASA Blue Marble' },
   { k: 'bm16k', zh: '16K', en: '16K', w: 16384, h: 8192, resKm: 2.45, vramMB: 716, credit: 'NASA Blue Marble', url: new URL('./globe3d/textures/16k_earth_bmng.jpg', import.meta.url).href },
   { k: 'bm8k', zh: '8K', en: '8K', w: 8192, h: 4096, resKm: 4.9, vramMB: 179, credit: 'NASA Blue Marble', url: new URL('./globe3d/textures/8k_earth_bmng.jpg', import.meta.url).href }
 ]
 
 export const DEFAULT_IMAGERY = 'bmTiles'
+const defaultSource = IMAGERY_SOURCES.find((s) => s.k === DEFAULT_IMAGERY)
+export const IMAGERY_BRIGHTNESS = { min: 0.3, max: 2, default: 1.2 }
+
+export function savedImageryBrightness(imagery) {
+  const { min, max, default: initial } = IMAGERY_BRIGHTNESS
+  const value = Number(imagery?.bright)
+  if (imagery?.bright == null || !Number.isFinite(value)) return initial
+  // 旧快照自动写入出厂亮度 100%。只迁移一次，之后用户选的 100% 原样恢复。
+  if (imagery.rev == null && value === 1) return initial
+  return Math.max(min, Math.min(max, value))
+}
 
 export function imagerySource(k) {
-  return IMAGERY_SOURCES.find((s) => s.k === k) || IMAGERY_SOURCES[0]
+  return IMAGERY_SOURCES.find((s) => s.k === k) || defaultSource
 }
 
 // 解码缓存：按 url 存一份 Promise<HTMLImageElement>。2D 与 3D 共用这一份，不各解一次。

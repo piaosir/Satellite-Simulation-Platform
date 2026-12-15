@@ -10,7 +10,7 @@ import Icon from '../components/Icon.vue'
 import ExcelGrid from '../components/ExcelGrid.vue'
 import { usePerfColumns } from '../viz/grd/perfColumns.js'
 import { useGridSelect } from '../viz/grd/useGridSelect.js'
-import { usePerfTable, PERF_COL_DEFS, PERF_COL_GROUPS, fillOpts } from '../viz/grd/usePerfTable.js'
+import { validStationCoords, STATION_COLS as inCols, usePerfTable, PERF_COL_DEFS, PERF_COL_GROUPS, fillOpts } from '../viz/grd/usePerfTable.js'
 import { sheetModel, exportSheets, importWorkbook, sheetToRecords, sheetToTsv, pickSheet, safeFileName } from '../shared/gridXlsx.js'
 import { appAlert } from '../stores/alert.js'
 import NoticeLine from '../components/NoticeLine.vue'
@@ -78,15 +78,6 @@ onMounted(async () => {
 
 // ===== 上：城市输入（可编辑 ExcelGrid）=====
 // 时间 / 高度插在经纬度之前：粘贴解析按「末两列 = 经度、纬度」认坐标（本表复制出去的整行也能原样粘回来）
-const inCols = [
-  { key: 'country', label: '国家' },
-  { key: 'city', label: '城市' },
-  { key: 'desig', label: '代号' },
-  { key: 'tMs', label: '时间' },
-  { key: 'altM', label: '高度', num: true, unit: 'km' },
-  { key: 'lon', label: '经度', num: true, unit: '°E' },
-  { key: 'lat', label: '纬度', num: true, unit: '°N' }
-]
 const cellValue = (r, c) => c.key === 'altM' && r.altM != null ? r.altM / 1000 : r[c.key]
 const inText = (r, c) => { if (c.key === 'tMs') return tText(r.tMs); const v = cellValue(r, c); return v == null ? '' : String(v) }
 // 改时间：只敲时分（HH:mm）沿用该行原来那一天；清空 = 不带时刻（按当前仿真时刻取值）；认不出不落
@@ -204,6 +195,7 @@ async function importXlsx() {
   let n = 0
   if (records) {
     for (const rec of records) {
+      if (!validStationCoords(rec.lon, rec.lat)) continue
       const s = pl.addEmptyStation()
       pl.updateStation(s.id, { country: rec.country || '', city: rec.city || '', desig: rec.desig || '', lon: rec.lon, lat: rec.lat, altM: kmToMetres(rec.altM) ?? '' })
       if (rec.tMs != null && String(rec.tMs).trim() !== '') { const ms = parseTzText(rec.tMs, tzMode.value, sceneBaseMs()); if (Number.isFinite(ms)) pl.updateStation(s.id, { tMs: ms }) }

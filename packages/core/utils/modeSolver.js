@@ -7,9 +7,10 @@
 //   overbalance 超发功带平衡：平衡余量 + 超发 x dB（功放超发 x dB ⇒ 余量同抬 x dB，自动）
 
 const { calculateLinkBudget } = require('./linkCalculator.js');
-const { balanceMarginOf, BALANCE_LIMIT_DB, BALANCE_TOL_DB } = require('./budgetMetrics.js');
+const { balanceMarginOf, BALANCE_TOL_DB } = require('./budgetMetrics.js');
 // 求解器自己读的几项入参（目标余量 / 功放功率 / 超发量）与引擎同一严格口径：「40 W」不按前缀读成 40
 const { strictNum } = require('./strictNum.js');
+const { POWER_PROBE } = require('./bentPipePower.js');
 // NGSO 引擎独立加载并容错（其依赖在个别环境可能加载异常，不应连累 GEO 主链路）
 let calculateLinkBudgetNGSO = null;
 try { calculateLinkBudgetNGSO = require('./linkCalculatorNGSO.js').calculateLinkBudget; }
@@ -30,7 +31,7 @@ function powerToBandwidthDb(data) {
 }
 
 function balanceFailure() {
-  return { success: false, code: 'NO_BALANCE', message: `功带平衡无解（±${BALANCE_LIMIT_DB} dB）` };
+  return { success: false, code: 'NO_BALANCE', message: '功带平衡无解' };
 }
 
 // 功带平衡：令分配带宽 = 功率带宽 的余量。
@@ -39,13 +40,14 @@ function balanceFailure() {
 // 功率带宽 = 功率占用 × 转发器带宽，分配带宽只由速率 / 调制 / 滚降定 ⇒ 功率带宽 ∝ 10^(margin/10)，平衡点闭式可解：
 //     m* = m₀ + 10·lg(分配带宽 / 功率带宽(m₀))
 // 高级计算（shared/advBalance.js 的「单载波平衡点」）用的是同一条标度律，两处的平衡余量由此逐位对得上。
-// 只在规定区间内解方程。越界或回代残差不合格时，不能把边界或局部最小值当作解。
+// 在零余量处直接取 dB 截距，避免将极大或极小的中间功率转换为瓦数后溢出。
 function findBalanceMargin(satParams, inputs) {
-  const initial = strictNum(inputs?.margin);
-  const m0 = Math.abs(initial) <= BALANCE_LIMIT_DB ? initial : 0;
-  const base = calcWithMargin(satParams, inputs, m0);
+  const base = calcWithMargin(satParams, inputs, 0, POWER_PROBE);
   if (!base.success) return base;
-  const margin = balanceMarginOf(m0, powerToBandwidthDb(base.data));
+  // 功率带宽 = 转发器带宽 × 10^(-回退/10)。分配带宽单位为 kHz，转发器带宽单位为 MHz。
+  const { actualTransponderCapacityResult: backoff, allocBandwidthResult: khz, transponderBandwidthResult: mhz } = base.data.exact;
+  const ratioDb = 10 * (Math.log10(mhz) + 3 - Math.log10(khz)) - backoff;
+  const margin = balanceMarginOf(0, ratioDb);
   if (margin == null) return balanceFailure();
   const check = calcWithMargin(satParams, inputs, margin);
   if (!check.success) return check;
@@ -58,7 +60,8 @@ function findMarginByPower(satParams, inputs, targetPaPowerW) {
   const watts = strictNum(targetPaPowerW);
   if (!(watts > 0 && Number.isFinite(watts))) return { success: false, message: '功放功率(W) 无效' };
   // 设置瓦数时余量是未知量，直接在零余量处取截距，避免受另一模式留存的大余量干扰。
-  const base = calcWithMargin(satParams, inputs, 0);
+  // 极强吸收时，零余量需要的额定 W 可能超出双精度范围，但给定功率的 dB 余量仍可求解。
+  const base = calcWithMargin(satParams, inputs, 0, POWER_PROBE);
   if (!base.success) return { success: false, message: base.message || '基准计算失败' };
   const K = base.data.exact.paRecommendationdBResult;
   if (!Number.isFinite(K)) return { success: false, message: '功放工作点无效' };
@@ -82,7 +85,7 @@ function computeLinkMode(satParams, inputs, opt) {
     return {
       success: true, data: final.data, mode,
       ...(final.effectiveInputs ? { effectiveInputs: final.effectiveInputs } : {}),
-      resolvedMargin: isFinite(m) ? m : parseFloat(final.data.marginResult)
+      resolvedMargin: Number.isFinite(m) ? m : final.data.exact.marginResult
     };
   }
 
@@ -96,11 +99,12 @@ function computeLinkMode(satParams, inputs, opt) {
     if (!s.success) return s;
     resolvedMargin = s.margin;
   } else if (mode === 'overbalance') {
-    const x = strictNum(opt.overDb) || 0;
-    overDb = x;
+    overDb = opt.overDb == null || String(opt.overDb).trim() === '' ? 0 : strictNum(opt.overDb);
+    if (!Number.isFinite(overDb)) return balanceFailure();
     const s = findBalanceMargin(satParams, inputs);
     if (!s.success) return s;
-    resolvedMargin = s.margin + x;
+    resolvedMargin = s.margin + overDb;
+    if (!Number.isFinite(resolvedMargin)) return balanceFailure();
   } else {
     return { success: false, message: '未知计算方式：' + mode };
   }

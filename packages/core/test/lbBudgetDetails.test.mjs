@@ -1,6 +1,7 @@
 // 同一个计算快照的无图表明细、检索、TSV 与有图表原段。
 import assert from 'node:assert/strict'
 import core from '../index.js'
+import { e2eSystemResultData } from '../../../src/e2e/e2eResults.js'
 import { budgetLayout, budgetIndex, searchBudget, searchRows } from '../../../src/shared/lbBudgetDetails.js'
 import { waterfallTsv } from '../../../src/shared/lbWaterfallTsv.js'
 import { lbDocT } from '../../../src/shared/lbDocI18n.js'
@@ -84,17 +85,81 @@ const optical = budgetLayout(details, 'zh', 'REGEN')
 assert.equal(optical.type, 'laser')
 assert.equal(searchBudget(budgetIndex(details, 'zh'), 'C/N').length, 0)
 assert.equal(searchBudget(budgetIndex(details, 'zh'), '光学效率').filter(r => r.values[0].unit === '%').length, 2)
+// 透明卫星连接上、下行两段。只有在地面转接站再次解调，才进入下一跳。
+const station = { kind: 'es', name: 'A', longitude: 116, latitude: 39, antennaDiameter: 9, antennaEfficiency: 65, powerW: 120, availability: 99.9 }
+const transparent = { kind: 'txp', name: 'S', gt: 2, eirpSat: 46, sfdRef: -84, sfdGtRef: 0, transponderBandwidth: 36, BOi: 6, BOo: 3 }
+const up = { frequency: 14.25, polarization: 'V', slantRange: 39500, elevation: 25 }
+const down = { frequency: 12.5, polarization: 'H', slantRange: 38800, elevation: 32 }
+const carrier = { infoRate: 2048, modulation: 'QPSK', fec: '3/4', ebno: 5.5, ber: 7, m: 1, bandwidthFactor: 1.2, rsCode: '188/204', noiseRatioMode: 'ebno' }
+for (const n of [1, 2]) {
+  const relay = n === 2 ? [{ ...station, name: 'C' }, { ...transparent, name: 'T' }] : []
+  const nodes = [station, transparent, ...relay, { ...station, name: 'B' }]
+  const hops = n === 2 ? [up, down, up, down] : [up, down]
+  const run = core.computeLinkChain({ nodes, hops, carrier })
+  assert.ok(run.success, run.message)
+  assert.equal(e2eSystemResultData(run.data).hopCount, n)
+  for (const lang of ['zh', 'en']) {
+    const snapshot = core.buildDetailedSegments({ results: run.data, orbitType: 'E2E', lang })
+    const view = budgetLayout(snapshot, lang, 'E2E')
+    assert.equal(view.head[0].meta, lang === 'zh'
+      ? `节点数 ${nodes.length}　·　跳数 ${n}　·　段数 ${2 * n}`
+      : `Nodes ${nodes.length}　·　Hops ${n}　·　Segments ${2 * n}`)
+    assert.equal(view.common[0].title, lang === 'zh' ? '逐跳汇总' : 'Per-Hop Summary')
+    assert.equal(view.common[0].rows.length, n)
+    assert.equal(view.common[1].title, lang === 'zh' ? '逐段关键参数' : 'Segment overview')
+    assert.equal(view.common[1].heads.length, 2 * n)
+  }
+}
+
 const mixed = core.computeLinkChain({
   nodes: ['A', 'R', 'B'].map((name, i) => ({ kind: 'regen', name, gt: 10, eirp: 28, demodLossDb: i * 1.3 })),
   hops: [{ link: 'rf', frequency: 23, rangeKm: 40000, islEirp: 45, islGT: 12, miscLoss: 1 },
     { link: 'laser', rangeKm: 4600, laser: { txOpticsEff: 0.8, rxOpticsEff: 0.78 }, availability: 99.9 }],
-  carrier: { infoRate: 2048, modulation: 'QPSK', fec: '3/4', ebno: 5.5, ber: 7, m: 1, bandwidthFactor: 1.2, rsCode: '188/204', noiseRatioMode: 'ebno' }
+  carrier
 })
 const chain = core.buildDetailedSegments({ results: mixed.data, orbitType: 'E2E' })
-const summary = budgetLayout(chain, 'zh', 'E2E').common[0]
+const before = structuredClone(chain)
+const layout = budgetLayout(chain, 'zh', 'E2E')
+const summary = layout.common[0]
 assert.equal(summary.rows[0].cells[0].text.endsWith(' dB'), true)
 assert.equal(summary.rows[1].cells[0].text.endsWith(' dBm'), true)
 assert.equal(summary.rows[1].cells[1].text.endsWith(' dBm'), true)
 assert.equal(summary.rows[1].cells[2].text, '2.60')
-assert.ok(waterfallTsv(chain).includes('段余量 (dB)\t实收与门限单位'))
+assert.equal(summary.rows[1].cells[3].bad, true)
+assert.equal(summary.rows[1].cells[0].bad, false)
+assert.deepEqual(layout.tabs.map(t => t.id), ['common', 'carrier', 'propagation'])
+assert.deepEqual(layout.pages.propagation[0][0].heads, ['1 星间微波', '2 星间激光'])
+assert.deepEqual(layout.pages.propagation[0][0].rows.find(r => r.label === '频率').cells.map(c => c.text), ['23', '—'])
+assert.deepEqual(chain, before)
+assert.ok(waterfallTsv(chain).includes('跳余量 (dB)\t实收与门限单位'))
+
+// 每个实际的逐跳/逐段值只进一张明细表，保留原始快照的精度和单位。
+for (const lang of ['zh', 'en']) {
+  const snapshot = core.buildDetailedSegments({ results: mixed.data, orbitType: 'E2E', lang, adaptUnits: true })
+  const tsv = waterfallTsv(snapshot)
+  const model = budgetLayout(snapshot, lang, 'E2E')
+  const fields = Object.values(model.pages).flat(2).flatMap(b => b.rows.flatMap(r =>
+    r.cells.filter(c => c.id).map(c => [c.id, c.text, r.unit])))
+  const source = snapshot.filter(s => ['carrier', 'geometry', 'demod'].includes(s.id))
+    .flatMap(s => s.rows.filter(r => r.kind !== 'shead').map(r => [r.id, r.up, r.unit]))
+  assert.deepEqual(fields.sort(), source.sort())
+  assert.equal(waterfallTsv(snapshot), tsv)
+}
+
+// 非连续段号、不同单位和独立转发器列，不能错位或用上一个数补空。
+const group = (groupNo, label, items) => [
+  { kind: 'shead', groupNo, label },
+  ...items.map(([labelZh, up, unit]) => ({ groupNo, labelZh, label: labelZh, up: String(up), rawUp: up, unit, id: '#' + groupNo + labelZh }))
+]
+const sample = budgetLayout([
+  { id: 'geometry', rows: [...group(1, '1 星地上行：A → B', [['频率', 14, 'GHz'], ['对卫星仰角', 30, '°']]),
+    ...group(3, '3 星间微波：B → C', [['频率', 800, 'MHz']])] },
+  { id: 'transponder', rows: group(2, '2 C', [['转发器功率占比', 103, '%'], ['可容纳同类载波数', 0, '']]) }
+], 'zh', 'E2E')
+const [hops, transponder] = sample.common
+assert.deepEqual(hops.heads, ['1 星地上行', '3 星间微波'])
+assert.equal(hops.rows[0].unit, '')
+assert.deepEqual(hops.rows[0].cells.map(c => c.text), ['14 GHz', '800 MHz'])
+assert.equal(hops.rows[1].cells[1].text, '—')
+assert.ok(transponder.rows.every(r => r.cells[0].bad))
 console.log('PASS: budget layout, bilingual search index, mixed units, immutable snapshots and complete TSV')

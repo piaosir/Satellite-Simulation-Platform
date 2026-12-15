@@ -312,7 +312,7 @@ export const LB_REPORT_EN = {
   '图表区已关闭（功能区「视图 → 图表」），本次导出没有图': 'The figure pane is hidden (View → Figures); this export will contain no figures',
   '逐条链路生成地理场图与链路视图（每条链路需重新执行一次网格扫描，链路较多时耗时增加）': 'Renders the geographic field and link view for every link (each re-runs a full grid sweep — slow with many links)',
   '卫星': 'Satellite', '频段': 'Band', '体制': 'Scheme', '计算方式': 'Calculation Mode',
-  '参数': 'Parameter', '数值': 'Value', '单位': 'Unit', '说明': 'Note',
+  '参数': 'Parameter', '数值': 'Value', '量纲': 'Dimension', '说明': 'Note',
   '计算失败': 'Calculation failed', '本条链路未计算成功，故无结果与图': 'This link did not compute successfully; no results or figures are available.',
   '图': 'Figure', '表': 'Table', '目标链路余量': 'Target link margin', '超发量': 'Overdrive',
   '求解方式': 'Solve Mode',
@@ -378,7 +378,7 @@ export const LB_REPORT_EN = {
   '定义': 'Definition', '计算式': 'Formula', '依据': 'Basis',
   '可用度构成': 'Availability Composition', '计入次数': 'Count',
   '考核周期': 'Assessment Period', '年平均': 'Annual mean', '最坏月': 'Worst month',
-  '单位显示': 'Unit Display', '锁定': 'Locked', '自适应': 'Adaptive',
+  '量纲显示': 'Dimension Display', '锁定': 'Locked', '自适应': 'Adaptive',
   '载波': 'Carrier', '速率': 'Rate', '符号速率': 'Symbol Rate', '带宽': 'Bandwidth',
   '仰角': 'Elevation', '斜距': 'Slant Range',
   '档位': 'Tier', '综合': 'Composite', '上行降雨衰减': 'Uplink rain attenuation', '下行降雨衰减': 'Downlink rain attenuation',
@@ -412,7 +412,7 @@ export function methodology(scheme, lang, used, rainTail = false) {
   const en = lang === 'en'
   const e2e = scheme.orbitType === 'E2E'
   // ★ ngso 只管「引擎是否走 §8 仰角统计 + SGP4 站星最差工况」——端到端不在其中：
-  //   它的几何是逐跳给定（手动）或逐跳解最差工况（自动），可用度是逐跳站址值连乘，
+  //   它的几何是逐段给定（手动）或逐段解最差工况（自动），可用度是各段可用度连乘，
   //   没有 §8 那套分箱加权。故 e2e 另立分支，只在参考文献那一组沿用轨道与时空基准。
   const ngso = scheme.orbitType === 'NGSO' || scheme.orbitType === 'REGEN'
   const regen = scheme.orbitType === 'REGEN'
@@ -428,25 +428,23 @@ export function methodology(scheme, lang, used, rainTail = false) {
   if (rainTail) put(['雨衰外推', '当单条路径或仰角箱的超越概率低于 0.001% 时，雨衰采用 Weibull 尾部估算，超出 ITU-R P.618-14 预测范围。闪烁及启用雨致 XPD 时的倾角离散度和冰晶修正系数取 0.001% 边界值。'],
     ['Rain extrapolation', 'For paths or elevation bins below 0.001% exceedance, rain attenuation is a Weibull tail estimate outside ITU-R P.618-14. Scintillation and, where enabled, the rain XPD canting and ice coefficients use the 0.001% boundary.'])
 
-  // 端到端是另一套算法（正向电平递推 + 再生节点切段），三窗那两句（弯管合成 / 再生单段）
+  // 端到端是另一套算法（正向电平递推 + 再生节点划分跳），三窗那两句（弯管合成 / 再生单段）
   // 都不是它做的事，故整条另写——方法学章节只许写引擎真正做了的。
   if (e2e) {
     put(['链路方程与级联',
-      '端到端链路按正向电平递推计算：自发信站功放输出起，沿节点链逐跳把增益与损耗加减下去，每一行均可由上一行手工推算。'
-      + '透明（弯管）节点只作变频放大转发，其上行与下行同属一段，段内 C/N 按功率倒数相加合成；'
-      + '再生（星上处理）节点与地面转接站解调重调，把链切成若干段，段与段之间载噪比不再传递。'
-      + '各段独立解调，端到端余量取各段余量的最小值（最弱段），链级门限与合成载噪比取同一段的那一份。'
-      + '多跳下不作反算：目标余量可由发信站功放、任一透明星回退、任一再生星 EIRP 分别去凑，反算欠定。'],
+      '相邻节点之间的传播路径为一段。端到端预算从发射端起逐段计入增益与损耗，正向递推信号电平。'
+      + '透明卫星只作变频和放大转发，上行段和下行段同属一跳。跳内各段的 C/N 按功率倒数相加合成。'
+      + '再生卫星和地面转接站解调后重新调制，从该节点开始下一跳。各跳独立解调，载噪比不跨跳累积。'
+      + '端到端余量取各跳余量的最小值，链级门限和合成载噪比也取自余量最小的一跳。'
+      + '多跳链路可通过调整发信站功放、透明转发器回退或再生卫星 EIRP 达到目标余量，因此无法由目标余量唯一确定这些参数。'],
     ['Link equation and cascade',
-      'The end-to-end chain is computed as a forward level recursion: starting from the transmit HPA output, gains and losses are '
-      + 'added and subtracted hop by hop along the node chain, so that every line can be re-derived by hand from the line above. '
-      + 'A transparent (bent-pipe) node only frequency-converts and amplifies, so its uplink and downlink belong to one segment and '
-      + 'their C/N values are combined by reciprocal power addition; a regenerative (on-board processing) node — or a ground relay — '
-      + 'demodulates and remodulates, cutting the chain into segments across which carrier-to-noise no longer propagates. '
-      + 'Each segment is demodulated independently, so the end-to-end margin is the minimum of the per-segment margins (the weakest '
-      + 'segment), and the chain-level threshold and combined ratio are taken from that same segment. No back-solving is performed: '
-      + 'with multiple hops a target margin could be met by the transmit HPA, by any transparent transponder back-off or by any '
-      + 'regenerative satellite EIRP, so the inverse problem is under-determined.'])
+      'A segment connects two adjacent nodes. The budget tracks the signal level forward from the transmitter, applying gains and losses segment by segment. '
+      + 'A transparent (bent-pipe) satellite only converts frequency and amplifies the signal, so its uplink and downlink segments form one hop. '
+      + 'Within a hop, the segment C/N values combine by reciprocal power addition. A regenerative satellite or ground relay demodulates and remodulates '
+      + 'the signal to start a new hop. Each hop is demodulated independently, so C/N does not carry over between hops. '
+      + 'The hop with the smallest margin determines the end-to-end margin, the chain-level threshold and the combined ratio. '
+      + 'In a multi-hop chain, the transmit HPA, transparent transponder back-off or regenerative satellite EIRP can each be adjusted to meet a target margin, '
+      + 'so the inverse problem has no unique solution.'])
   } else {
     put(['链路方程与级联',
     '链路预算按逐段功率级联计算，每一行均可由上一行手工推算：发射端由功放输出经回退、馈线损耗与发射天线增益得到 EIRP；'
@@ -464,11 +462,11 @@ export function methodology(scheme, lang, used, rainTail = false) {
 
   put(['干扰合成',
     '干扰按功率与热噪声一并合成为 C/(N+I)：计入邻道干扰 C/ACI、邻星干扰 C/ASI、交叉极化干扰 C/XPI、'
-    + '发射机高功放互调 C/IM 与转发器互调 C/IM 各项，各项以其载干比的功率倒数求和后与 C/N 合成。设备隔离度为工程输入。启用雨致 XPD 时，按当前降雨工况合成交叉极化干扰。标准档之间的概率点采用不大于目标超越率的最近公式档作为工程估计。'],
+    + '发射机高功放互调 C/IM 与转发器互调 C/IM 各项，各项以其载干比的功率倒数求和后与 C/N 合成。设备隔离度为工程输入。启用雨致 XPD 时，按当前降雨工况合成交叉极化干扰。标准档之间按超越概率的对数插值求 σ，使用当前概率的雨衰。仰角超过 60° 时仅对 XPD 的 Cθ 项采用 60° 边界值。这两种情况均标为工程估算。'],
   ['Interference aggregation',
     'Interference is aggregated with thermal noise into C/(N+I): adjacent-channel (C/ACI), adjacent-satellite (C/ASI), '
     + 'cross-polarisation (C/XPI), HPA intermodulation and transponder intermodulation contributions are summed as reciprocal '
-    + 'carrier-to-interference power ratios and then combined with C/N. Equipment isolation is an input. When enabled, rain XPD is applied to the rainy path. Probabilities between tabulated levels use the nearest lower exceedance percentage as an engineering estimate.'])
+    + 'carrier-to-interference power ratios and then combined with C/N. Equipment isolation is an input. When enabled, rain XPD is applied to the rainy path. Between tabulated levels, σ is interpolated in log probability using rain attenuation at the requested probability. Above 60°, only the XPD term Cθ uses its 60° value. Both cases are engineering estimates.'])
 
   put(['噪声温度合成',
     '接收系统噪声温度由天线噪声温度、接收机等效输入噪声温度与馈线损耗折算合成。天线噪声温度可取手工给定值（视为晴空值），也可按 ITU-R P.618-14 §3 '
@@ -485,36 +483,34 @@ export function methodology(scheme, lang, used, rainTail = false) {
 
   if (e2e) {
     put(['可用度与时延、误码的链级口径',
-      '传播余量按年时间百分比统计：给定链路可用度对应的超越时间百分比即雨衰预测的输入；降雨率取 ITU-R P.837-8 的 '
-      + '0.01% 超越降雨率（可按站址自动取值或手工指定）。链级系统可用度取各星地跳站址可用度与各星间跳指定可用度之积（各跳独立假设）；'
-      + '星间跳可用度默认 100%，可按各跳实际情况设置。地面转接站的上、下行同址同雨，独立相乘是保守包络。'
-      + '端到端误比特率取各段设计误比特率之和——各段独立解调、比特透传，误码一旦产生下游无法恢复。'
-      + '端到端时延 = 各跳传播时延（斜距 / 光速）之和 + 各再生类节点的处理时延之和。'],
+      '传播余量按年时间百分比统计。雨衰预测采用与指定链路可用度对应的超越时间百分比，降雨率取 ITU-R P.837-8 的 '
+      + '0.01% 超越降雨率（可按站址自动取值或手工指定）。假设各段相互独立，系统可用度为各星地段站址可用度与各星间段指定可用度之积。'
+      + '星间段可用度默认 100%，可逐段设置。地面转接站的上、下行同址同雨，独立相乘是保守包络。'
+      + '各跳独立解调并透传比特，低误比特率下以各跳设计误比特率之和近似端到端误比特率。'
+      + '端到端时延 = 各段传播时延（距离 / 光速）之和 + 各再生类节点的处理时延之和。'],
     ['Availability, delay and error-rate conventions for the chain',
-      'Propagation margins are stated as annual time percentages: the exceedance percentage corresponding to the required '
-      + 'availability is the input to the rain-attenuation prediction; rain rate is the 0.01 % exceedance value of ITU-R P.837-8 '
+      'Propagation margins use annual time percentages. The rain-attenuation prediction uses the exceedance percentage corresponding to the required '
+      + 'availability and the 0.01% exceedance rain rate from ITU-R P.837-8 '
       + '(taken automatically from the site coordinates or entered manually). Chain availability is the product of the site '
-      + 'availabilities of the Earth–space hops and the specified availabilities of the inter-satellite hops (hops assumed independent); '
-      + 'inter-satellite availability defaults to 100% and can be set for each hop. For a ground relay the uplink and downlink share one site and one rain cell, so the '
-      + 'independent product is a conservative envelope. The end-to-end bit error ratio is the sum of the per-segment design '
-      + 'values — each segment is demodulated independently and bits are passed through, so an error once made cannot be '
-      + 'recovered downstream. End-to-end delay is the sum of the per-hop propagation delays (slant range / c) plus the '
+      + 'availabilities of the Earth–space segments and the specified availabilities of the inter-satellite segments, assuming independent segments. '
+      + 'Inter-satellite availability defaults to 100% and can be set for each segment. For a ground relay the uplink and downlink share one site and one rain cell, so the '
+      + 'independent product is a conservative envelope. Each hop is demodulated independently and bits are passed through. At low error rates, '
+      + 'the sum of the per-hop design bit error ratios approximates the end-to-end bit error ratio. '
+      + 'End-to-end delay is the sum of the per-segment propagation delays (distance / c) plus the '
       + 'processing delay of every regenerative node.'])
 
     put(['几何与轨道',
-      '逐跳几何有两档口径，由用户在功能区选定，报告写的是本次计算实际所用的那一档：'
-      + '手动档由各跳直接给定斜距与对卫星仰角（星间跳给星间距离）；自动最差档按各跳卫星自身的轨道解最差工况——'
+      '逐段几何可手动指定或自动求解最差工况。手动模式逐段给定星地斜距与对卫星仰角，星间段给定星间距离。'
+      + '自动模式依据各段涉及的卫星轨道求解最差工况。'
       + '静止轨道按定点经度与站址经纬度、海拔在 WGS-84 椭球上解算，非静止轨道由 NORAD 两行根数 / OMM 经 SGP4/SDP4 传播至 TEME 惯性系、'
-      + '取满足最低工作仰角的最大斜距，星间跳在地心固连系（ECEF）内取给定时窗内的最大互视距离。'
+      + '取满足最低工作仰角的最大斜距，星间段在地心固连系（ECEF）内取给定时窗内的最大互视距离。'
       + '站址一律取 WGS84 椭球坐标；斜距工具按「绕站一圈」求 WGS84 椭球上的最大值。'],
     ['Geometry and orbits',
-      'Per-hop geometry follows one of two conventions selected by the user; this report states the one actually used for this '
-      + 'computation. In manual mode the slant range and elevation of each hop (or the range of each inter-satellite hop) are '
-      + 'entered directly. In automatic worst-case mode each hop is solved from the orbit of its own satellite: geostationary '
-      + 'geometry on WGS-84 from orbital longitude, site coordinates and station height; non-geostationary orbits '
-      + 'propagated from NORAD two-line elements / OMM by SGP4/SDP4 into the TEME inertial frame, taking the maximum slant '
-      + 'range that still satisfies the minimum operating elevation; inter-satellite hops taken as the maximum mutually visible '
-      + 'range within the given horizon in the Earth-fixed (ECEF) frame. Facility positions always use WGS84 ellipsoidal '
+      'In manual mode, each Earth–space segment uses the specified slant range and elevation, and each inter-satellite segment uses the specified distance. '
+      + 'Automatic mode derives the worst-case geometry from the satellite orbits for each segment. Geostationary geometry uses the orbital longitude, '
+      + 'site coordinates and station height on WGS-84. For non-geostationary satellites, SGP4/SDP4 propagates NORAD two-line elements or OMM data '
+      + 'in the TEME inertial frame to find the maximum slant range that satisfies the minimum operating elevation. '
+      + 'Inter-satellite segments use the maximum mutually visible range within the given horizon in the Earth-fixed (ECEF) frame. Facility positions always use WGS84 ellipsoidal '
       + 'coordinates, and the slant-range tool takes the maximum over a full revolution about the site on the WGS84 ellipsoid.'])
   } else {
     put(['可用度与统计口径',
@@ -571,14 +567,14 @@ export function methodology(scheme, lang, used, rainTail = false) {
   }
 
   put(['数值口径',
-    '全篇数值不作合格性判定，仅给出计算结果与其单位；显示单位在同一指标内跨链路统一选档（如 W/mW/kW、kHz/MHz/GHz），'
-    + '级联算式行不作单位换算以保证逐行可手工验算。'],
+    '报告列出计算结果与量纲。同一指标在各链路采用相同的显示档位（如 W/mW/kW、kHz/MHz/GHz）。'
+    + '级联算式保留原始数值与量纲，便于逐行验算。'],
   ['Numerical conventions',
-    'No pass/fail judgement is made anywhere in this report; only computed values and their units are given. Display units are chosen '
-    + 'per quantity consistently across links (e.g. W/mW/kW, kHz/MHz/GHz); cascade rows are never unit-converted so that each line remains hand-checkable.'])
+    'The report lists calculated values and their dimensions. Each metric uses a common scale across links (e.g. W/mW/kW or kHz/MHz/GHz). '
+    + 'Cascade rows retain their original scale for line-by-line verification.'])
 
   // ② 引用建议书与标准（分组 + 具体用途）—— 一律从标准台账出（packages/core/data/standards.json，经 shared/stdLedger.js），
-  //    这里不再硬编码。只列本次计算实际用到的：传播组只在有星地跳时出，§8 只在 NGSO / 再生式写进 P.618 的用途；
+  //    这里不再硬编码。只列本次计算实际用到的：传播组只在有星地段时出，§8 只在 NGSO / 再生式写进 P.618 的用途；
   //    轨道组只在 NGSO / 再生式 / 端到端；体制组按各链路载波的标准取
   //    （DVB-S2 → EN 302 307-1 V1.4.1、DVB-S2X → -2 V1.4.1、RCS2、NR / NB-IoT 各自那几份）；P.2041-1 只在有机载终端时。
   const G = (zh, e) => (en ? e : zh)
@@ -616,7 +612,7 @@ export function labelBundle(lang) {
     sla: t('服务等级指标（SLA）'), slaTerm: t('条款'), slaBasis: t('计算依据'),
     slaSuggest: t('建议值'), slaAdopt: t('采用值'), slaParams: t('SLA 参数'),
     no: t('序号'), link: t('链路'), tx: t('发信站'), rx: t('收信站'),
-    param: t('参数'), value: t('数值'), unit: t('单位'), note: t('说明'),
+    param: t('参数'), value: t('数值'), unit: t('量纲'), note: t('说明'),
     title: t('名称'), docNo: t('编号'), org: t('编制单位'),
     classification: t('密级'),
     date: t('日期'), generated: t('生成时间'), appVersion: t('软件版本'),
@@ -639,7 +635,7 @@ export function labelBundle(lang) {
     slaDefinition: t('定义'), slaFormula: t('计算式'), slaSource: t('依据'),
     slaComposition: t('可用度构成'), slaSlots: t('计入次数'),
     period: t('考核周期'), periodYear: t('年平均'), periodMonth: t('最坏月'),
-    unitMode: t('单位显示'), unitLocked: t('锁定'), unitAdaptive: t('自适应'),
+    unitMode: t('量纲显示'), unitLocked: t('锁定'), unitAdaptive: t('自适应'),
     carrier: t('载波'), rate: t('速率'), modcod: 'MODCOD', symbolRate: t('符号速率'),
     bandwidth: t('带宽'), elevation: t('仰角'), slantRange: t('斜距'),
     tier: t('档位'), composite: t('综合'), rainUp: t('上行降雨衰减'), rainDown: t('下行降雨衰减'),
@@ -661,7 +657,7 @@ export function carrierStdLabel(form, opts, lang) {
   if (key.startsWith('usr:')) return (hit && hit.label) || key
   return en ? key : ((hit && hit.label) || key)
 }
-// 一条链路的载波身份（link.carrier）：stds 逐段一份（端到端再生节点之后可换体制；其余体制就一段）。
+// 一条链路的载波身份（link.carrier）：端到端逐跳一份（再生节点之后可换体制），其余体制一份。
 // keys = 同序的 dvbStandard 键（不随语言变），方法学 ② 据它判本份报告用到了哪几份体制标准（usedStandards）
 export function carrierIdentity(forms, opts, lang) {
   const list = Array.isArray(forms) ? forms : (forms ? [forms] : [])
@@ -672,7 +668,7 @@ export function carrierIdentity(forms, opts, lang) {
 }
 
 // 本份报告实际用到的载波体制与终端类型 —— 决定方法学 ② 列哪几份体制标准、要不要列 P.2041-1（见 shared/stdLedger.js）。
-//   载波：各链路 link.carrier.keys（端到端逐段）；一条链路都没带键 → 载波未知，体制一族按改前口径照列。
+//   载波：各链路 link.carrier.keys（端到端逐跳）；一条链路都没带键 → 载波未知，体制一族按改前口径照列。
 //   DVB-S2X 正常帧表里的 S2 遗留档门限出自 EN 302 307-1 表 13，故 S2X 正常帧连带列 -1。
 // 历史记录仅根据明确的终端类型标识，禁止由海拔、离地高度推断终端类型。
 const isAirborneOne = (d) => !!d && String(d.terminalTypeResult || '').toLowerCase() === 'airborne'

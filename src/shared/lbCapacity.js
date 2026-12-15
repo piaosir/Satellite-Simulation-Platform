@@ -33,6 +33,7 @@
 //   场景级 capParams.tp[组键] = { bwKHz?, pwKHz?, price? }：可用带宽 / 可用功率（kHz，与引擎出参同基准）、
 //          单价（万元/MHz/年）。组键见 capKeySat / capKeyMode / capKeyIsl。
 // 2026-11-14：弹窗与报告不再展示可用 / 剩余行；保留存量资源参数与计算，供占用率继续使用。
+import { numStrict } from './num.js'
 import { pickUnit } from './adaptUnits.js'
 import metrics from '../../packages/core/utils/budgetMetrics.js'
 
@@ -41,7 +42,7 @@ const N_MAX = 1000000
 
 const fin = (v) => {
   if (v === null || v === undefined || v === '') return NaN
-  const n = typeof v === 'number' ? v : parseFloat(v)
+  const n = numStrict(v)
   return Number.isFinite(n) ? n : NaN
 }
 

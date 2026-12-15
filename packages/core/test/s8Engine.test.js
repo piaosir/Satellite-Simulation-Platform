@@ -56,11 +56,14 @@ ok('开启：展示字段就位', dOn.uplinkS8ElevResult !== '' && dOn.downlinkS
 ok('FSL/斜距不变', dOn.uplinkFSLResult === dOff.uplinkFSLResult && dOn.slantRangeResult === dOff.slantRangeResult
   && dOn.downlinkFSLResult === dOff.downlinkFSLResult && dOn.elevationResult === dOff.elevationResult);
 
-// ④ 退化/出域路径：静默回退单仰角口径
+// ④ 退化/出域路径：无雨仍积分气体、云、闪烁，真正不可见保持诊断。
 const dNoRain = ngso.calculateLinkBudget(satParams, Object.assign({}, s8On, { rainRate: '0', rxRainRate: '0' }));
-ok('无雨时总损耗分位数超出可确定范围，不输出伪精确值', !dNoRain.success && /分位数/.test(dNoRain.message), dNoRain.message);
+ok('无雨仍有总衰减，§8 单独记录零雨衰', dNoRain.success && dNoRain.data.uplinkS8.applied &&
+  dNoRain.data.uplinkS8.ar.value === 0 && dNoRain.data.uplinkS8.at.value>0 &&
+  dNoRain.data.uplinkS8.at.value < dNoRain.data.uplinkS8.attenAtMinElev, dNoRain.message);
 const rLow = ngso.calculateLinkBudget(satParams, Object.assign({}, s8On, { uplinkAvailability: '90', rxDownlinkAvailability: '90' }));
-ok('可用度90%：式(66)仍适用', rLow.success && rLow.data.uplinkS8.applied === true && +rLow.data.uplinkRainAttenuation === 0);
+ok('可用度90%：式(66)不计雨项，独立雨衰留空', rLow.success && rLow.data.uplinkS8.applied === true &&
+  rLow.data.uplinkS8.ar.value === null && rLow.data.uplinkRainXpdStatus === 'clear' && rLow.data.uplinkS8.at.value>0);
 const rInvis = ngso.calculateLinkBudget(satParams, Object.assign({}, s8On, { latitude: '65', rxLatitude: '65', s8InclDeg: '0', s8OrbitAltKm: '550' }));
 ok('轨道对站不可见：返回诊断', !rInvis.success && /不可见/.test(rInvis.message));
 const dMiss = ngso.calculateLinkBudget(satParams, Object.assign({}, base, { s8Mode: '1', s8OrbitAltKm: '8000' })).data;

@@ -27,12 +27,12 @@
 // 各家导出件的取值还会有别的，卡死了就成了误拒。
 function readHead(L, at) {
   if (at + 1 >= L.length) return null
-  const ktype = parseInt(L[at].trim())
-  if (!Number.isFinite(ktype)) return null
+  const ktype = Number(L[at].trim().split(/\s+/)[0])
+  if (!L[at].trim() || !Number.isInteger(ktype)) return null
   const head = L[at + 1].trim().split(/\s+/).map(Number)
   if (head.length < 4 || !head.slice(0, 4).every(Number.isFinite)) return null
   const [nset, icomp, ncomp, igrid] = head
-  if (!(nset >= 1) || !(ncomp >= 1)) return null
+  if (!Number.isInteger(nset) || !Number.isInteger(ncomp) || nset < 1 || ncomp < 1) return null
   // 头之后至少要有：nset 行中心偏移 + 第一个 set 的两行边界/点数
   if (at + 2 + nset + 1 >= L.length) return null
   const b = L[at + 2 + nset].trim().split(/\s+/).map(Number)
@@ -62,19 +62,27 @@ export function parseGrd(text) {
   for (let s = 0; s < nset; s++) {
     const [XS, YS, XE, YE] = line(i++).trim().split(/\s+/).map(Number)
     const [NX, NY, KLIMIT] = line(i++).trim().split(/\s+/).map(Number)
-    if (!(NX >= 2) || !(NY >= 2)) throw new Error(`波束 ${s + 1} 的网格点数无效（NX=${NX}, NY=${NY}）`)
+    if (![XS, YS, XE, YE].every(Number.isFinite) || XS === XE || YS === YE) throw new Error(`波束 ${s + 1} 的网格边界无效`)
+    if (!Number.isInteger(NX) || !Number.isInteger(NY) || NX < 2 || NY < 2) throw new Error(`波束 ${s + 1} 的网格点数无效（NX=${NX}, NY=${NY}）`)
     const N = NX * NY
+    if (!Number.isSafeInteger(N)) throw new Error('方向图网格尺寸无效')
+    if ((KLIMIT === 1 ? NY : N) > L.length - i) throw new Error('文件提前结束，网格数据不完整')
     const P1 = new Float32Array(N), P2 = new Float32Array(N)   // 线性功率
     const c1re = new Float32Array(N), c1im = new Float32Array(N), c2re = new Float32Array(N), c2im = new Float32Array(N)   // 复振幅（最准确取值/AR 用）
     let peakLin = -Infinity, peakIdx = 0
     for (let row = 0; row < NY; row++) {
       let cs = 0, ce = NX
-      if (KLIMIT === 1) { const p = line(i++).trim().split(/\s+/).map(Number); cs = p[0] - 1; ce = cs + p[1] }
+      if (KLIMIT === 1) {
+        const p = line(i++).trim().split(/\s+/).map(Number)
+        cs = p[0] - 1; ce = cs + p[1]
+        if (!Number.isInteger(cs) || !Number.isInteger(ce) || ce < cs || (ce > cs && (cs < 0 || ce > NX))) throw new Error('网格行范围无效 · ' + i)
+      }
       for (let col = cs; col < ce; col++) {
         const r = line(i++).trim().split(/\s+/)
         const a = +r[0], b = +r[1], c = ncomp >= 2 ? +r[2] : 0, d = ncomp >= 2 ? +r[3] : 0
         const idx = row * NX + col
         const p1 = a * a + b * b, p2 = c * c + d * d
+        if (!Number.isFinite(Math.fround(p1)) || !Number.isFinite(Math.fround(p2))) throw new Error('方向图复场无效 · ' + i)
         P1[idx] = p1; P2[idx] = p2
         c1re[idx] = a; c1im[idx] = b; c2re[idx] = c; c2im[idx] = d
         if (p1 > peakLin) { peakLin = p1; peakIdx = idx }

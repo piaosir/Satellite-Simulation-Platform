@@ -5,8 +5,7 @@
 //      两条路都得经过同一个引擎、同一套轴写入语义，差一点就说明轴写歪了；
 //   ② 可行裕度与链路表「合格」判定同口径（设置余量方式看 100−占用，其余看余量）；
 //   ③ 算不出的格留 NaN（不是 0）——0 会被等值线当成真值，画出一条不存在的边界；
-//   ④ 站址平面上，卫星覆盖不到的格必须留白（地平线以下 / 方向图波束外），
-//      且接了方向图时卫星 EIRP·G/T 要逐格重采——否则等于把一个点的增益铺满全图。
+//   ④ 站址平面上，卫星不可见的格留白。波束外用无图缺省值，波束内逐格重采。
 const { sweepLink, sweepLink2D, MAX_CELLS } = require('../utils/linkSweep.js');
 
 let pass = 0, fail = 0;
@@ -183,7 +182,7 @@ const AX_RD = { key: 'rxAntennaDiameter', target: 'link', min: 1.2, max: 9.2 }; 
   ok('仰角门限抬高 → 覆盖圈收紧', hi.masked > on.masked, `10°→0°: ${on.masked}, 30°: ${hi.masked}`);
 }
 
-// ⑨ 方向图联动 + 波束外留白：注入一支「假天线」，只在星下点附近有增益
+// ⑨ 方向图联动 + 波束外回退：注入一支「假天线」，只在星下点附近有增益
 {
   const GEO_SAT = { lon: 110.5, lat: 0, alt: 35786 };
   const PLANE = {
@@ -205,7 +204,7 @@ const AX_RD = { key: 'rxAntennaDiameter', target: 'link', min: 1.2, max: 9.2 }; 
   };
   const r = sweepLink2D(PLANE, hooks);
   ok('方向图只采一次，整张网格一批过去', calls.length === 1 && calls[0].n === 13 * 11, JSON.stringify(calls));
-  ok('波束外的格留白', r.maskBeam > 0 && r.masked > 0, `maskBeam=${r.maskBeam} masked=${r.masked}`);
+  ok('波束外仍计算并返回提示', r.maskBeam === 0 && r.masked === 0 && r.fail === 0 && /超出波束覆盖/.test(r.message));
   ok('波束内的格照常算出', r.ok > 0, `ok=${r.ok}`);
   // 联动真的落到了卫星 G/T 上：拿一支「全场恒定 5 dB/K」的假天线跑，结果必须与
   // 「不接方向图、入参直接写 G_Ts=5」逐格相同——差一点就说明值写到了别的键上。
@@ -238,7 +237,8 @@ const AX_RD = { key: 'rxAntennaDiameter', target: 'link', min: 1.2, max: 9.2 }; 
   ok('波束内上行 C/N 随离轴角单调降', cnAt(6, 0) > cnAt(8, 0), `近 ${cnAt(6, 0).toFixed(2)} → 远 ${cnAt(8, 0).toFixed(2)} dB`);
   // 不给回调（如核心层单测直接调用）→ 只剩几何门，绝不静默把 pattern 当成有值
   const noHook = sweepLink2D(PLANE);
-  ok('无采样回调时退回纯几何门', noHook.maskBeam === 0 && noHook.ok > r.ok, `ok ${noHook.ok} > ${r.ok}`);
+  ok('无采样回调时退回纯几何门', noHook.maskBeam === 0 && noHook.ok === r.ok && /方向图不可用/.test(noHook.message));
+  ok('波束外卫星 G/T 等于未绑定时的缺省值', cnAt(0, 0) === noHook.series.uplinkCN[0]);
 }
 
 // ⑩ 非站址平面（如「发信站纬度 × 天线口径」）不套覆盖门：那不是一张地图，
@@ -326,7 +326,7 @@ const AX_RD = { key: 'rxAntennaDiameter', target: 'link', min: 1.2, max: 9.2 }; 
     ...LINK,
     longitude: String(LON), latitude: String(LAT), altitude: hSite, rainRate: rrSite, uplinkAvailability: '99.9',
     rxLongitude: String(LON), rxLatitude: String(LAT), rxAltitude: hSite, rxRainRate: rrSite, rxDownlinkAvailability: '99.99',
-    // NGSO / 再生式的站星几何由前端解算后注入，本模块不重解
+    // 本组按手动几何验证钉住工作点，不向 NGSO / 再生式传入虚拟 GEO 星位。
     elevation: '35', slantRange: '1500', rxElevation: '35', rxSlantRange: '1500'
   };
   // 刻意不传任何「钉不钉」的字段：钉住是算力层的恒定口径，调用方无从关掉
@@ -334,7 +334,7 @@ const AX_RD = { key: 'rxAntennaDiameter', target: 'link', min: 1.2, max: 9.2 }; 
     engine, satParams: SAT, linkParams: SITE, opt,
     x: { key: side === 'rx' ? 'rxLongitude' : 'longitude', target: 'link', min: LON - HALF, max: LON + HALF, steps: N },
     y: { key: side === 'rx' ? 'rxLatitude' : 'latitude', target: 'link', min: LAT - HALF, max: LAT + HALF, steps: N },
-    autoGeo: true, geo: { sat: { lon: 110.5, lat: 0, alt: 35786 }, minElev: {} }
+    autoGeo: true, geo: engine === 'geo' ? { sat: { lon: 110.5, lat: 0, alt: 35786 }, minElev: {} } : undefined
   });
   const solverOf = {
     geo: computeLinkMode, ngso: computeLinkModeNGSO,

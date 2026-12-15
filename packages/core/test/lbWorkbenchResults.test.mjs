@@ -1,7 +1,7 @@
 // 链路预算四窗的「结果口径」自测（2026-10-16 体检 #13 / #14）。运行：npm test -- lbWorkbenchResults
 //
 //   ① 详细预算整表复制（shared/lbWaterfallTsv.js，四窗一份）：多列段列头取段自带的 heads（工况对照「晴空 / 降雨」、
-//      端到端逐段汇总「C/(N+I) / 段余量」），缺省才是「上行 / 下行 / 合计」；空格保位（端到端那份曾把空串格滤掉，
+//      端到端逐跳汇总「C/(N+I) / 段余量」），缺省才是「上行 / 下行 / 合计」；空格保位（端到端那份曾把空串格滤掉，
 //      符号列空着或某侧没值时整行左移、与列头错位）；四窗都走这一份。
 //   ② 再生式报告「输入参数」清单（regen/regenModeScope.js 的 regenDigestParams）：按模块只交参与计算的字段——
 //      上行不印镜像的「收信站群」、带上「功放功率预设」；下行不印上行占位；星间不印「发 / 收」两座假站。
@@ -37,7 +37,7 @@ const SEGS = [
   { no: 1, title: '卫星与转发器', cols: 1, rows: [row({ label: '卫星饱和 EIRP', up: '46.00', unit: 'dBW' })] },
   { no: 2, title: '链路级联', cols: 3, rows: [row({ sign: '+', label: '自由空间损耗', up: '207.10', down: '205.60', total: '', unit: 'dB' })] },
   { no: 3, title: '工况对照', cols: 2, heads: ['晴空', '降雨'], rows: [row({ label: 'C/(N+I)', up: '18.20', down: '12.10', unit: 'dB' }), row({ label: '降雨衰减', down: '6.10', unit: 'dB' })] },
-  { no: 4, title: '逐段汇总', cols: 2, heads: ['C/(N+I)', 'Segment Margin'], rows: [row({ label: '段 1　A → B', up: '15.00', down: '3.20', unit: 'dB' })] },
+  { no: 4, title: '逐跳汇总', cols: 2, heads: ['C/(N+I)', 'Hop Margin'], rows: [row({ label: '跳 1　A → B', up: '15.00', down: '3.20', unit: 'dB' })] },
   { no: 5, title: '列头条数不对', cols: 2, heads: ['只有一个'], rows: [row({ label: 'x', up: '1', down: null, unit: undefined })] }
 ]
 const lines = waterfallTsv(SEGS, (s) => s).split('\n')
@@ -47,7 +47,7 @@ ok('单列段不出列头，行直接跟在段标题后', lines[1] === '\t卫星
 ok('三列段缺省列头：上行 / 下行 / 合计', lines[at('链路级联') + 1] === '\t\t上行\t下行\t合计\t', JSON.stringify(lines[at('链路级联') + 1]))
 ok('★ 工况对照段列头取 heads（晴空 / 降雨，不是上行 / 下行）', lines[at('工况对照') + 1] === '\t\t晴空\t降雨\t', JSON.stringify(lines[at('工况对照') + 1]))
 ok('★ 空格保位：只有降雨列有值的代价行不左移', lines[at('工况对照') + 3] === '\t降雨衰减\t\t6.10\tdB', JSON.stringify(lines[at('工况对照') + 3]))
-ok('★ 端到端逐段汇总列头取 heads', lines[at('逐段汇总') + 1] === '\t\tC/(N+I)\tSegment Margin\t', JSON.stringify(lines[at('逐段汇总') + 1]))
+ok('★ 端到端逐跳汇总列头取 heads', lines[at('逐跳汇总') + 1] === '\t\tC/(N+I)\tHop Margin\t', JSON.stringify(lines[at('逐跳汇总') + 1]))
 ok('heads 条数与列数对不上 → 退回缺省（同 WaterfallTable.headsOf）', lines[at('列头条数不对') + 1] === '\t\t上行\t下行\t', JSON.stringify(lines[at('列头条数不对') + 1]))
 ok('null / undefined 记空串（不印 null / undefined）', lines[at('列头条数不对') + 2] === '\tx\t1\t\t', JSON.stringify(lines[at('列头条数不对') + 2]))
 ok('每一行的格数 = 列头格数（多列段逐行对齐）', SEGS.every((s, i) => {
@@ -100,7 +100,10 @@ const valOf = (d, key, label) => (rowsOf(d, key).find((r) => r.label === label) 
   p.satParams.islHopDistance = 4200
   const params = { ...p, opt: { visibilityPct: null } }
   const full = buildInputDigest(RP.FIELD_GROUPS, params, 'zh')
-  ok('（对照）全量入参交出去会印出「发 / 收」两座假站', full.some((b) => b.key === 'uplink') && full.some((b) => b.key === 'downlink'), blockKeys(full))
+  ok('全量星间入参不再构造地面站占位', blockKeys(full) === 'carrier,isl', blockKeys(full))
+    const old = { ...params, linkParams: { ...p.linkParams, longitude: 110, rxLongitude: 112 } }
+    const legacy = buildInputDigest(RP.FIELD_GROUPS, regenDigestParams('isl', old), 'zh')
+    ok('旧星间配置的地面站占位仍由投影剔除', blockKeys(legacy) === 'carrier,isl', blockKeys(legacy))
   const d = buildInputDigest(RP.FIELD_GROUPS, regenDigestParams('isl', params), 'zh')
   ok('★ 星间：只出载波与星间链路群，不印两座假站', blockKeys(d) === 'carrier,isl', blockKeys(d))
   ok('星间：发射 EIRP / 接收 G/T 照出', has(d, 'isl', '发射 EIRP') && has(d, 'isl', '接收 G/T'))
@@ -381,9 +384,9 @@ const NGSO_SRC = read('src/ngso/NgsoLinkBudgetApp.vue'), REGEN_SRC = read('src/r
     stationEIRPResult: '50', carrierTotalCN: '20', hops: [{ distanceResult: '100' }, { distanceResult: '200' }] })
   ok('端到端 BER 科学计数正确用于公式', systemBerValue('2×10⁻⁷') === 2e-7 && systemBerValue('1e-9') === 1e-9)
   ok('系统字段池不泄露站、星或特定段参数', !('stationEIRPResult' in data) && !('carrierTotalCN' in data) && !E2E_RESULT_DEFS.some((d) => /EIRP|GT|CN|modcod/i.test(d.key)))
-  ok('全链路总距离逐跳相加', data.totalDistanceResult === 300)
+  ok('全链路总距离逐段相加', data.totalDistanceResult === 300)
   ok('距离汇总不暴露浮点尾数', e2eSystemResultData({ hops: [{ distanceResult: '.1' }, { distanceResult: '.2' }] }).totalDistanceResult === .3)
-  ok('缺失一跳距离不输出错误总和', e2eSystemResultData({ hops: [{ distanceResult: '100' }, {}] }).totalDistanceResult === null)
+  ok('缺失一段距离不输出错误总和', e2eSystemResultData({ hops: [{ distanceResult: '100' }, {}] }).totalDistanceResult === null)
   ok('处理时延已移出结果列与公式字段池', !E2E_RESULT_DEFS.some((d) => d.key === 'procDelayResult') && !('procDelayResult' in data))
   const reply = { systemAvailabilityResult: '99.00000', interruptionMinutes: '1.00', interruptionHours: '1.00', hops: [
     { index: 0, type: 'up', availabilityResult: '99.00000' },
@@ -404,7 +407,7 @@ const NGSO_SRC = read('src/ngso/NgsoLinkBudgetApp.vue'), REGEN_SRC = read('src/r
   const preciseChain = { hops: [{}, { availability: '99.999996' }, {}] }
   const precise = reconcileChainAvailability(preciseReply, preciseChain)
   ok('高精度星间输入不被五位回显抹成年中断零分钟', precise.interruptionMinutes === '0.02')
-  ok('引擎正确汇总不因逐跳显示舍入而被重算', precise.systemAvailabilityResult === preciseReply.systemAvailabilityResult && precise.interruptionHours === preciseReply.interruptionHours)
+  ok('引擎正确汇总不因逐段显示舍入而被重算', precise.systemAvailabilityResult === preciseReply.systemAvailabilityResult && precise.interruptionHours === preciseReply.interruptionHours)
   const preciseGround = reconcileChainAvailability(preciseReply, { hops: [{}, { availability: '100' }, {}] })
   ok('星地回显舍入时同样保留引擎中断时长', preciseGround.interruptionMinutes === '0.02')
   for (const type of ['isl', 'laser']) {

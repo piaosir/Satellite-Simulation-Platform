@@ -1,22 +1,39 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { budgetIndex, budgetLayout, searchBudget, searchRows } from '../shared/lbBudgetDetails.js'
+import { ngsoGeometryDetails } from '../ngso/geometryDetails.js'
+import { regenGeometryDetails } from '../regen/geometryDetails.js'
+import WaterfallTable from '../ngso/WaterfallTable.vue'
 import LbDetailTable from './LbDetailTable.vue'
+import LbAccessWindows from './LbAccessWindows.vue'
 import Icon from './Icon.vue'
+import TzPicker from './TzPicker.vue'
 
-const props = defineProps({ segments: Array, lang: String, orbitType: String })
+const props = defineProps({
+  segments: Array, lang: String, orbitType: String, geometry: Object, canLocate: Boolean, chartSegments: Array
+})
+const emit = defineEmits(['locate'])
+const tz = defineModel('tz', { default: 'utc' })
 // 单选由窗口保留查找状态，多选每行各有一份。
 const view = defineModel('view', { default: () => ({ tab: 'common', query: '' }) })
 const en = computed(() => props.lang === 'en')
-const model = computed(() => budgetLayout(props.segments, props.lang, props.orbitType))
-const index = computed(() => budgetIndex(props.segments, props.lang))
+const orbit = computed(() => {
+  if (!props.geometry) return []
+  if (props.orbitType === 'REGEN') return regenGeometryDetails(props.geometry, props.lang, tz.value)
+  return ngsoGeometryDetails(props.geometry, props.lang, tz.value)
+})
+const model = computed(() => budgetLayout(props.segments, props.lang, props.orbitType, orbit.value))
+const isChain = computed(() => model.value.type === 'chain')
+const index = computed(() => budgetIndex(props.segments, props.lang, orbit.value))
+const tabs = computed(() => props.chartSegments
+  ? model.value.tabs.filter(t => t.id === 'common' || t.id === 'orbit') : model.value.tabs)
 const searching = computed(() => !!view.value.query.trim())
 const matches = computed(() => searchRows(searchBudget(index.value, view.value.query), props.lang))
 const directional = computed(() => matches.value.some(hit => hit.directional))
 const withValue = computed(() => !directional.value || matches.value.some(hit => !hit.directional))
 const root = ref(null), input = ref(null)
 const placeholder = computed(() => en.value ? 'Find parameter' : '查找参数')
-const tab = computed(() => model.value.pages[view.value.tab] ? view.value.tab : 'common')
+const tab = computed(() => tabs.value.some(t => t.id === view.value.tab) ? view.value.tab : 'common')
 watch(model, m => {
   if (props.segments.length && !m.tabs.some(t => t.id === view.value.tab)) view.value = { ...view.value, tab: 'common' }
 })
@@ -75,13 +92,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="root" class="details" :class="{ english: en }" data-i18n-skip>
+  <div ref="root" class="details" :class="{ english: en, chain: isChain }" data-i18n-skip>
     <template v-if="segments.length">
-      <div class="blocks">
+      <div v-if="!chartSegments" class="blocks">
         <LbDetailTable v-for="(b, i) in model.head" :key="i" :block="b" compact />
       </div>
       <nav>
-        <button v-for="t in model.tabs" :key="t.id" type="button"
+        <button v-for="t in tabs" :key="t.id" type="button"
           :aria-pressed="!searching && t.id === tab" @click="select(t.id)">{{ t.label }}</button>
         <div class="finder" @click="input?.focus({ preventScroll: true })">
           <Icon name="search" :size="13" />
@@ -124,13 +141,22 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
+      <WaterfallTable v-else-if="tab === 'common' && chartSegments" :segments="chartSegments" pick="rest" :lang="lang" />
       <div v-else-if="tab === 'common'" class="blocks">
         <LbDetailTable v-for="(b, i) in model.common" :key="i" :block="b" compact />
       </div>
       <div v-else class="blocks">
         <div v-for="(group, i) in model.pages[tab]" :key="i" class="group">
-          <LbDetailTable v-for="(b, j) in group" :key="j" :block="b" />
+          <LbDetailTable v-for="(b, j) in group" :key="j" :block="b" :compact="isChain || tab === 'orbit'">
+            <div v-if="b.id === 'orbitAccess'" class="orbit-actions">
+              <button v-if="canLocate && b.locate" type="button" class="lb-mini"
+                :title="en ? 'Focus the satellite at t* and mark the search interval' : '聚焦 t* 时刻的卫星并标记搜索时窗'"
+                @click="emit('locate')"><Icon name="locate-fixed" :size="12" />{{ en ? 'Locate in main window' : '在主窗口定位' }}</button>
+              <TzPicker v-if="b.tzLabel" v-model="tz" :ms="b.refMs" align="right" class="lb-mini">{{ b.tzLabel }}</TzPicker>
+            </div>
+          </LbDetailTable>
         </div>
+        <LbAccessWindows v-if="tab === 'orbit' && orbitType === 'REGEN'" :geometry="geometry" :tz="tz" :lang="lang" />
       </div>
     </template>
   </div>
@@ -139,7 +165,10 @@ onBeforeUnmount(() => {
 <style scoped>
 .details { container: details / inline-size; color: var(--text); font-variant-numeric: tabular-nums; user-select: text; }
 .blocks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.08em 2.4em; align-items: start; }
-.group { display: grid; gap: 1em; min-width: 0; }
+.group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1em; min-width: 0; }
+.group:only-child { grid-column: 1/-1; }
+.orbit-actions { display: flex; flex-wrap: wrap; margin-left: auto; gap: .45em; align-items: center; }
+.orbit-actions .lb-mini { font-size: .95em; }
 nav { display: flex; flex-wrap: wrap; align-items: center; gap: .2em 1.8em; margin: .55em 0; border-bottom: 1px solid var(--lb-rule); }
 nav button {
   color: var(--text-muted); line-height: 1.5; padding: .25em 0; font-weight: 400; border: 0;
@@ -176,6 +205,9 @@ header span { flex-shrink: 0; }
 .values { grid-column: 3/-1; display: flex; gap: 0 1.25em; flex-wrap: wrap; }
 .result b { color: var(--text); font-weight: 400; }
 .result .bad { color: var(--danger); font-weight: 700; }
+@container details (max-width: 104em) {
+  .chain .blocks:has(.many) { grid-template-columns: minmax(0, 1fr); }
+}
 @container details (max-width: 61em) {
   .blocks { grid-template-columns: minmax(0, 1fr); }
   nav { column-gap: 1em; }

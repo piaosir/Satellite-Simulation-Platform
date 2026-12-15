@@ -50,7 +50,7 @@ export function createCoverageCapture({ sats, cache, pendingCfgs, liveOf, active
       const identity = { key, satName: sat.satName || folder, antName: name, satNo: si + 1, antNo: ai + 1 }
       if (!positions.has(folder)) positions.set(folder, copy(liveOf(sat)))
       const p = positions.get(folder)
-      if (!p || !Number.isFinite(p.lon) || !Number.isFinite(p.altKm) || !(p.altKm > 0)) throw new Error(byLang('卫星星历不可用', 'Satellite ephemeris unavailable'))
+      if (!p || !Number.isFinite(p.lon) || !Number.isFinite(p.lat) || Math.abs(p.lat)>90 || !Number.isFinite(p.altKm) || !(p.altKm > 0)) throw new Error(byLang('卫星星历不可用', 'Satellite ephemeris unavailable'))
       const entry = cache.get(key)
       const frozen = entry && { meta: copy({ ...entry.meta, grid: entry.meta.grid && stripGrid(entry.meta.grid) }), beams: entry.beams.map(stripBeam) }
       const stored = copy(entry ? activeSettings(key, entry.settings) : pendingCfgs.get(key))
@@ -64,7 +64,7 @@ export function createCoverageCapture({ sats, cache, pendingCfgs, liveOf, active
         const id = stored.boreSat
         if (!targets.has(id)) targets.set(id, id && hooks.getTargetEcef?.(id)?.slice())
         target = targets.get(id)
-        if (!target) throw new Error(byLang('目标卫星星历不可用', 'Target ephemeris unavailable'))
+        if (target?.length !== 3 || !target.every(Number.isFinite)) throw new Error(byLang('目标卫星星历不可用', 'Target ephemeris unavailable'))
       }
       return async signal => {
         if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')

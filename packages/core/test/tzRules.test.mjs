@@ -1,4 +1,4 @@
-// 时区规则表自测（src/viz/geo/tzRules.js + tzPosix.js，数据 src/viz/geo/tz/tzRules.json = tzdb 2026e）。运行：npm test
+// 时区规则表自测（src/viz/geo/tzRules.js + tzPosix.js，数据 src/viz/geo/tz/tzRules.json = tzdb 2026f）。运行：npm test
 // 任务书 docs/环境场时区显示任务书_2026-10-20.md §7.1。时刻一律 UTC 正午。
 //
 // 这一层回答「某时区在某时刻的偏移是多少」。会出错的地方：
@@ -28,7 +28,7 @@ setRules(RULES)
 
 // ==================== ① 规则表本身 ====================
 {
-  ok('① 版本 2026e', rulesVersion() === '2026e', rulesVersion())
+  ok('① 版本 2026f', rulesVersion() === '2026f', rulesVersion())
   ok('① 区数 ≥ 300', zoneCount() >= 300, String(zoneCount()))
   ok('① 区名不重复', new Set(RULES.zones).size === RULES.zones.length)
   ok('① 新疆不单列（Asia/Urumqi 已并入 Asia/Shanghai）', zoneIndex('Asia/Urumqi') < 0 && zoneIndex('Asia/Shanghai') >= 0)
@@ -64,6 +64,9 @@ const CIVIL = [
   ['America/Vancouver', '2026-12-01', -420, 'BC 永久 −7（tzdb 按 2026-11-01 建模）'],
   ['America/Edmonton', '2026-12-01', -360, '阿尔伯塔永久 −6'],
   ['America/Winnipeg', '2026-12-01', -300, '曼尼托巴永久 −5'],
+  ['America/Havana', '2026-11-01', -240, '古巴 2026 年 11 月不回拨'],
+  ['America/Havana', '2027-02-01', -240],
+  ['America/Havana', '2027-11-07', -300, '古巴恢复冬令时'],
   ['Africa/Casablanca', '2026-07-01', 60],
   ['Africa/Casablanca', '2026-10-01', 0, '摩洛哥 2026-09-20 回 +00'],
   ['America/Asuncion', '2025-07-01', -180, '巴拉圭永久 −3'],
@@ -96,6 +99,7 @@ for (const [z, d, exp, why] of CIVIL) {
 const STD = [
   ['Europe/Dublin', '2026-01-15', 0], ['Europe/Dublin', '2026-07-15', 0, '爱尔兰：rearguard 下全年标准时 0'],
   ['America/Vancouver', '2026-07-01', -480], ['America/Vancouver', '2026-12-01', -420, '改制后标准时就是 −7'],
+  ['America/Havana', '2026-12-01', -300, '古巴延长夏令时，标准时仍是 −5'],
   ['Africa/Casablanca', '2026-07-01', 0, '2018–2026 的 +01 算夏令时'],
   ['Antarctica/Troll', '2026-07-15', 0],
   ['Australia/Lord_Howe', '2026-01-15', 630]
@@ -160,8 +164,7 @@ for (const [z, d, exp, why] of STD) {
 
 // ==================== ⑥ 与 ICU 对拍（1970–2040，跃迁前后） ====================
 // 白名单：2024b 之后 tzdb 改过的时间窗（来源：tzdb NEWS）。只豁免窗内的不一致；窗外照样必须相等。
-//   任务书列的「巴拉圭、智利艾森、BC / 阿尔伯塔 / 西北地区 / 曼尼托巴、摩洛哥、西撒、摩尔多瓦」是前八条；
-//   实测另有四处历史更正落在 1970 年以后（后四条），一并列出。America/Coyhaique 是 2025b 新区，ICU 2024b 不认识，自然跳过。
+//   列入各地近年改制和 1970 年以后的历史更正。America/Coyhaique 是 2025b 新区，旧 ICU 不认识时跳过。
 const Y = (s) => Date.parse(s + 'T00:00:00Z')
 const WL = [
   ['America/Asuncion', Y('2024-10-01'), Infinity, '2025a 巴拉圭永久 −03'],
@@ -169,6 +172,7 @@ const WL = [
   ['America/Edmonton', Y('2026-11-01'), Infinity, '2026c 阿尔伯塔永久 −06'],
   ['America/Inuvik', Y('2026-11-01'), Infinity, '2026d 西北地区永久 −06'],
   ['America/Winnipeg', Y('2026-11-01'), Infinity, '2026e 曼尼托巴永久 −05'],
+  ['America/Havana', Date.parse('2026-11-01T05:00:00Z'), Date.parse('2027-03-14T05:00:00Z'), '2026f 古巴跨冬沿用夏令时'],
   ['Africa/Casablanca', Y('2026-09-20'), Infinity, '2026c 摩洛哥 2026-09-20 回 +00'],
   ['Africa/El_Aaiun', Y('2026-09-20'), Infinity, '2026c 西撒随摩洛哥'],
   ['Europe/Chisinau', Y('2022-01-01'), Infinity, '2026a 摩尔多瓦 2022 起按欧盟跃迁时刻（03:00 / 04:00）'],

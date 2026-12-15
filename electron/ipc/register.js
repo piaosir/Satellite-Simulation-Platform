@@ -784,8 +784,14 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
   })
   // 参数扫描（可视化「直角坐标系」的算力层）：整段区间在主进程一次跑完，
   // 一次往返带回全部可绘输出量，前端换纵轴变量无需重算（同 rain:sweep 的思路）
+  const sweepHooks = {
+    samplePattern(pat, points) {
+      if (!grd) throw new Error('方向图采样服务不可用')
+      return grd.sample({ file: pat.file, sat: pat.sat, cfg: pat.cfg, points, strict: true })
+    }
+  }
   ipcMain.handle('link:sweep', (_e, spec) => {
-    try { return core().sweepLink(spec || {}) }
+    try { return core().sweepLink(spec || {}, sweepHooks) }
     catch (err) { return { xs: [], series: {}, ok: 0, fail: 0, message: err.message || String(err) } }
   })
   // 二维参数扫描（设计空间图）：x×y 网格逐格重跑，回全部可绘输出量的场 + 连续可行裕度场。
@@ -794,12 +800,7 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
   // 地理场还带「覆盖门 + 方向图联动」（spec.geo）：逐格重采卫星天线增益要读 .grdbin，
   // 而核心层不碰 fs → 在这里把 GRD 取值服务注入进去（一次批量采完整张网格，不逐格往返）
   ipcMain.handle('link:sweep2D', (_e, spec) => {
-    const hooks = {
-      samplePattern: (pat, points) => (grd
-        ? grd.sample({ file: pat.file, sat: pat.sat, cfg: pat.cfg, points })
-        : points.map(() => null))
-    }
-    try { return core().sweepLink2D(spec || {}, hooks) }
+    try { return core().sweepLink2D(spec || {}, sweepHooks) }
     catch (err) { return { xs: [], ys: [], nx: 0, ny: 0, series: {}, feas: new Float64Array(0), ok: 0, fail: 0, masked: 0, message: err.message || String(err) } }
   })
   // SLA 可用度档位扫描：逐档把上下行设计可用度换成该档那一对，钉住当前工作点重算
@@ -903,7 +904,15 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
   // 默认站址（站址经纬度留空时引擎所用的那一组）的降雨率 / 海拔：留空站址行据此补 R0.01% / 海拔并作灰字占位
   ipcMain.handle('link:defaultSiteGeo', () => (core().defaultSiteGeo ? core().defaultSiteGeo('km') : null))
   // GRD 天线逐站取值（多波束最大 Parameter）：解析+采样在主进程，渲染端只收发 dB 数字
-  ipcMain.handle('link:grdSample', (_e, req) => (grd ? grd.sample(req || {}) : ((req && req.points) || []).map(() => null)))
+  ipcMain.handle('link:grdSample', (_e, req) => {
+    if (!req?.strict) return grd ? grd.sample(req || {}) : (req?.points || []).map(() => null)
+    if (!grd) throw new Error('方向图采样服务不可用')
+    // 旧站表常只写经纬度。预算和扫描均按该点地形入算，不能把空高度按海平面处理。
+    const { altitudeAt } = require('../../packages/core/utils/itu/propagation.js')
+    const points = (req.points || []).map(p => p.hKm == null && p.alt == null
+      ? { ...p, hKm: altitudeAt(null, p.lat, p.lon, 'km') } : p)
+    return grd.sample({ ...req, points })
+  })
   // GRD 天线概要（波束数/网格）：链路预算导入方向图后填「N 波束」，顺带预编译 .grdbin
   ipcMain.handle('link:grdMeta', (_e, file) => (grd ? grd.meta(file) : { ok: false, error: 'GRD 服务未加载' }))
   // 干扰分析：逐波束采样（少量站点）与 C/CCI 合成（整张场图，主进程内折成标量再回传）
@@ -1465,8 +1474,7 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
 
   // ── GRD 方向图 ──
   // 取值只经 grdSampler 的公开函数（loadBin / makeSampleCtx / sampleMaxCtx / peakDb），与 grd.sample、link:grdSample 同一条代码路径、同一口径
-  // （复场双三次、0.01 dB、存活波束取最大包络），只是上下文每次调用建一次而不是每个点建一次。.grdbin 由 grd.precompile 按需生成，
-  // 文件位置经 coverageGrd.exportSrc 解析（两个服务同一个 coverage-grd-imported 目录，main.js 构造时给的）。
+  // （复场双三次、0.01 dB、存活波束取最大包络）。复用主进程 GRD 服务校验过源文件的数组。
   //   天线放在地心、视轴沿 ECEF +X：卫星取 {lon:0, lat:0, alt:−A}（赤道上 N = A，geodeticToEcef 的 (A − A) 恰为 0），
   //   cfg 取 azel 档 boreAz = boreEl = 0 → 天线基底 x = ECEF +Y、y = ECEF +Z、z = ECEF +X，再按 yaw（3D 页「旋转 Rot」）绕视轴转 ——
   //   与 coverage.basisFromAxes 在「姿态 + 挂点」档对挂点系施加 Rot 的转法逐字相同。天线系方向 d = (a, b, c)（z = 视轴、y = up、x = y × z，
@@ -1474,33 +1482,23 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
   //   sampleBeamAt 由它还原出的方向与 d 相差 ≤ N·e²/H ≈ 4e−14 rad，高度 > 0 的空间目标也不走地平线闸。
   const GRD_A = 6378.137                   // = grdSampler.js 的 A（WGS-84 长半轴）
   const GRD_FAR_KM = 1e15
-  const GRD_HOLD_MS = 120000               // 载入的 .grdbin 在这里留两分钟（连着改参数重算不必重读几十 MB）
   // 功率核对的两道门：网格内 (1/4π)∫G dΩ 落在 [0.2, 1.1] 才信文件电平是 dBi（方向性 / 增益）。
   //   > 1.1：比全空间方向性积分还大（留 0.4 dB 给求积误差），文件存的必是 EIRP 或带发射功率的电平；
   //   < 0.2：网格里连主瓣的能量都不到两成 —— 峰值归一（0 dB）或相对电平件（1/D₀ 量级）；
   //   两种都按「网格内功率 = 4π」重定标，即网格外不再有能量时的方向性（真值的上界，ΔT 只会偏大）。
   const GRD_POWER_LO = 0.2, GRD_POWER_HI = 1.1
-  let grdHeld = null, grdHeldTimer = null
+  const grdPowerCache = new WeakMap()
   function grdLoad(file) {
-    if (!grd || typeof grd.precompile !== 'function' || !coverageGrd || typeof coverageGrd.exportSrc !== 'function') throw codeErr('grd-bad', 'GRD 服务未加载')
-    let src
-    try { src = coverageGrd.exportSrc(file) } catch (e) {
+    if (typeof grd?.loadedOf !== 'function' || typeof coverageGrd?.exportSrc !== 'function') throw codeErr('grd-bad', 'GRD 服务未加载')
+    let loaded
+    try {
+      coverageGrd.exportSrc(file)
+      loaded = grd.loadedOf(file)
+    } catch (e) {
       throw codeErr(e && e.code === 'ENOENT' ? 'grd-missing' : 'grd-bad', e && e.code === 'ENOENT' ? `方向图文件 ${file} 不在了。` : `无法读取方向图：${(e && e.message) || e}`)
     }
-    const pc = grd.precompile(file)
-    if (!pc || !pc.ok) throw codeErr('grd-bad', `无法读取方向图：${(pc && pc.error) || '解析失败'}`)
-    const bin = src.path + '.grdbin'
-    let st
-    try { st = fs.statSync(bin) } catch (e) { throw codeErr('grd-bad', `无法读取方向图：${(e && e.message) || e}`) }
-    if (!(grdHeld && grdHeld.bin === bin && grdHeld.mtimeMs === st.mtimeMs)) {
-      grdHeld = null                         // 先放掉旧的再读新的（大件别两份同时占着）
-      const buf = fs.readFileSync(bin)
-      grdHeld = { bin, file, mtimeMs: st.mtimeMs, buf, loaded: grdSampler.loadBin(buf), power: null }
-    }
-    clearTimeout(grdHeldTimer)
-    grdHeldTimer = setTimeout(() => { grdHeld = null }, GRD_HOLD_MS)
-    if (grdHeldTimer.unref) grdHeldTimer.unref()
-    return grdHeld
+    if (!grdPowerCache.has(loaded)) grdPowerCache.set(loaded, { loaded, power: null })
+    return grdPowerCache.get(loaded)
   }
   // 网格节点 → 立体角密度 dΩ / (dX·dY)（uv 无量纲、其余网格按弧度）。只算视轴前半球（c > 0）—— 采样器也只取这半球
   // （grdSampler.invGridDir 在 c ≤ 0 返回 null）；θφ 网格（igrid 7）的负 θ 节点若镜像 (φ + 180°, −θ) 也在网格里就是同一方向，跳过。

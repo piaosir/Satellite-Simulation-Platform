@@ -245,7 +245,8 @@ function download(type) {
   const s = selection.value
   const config = [[t('参数','Parameter'),t('值','Value')], ['UTC',new Date(s.timeMs).toISOString()], [t('指标','Metric'),field.value], [t('模式','Mode'),modes.value[mode.value]],
     [t('门限','Threshold'),limit.value], ['km',d.path.km], ['N',d.x.length], ['Δ km',byStep.value ? spacing.value : null],
-    ['A km',pins.value[0]], ['B km',pins.value[1]], ...Object.entries(s.options)]
+    ['A km',pins.value[0]], ['B km',pins.value[1]], ...Object.entries(s.options),
+    ...s.failures.map(reason => [t('不可用','Unavailable'),reason])]
   if (mode.value === 'peak') config.push(['Az °',azimuth.value], ['ID',center.value?.id])
   const beams = [
     ['ID',t('波束','Beam'),'Pol','Δ dB','Path loss','Contour type'],

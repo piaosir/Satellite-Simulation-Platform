@@ -25,7 +25,7 @@
 import { classifyOrbit } from './orbitClass.js'
 
 const pure = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)))
-const isNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))
+const isNum = (v) => v !== null && v !== undefined && (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(Number(v))
 
 // ============================================================================
 // 小程序侧的默认值镜像

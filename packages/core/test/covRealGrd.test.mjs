@@ -10,17 +10,20 @@
 import assert from 'node:assert'
 import { readFileSync, existsSync } from 'node:fs'
 import { parseGrd } from '../../../src/viz/grd/parse.js'
-import { fieldDb, bandGeometry, buildEdgeRefine, peakRefDb, stitchLoops, antennaBasis, projectGrid, projectRefine } from '../../../src/viz/grd/coverage.js'
+import { fieldDb, bandGeometry, buildEdgeRefine, peakRefDb, stitchLoops, antennaBasis, projectGrid, projectRefine, sampleBeamAt } from '../../../src/viz/grd/coverage.js'
+import sampler from '../utils/grdSampler.js'
 import { geodeticToEcef, elevationDeg, isoElevationContourAt } from '../../../src/viz/wgs84.js'
 import { whittakerBeam } from '../../../src/viz/grd/whittaker.js'
 
 let pass = 0
 const ok = (c, m) => { assert.ok(c, m); pass++ }
-const IMP = 'C:/Users/85256/AppData/Roaming/satellite-sim-platform/coverage-grd-imported/'
+const IMP = process.env.SATSIM_GRD_FIXTURES ? process.env.SATSIM_GRD_FIXTURES+'/' : 'C:/Users/85256/AppData/Roaming/satellite-sim-platform/coverage-grd-imported/'
 const FILES = [
   { tag: 'CS-6C 单波束', name: 'CS-6C-DB100V-EIRP-4.1_84-CRHR4__011BT13BCDVP00-EIRP_-x-Payload.grd', set: 0, rels: [-1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12] },
   { tag: '300_X02G', name: '300_X02G_EIRP.grd', set: 0, rels: [-1, -2, -3, -4, -6, -8, -10, -12] },
-  { tag: 'CS26GT HTS', name: 'CS26GT_OK1_.grd', set: 0, rels: [-1, -2, -3, -4, -6, -10, -15] }
+  { tag: 'CS-6C 3.715 GHz', name: 'CS-6C-DB100V-EIRP-3.715_93-CRHR4__001BT09BCDVP01-EIRP_-x-Payload.grd', set: 0, rels: [-1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12] },
+  { tag: '300_X02G 原始场', name: '300_X02G.grd', set: 0, rels: [-1, -2, -3, -4, -6, -8, -10, -12] },
+  ...[0, 1, 23, 46, 70, 93].map((set) => ({ tag: 'CS26GT HTS #' + (set + 1), name: 'CS26GT_OK1_.grd', set, rels: [-1, -2, -3, -4, -6, -10, -15] }))
 ]
 const have = FILES.filter((f) => existsSync(IMP + f.name))
 if (!have.length) { console.log('covRealGrd.test.mjs：本机无样例 GRD，整份跳过'); process.exit(0) }
@@ -52,9 +55,42 @@ function stitchFwdOnly(segs) {
   return loops
 }
 
+// 将真实复场分别送给渲染层和主进程，两端独立解析、建基底、采样，二进制只在内存创建。
+function compareSamples(text, { igrid, sets }) {
+  const loaded = sampler.loadBin(sampler.buildBin(text))
+  assert.equal(loaded.beams.length, sets.length)
+  const beams = sets.map(s => ({ ...s, grid: s }))
+  let count = 0, worst = 0
+  for (const alt of [550, 1200, 20200, 35786]) {
+    const basis = antennaBasis(130, 130, 0, 0, 0, alt)
+    for (const pol of ['RSS', 'P1', 'P2', 'P1/P2', 'P2/P1']) {
+      const cfg = { boreType: 'geo', boreLon: 130, boreLat: 0, pol, pathLoss: 'relative', gainOffset: 1.2 }
+      const ctx = sampler.makeSampleCtx(loaded, { lon: 130, lat: 0, alt }, cfg)
+      for (const [lon, lat, hKm] of [[130, 0, 0], [130.25, 0.05, -0.006648], [130.1, -0.2, 10]]) {
+        for (const [i, beam] of beams.entries()) {
+          const r = sampleBeamAt(beam, igrid, basis, lon, lat, { ...cfg, hNadir: alt, hKm })
+          const db = sampler.sampleBeamAt(ctx.beams[i], ctx.igrid, ctx.basis, lon, lat, ctx.par, hKm, true)
+          if (r === null || db === null) { assert.equal(db, r?.db ?? null); continue }
+          worst = Math.max(worst, Math.abs(r.db - db))
+          count++
+        }
+      }
+    }
+  }
+  console.log('  ⑥ 主进程和渲染层', beams.length, '束，有效点', count, '最大差值', worst, 'dB')
+  ok(count >= beams.length && worst <= 1e-8, '主进程和渲染层有效样本不足或误差超限')
+}
+
 // 一份文件 → 格坐标域的场（恒等投影：lon = 列号、lat = 行号，全可见）+ 档 + 细化表
+const selected = new Map()
 function loadCase(f) {
-  const g = parseGrd(readFileSync(IMP + f.name, 'utf8'))
+  if (!selected.has(f.name)) {
+    const text = readFileSync(IMP + f.name, 'utf8')
+    const { igrid, sets } = parseGrd(text)
+    compareSamples(text, { igrid, sets })
+    selected.set(f.name, { igrid, sets: Object.fromEntries(have.filter(x => x.name === f.name).map(x => [x.set, sets[x.set]])) })
+  }
+  const g = selected.get(f.name)
   const s = g.sets[f.set], NX = s.NX, NY = s.NY
   const beam = { P1: s.P1, P2: s.P2, c1re: s.c1re, c1im: s.c1im, c2re: s.c2re, c2im: s.c2im, grid: { XS: s.XS, YS: s.YS, XE: s.XE, YE: s.YE, NX, NY } }
   const field = fieldDb({ P1: s.P1, P2: s.P2, NX, NY }, null, { pol: 'RSS' })
@@ -73,19 +109,27 @@ function loadCase(f) {
   for (const f of have) {
     const c = loadCase(f)
     // 热区盒模拟真机上被地平 / 热区盒切断的开口链
-    const box = { r0: 20, r1: c.NY - 21, c0: 20, c1: c.NX - 21 }
-    const geo = bandGeometry(c.gridField, c.levels, false, box, null, 1, c.refine, null)
+    // CS26GT 的窄波束完全落在原 20 格边框内，另沿主瓣峰值横切、纵切以覆盖开口链。
+    const midR = Math.floor(c.field.maxIdx / c.NX), midC = c.field.maxIdx % c.NX
+    const full = { r0: 0, r1: c.NY - 1, c0: 0, c1: c.NX - 1 }
+    const boxes = [
+      { r0: 20, r1: c.NY - 21, c0: 20, c1: c.NX - 21 },
+      { ...full, r0: midR }, { ...full, r1: midR }, { ...full, c0: midC }, { ...full, c1: midC }
+    ]
     let fo = 0, ne = 0, lo = 0, ln = 0, op = 0
-    for (let k = 0; k < c.levels.length; k++) {
-      const segs = geo.lines[k]; if (!segs.length) continue
-      const deg = new Map(); for (const sg of segs) for (const p of sg) { const kk = key(p); deg.set(kk, (deg.get(kk) || 0) + 1) }
-      let e1 = 0, junc = 0; for (const d of deg.values()) { if (d === 1) e1++; if (d >= 3) junc++ }
-      const chains = stitchLoops(segs), closed = chains.filter(isClosed).length
-      if (!junc && chains.length !== closed + e1 / 2) bad++
-      if (!junc && chains.reduce((a, l) => a + l.length - 1, 0) !== segs.length) bad++
-      const old = stitchFwdOnly(segs)
-      fo += old.length; ne += chains.length; op += e1 / 2
-      lo += old.filter((l) => l.length >= 4).length; ln += chains.filter((l) => l.length >= 4).length
+    for (const box of boxes) {
+      const geo = bandGeometry(c.gridField, c.levels, false, box, null, 1, c.refine, null)
+      for (const segs of geo.lines) {
+        if (!segs.length) continue
+        const deg = new Map(); for (const sg of segs) for (const p of sg) { const kk = key(p); deg.set(kk, (deg.get(kk) || 0) + 1) }
+        let e1 = 0, junc = 0; for (const d of deg.values()) { if (d === 1) e1++; if (d >= 3) junc++ }
+        const chains = stitchLoops(segs), closed = chains.filter(isClosed).length
+        if (!junc && chains.length !== closed + e1 / 2) bad++
+        if (!junc && chains.reduce((a, l) => a + l.length - 1, 0) !== segs.length) bad++
+        const old = stitchFwdOnly(segs)
+        fo += old.length; ne += chains.length; op += e1 / 2
+        lo += old.filter((l) => l.length >= 4).length; ln += chains.filter((l) => l.length >= 4).length
+      }
     }
     console.log(`     ${f.tag}：开口链 ${op} | 老 ${fo} 段 / ${lo} 标签 → 新 ${ne} 链 / ${ln} 标签`)
     fwdAll += fo; newAll += ne; labOld += lo; labNew += ln; openAll += op

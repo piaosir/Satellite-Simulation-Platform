@@ -75,13 +75,16 @@ export function ephGroupsToLoad(groups, nodes, loaded) {
 //   · 关联星此刻解不出（星历里没有 / 点序列越出时段 / 池还没就绪）→ 不写 pos、记进 noEph：读的一侧据此知道它【仍是实时星、
 //     只是此刻没有星位】—— 回填指纹不从 'live' 翻成存盘快照（那一翻会把整列手改值冲掉），也不按存盘旧星位取值。
 //     单列一段而不是在 pos 里塞标记：NGSO / 再生式的 satTree 只认 pos，塞进去它会读出 NaN。
-export function grdLivePayload(sats, livePos) {
+export function grdLivePayload(sats, livePos, exact = false) {
   const pos = {}, noEph = []
   for (const s of sats || []) {
     if (!s || !(s.noradId || s.elements)) continue
-    const p = livePos(s)
-    if (p && Number.isFinite(p.lon)) pos[s.folder] = { lon: +p.lon.toFixed(4), lat: +(p.lat || 0).toFixed(4), altKm: +(p.altKm || 0).toFixed(1) }
-    else if (s.noradId) noEph.push(s.folder)
+    const p = livePos(s, true)
+    if (p && Number.isFinite(p.lon) && Number.isFinite(p.lat) && Math.abs(p.lat)<=90 && Number.isFinite(p.altKm) && p.altKm>0) {
+      // 计算链跨窗口传原始大地经纬高；兼容只取显示精度的旧调用方。
+      pos[s.folder] = exact ? { lon:p.lon, lat:p.lat, altKm:p.altKm }
+        : { lon: +p.lon.toFixed(4), lat: +p.lat.toFixed(4), altKm: +p.altKm.toFixed(1) }
+    } else noEph.push(s.folder)
   }
   return { pos, noEph }
 }

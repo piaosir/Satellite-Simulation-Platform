@@ -21,8 +21,8 @@ function reportSegments(segments, lang) {
   const en = lang === 'en', readings = new Map(), out = []
   for (const s of segments) {
     if (s.id === 'segments' && s.heads?.length === 3 && s.rows.some((r) => r.colUnits)) {
-      out.push({ ...s, unitHeading: en ? 'Rx / threshold units' : '实收 / 门限单位',
-        axisHeads: [s.heads[0], s.heads[1], en ? 'Margin' : '段余量'] })
+      out.push({ ...s, unitHeading: en ? 'Rx / threshold dimension' : '实收 / 门限量纲',
+        axisHeads: [s.heads[0], s.heads[1], en ? 'Hop margin' : '跳余量'] })
       continue
     }
     if (!['performance', 'satellite', 'geometry'].includes(s.id)) { out.push(s); continue }

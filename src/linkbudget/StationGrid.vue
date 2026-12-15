@@ -10,7 +10,8 @@ import { stationPasteRows } from '../shared/altitudeUnits.js'
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import Icon from '../components/Icon.vue'
 import LbResourceIcon from '../components/LbResourceIcon.vue'
-import { manualGeoValue } from '../shared/lbDefaultSite.js'
+import { markGrdEdit, isGrdCell } from '../linkbudget/grdBinding.js'
+import { importSiteHeight, manualGeoValue } from '../shared/lbDefaultSite.js'
 import { defaultsFor } from './params.js'
 import { toHalf, halfStr, numStrict } from '../shared/num.js'   // 数字列输入/粘贴归一全角→半角，避免全角减号令负数经纬度等被吞
 import { cityName, cityNameKeys } from '../shared/cityName.js'   // 城市名是数据、呈现层翻不到：英文界面下导入列表与写进站名的一律取英文名
@@ -19,7 +20,7 @@ import SitePicker from '../components/SitePicker.vue'
 import { byLang } from '../shared/i18n/lang.js'
 import CityPicker from '../components/CityPicker.vue'   // 导入站址对话框（与性能指标表「典型城市」同一份）
 import { pointFallbackName, stationFallbackName } from '../shared/markerNames.js'   // 无名标记兜底名（全平台一个口径）
-import { validateValue, invalidTitle } from '../shared/lbValidate.js'   // 数值格校验（与计算前预校验同一口径）：坏格标红 + 悬停范围
+import { validateValue, invalidTitle, limitWarning } from '../shared/lbValidate.js'
 import { sheetModel, exportSheets, importWorkbook, pickSheet, sheetToRecords, sheetToTsv, safeFileName, colLabel, sameNameKeys } from '../shared/gridXlsx.js'   // 表格 ⇄ Excel（与 ExcelGrid 系同一套）
 import { reportError } from '../shared/reportError.js'
 
@@ -58,6 +59,7 @@ const props = defineProps({
   groups: { type: Array, default: null },
   // 单元格附加 class 钩子 (field, row) => class：结果列按合格/超限着色等
   cellClass: { type: Function, default: null },
+  cellWarning: { type: Function, default: null },
   showImport: { type: Boolean, default: true },        // 导入城市库/点标记/地球站/航迹——纯地理点导入；星间链路（星→星，无经纬度）表关掉
   singleSite: Boolean,                                // 每行一个站址，首项填当前行，其余插入新行
   // 单元格「第二行小字」钩子 (field, row) => string|null：在单元格值下方渲染一行只读小字
@@ -123,7 +125,8 @@ const badMap = computed(() => {
   }
   return m
 })
-const badTitle = (s, f) => { const row = badMap.value.get(s); return (row && row.get(f.key)) || '' }
+const warningOf = (s, f) => limitWarning(f, s[f.key], s) || props.cellWarning?.(f, s) || ''
+const badTitle = (s, f) => badMap.value.get(s)?.get(f.key) || warningOf(s, f)
 // 列组表头：按可见字段的 f.group 相邻归并成跨列头（组标签取 groups prop）
 const headerGroups = computed(() => {
   if (!props.groups || !props.groups.length) return null
@@ -913,6 +916,7 @@ function onFillDown(e) {
 }
 // 把选区(r0..r1 × cols)按行循环向下填到 toR（只读列跳过）；并把选区扩展到填充范围。
 // cols 是**按显示序**的列下标数组（钉住的列被提到最左，遍历次序必须与屏幕一致）。
+const editPattern = (row, key) => { if (props.gridId === 'lb.links') markGrdEdit(row, key) }
 function fillDownTo(r0_, r1_, cols, toR) {
   const lo = r1_ + 1, hi = toR
   if (hi < lo || !cols.length) return
@@ -933,6 +937,7 @@ function fillDownTo(r0_, r1_, cols, toR) {
       else if (g) { if (row[f.key] !== v) coordKinds.add(g.kind); if (nonEmpty) keepCoord.add(f.key) }
       if (f.auto && nonEmpty) { filledAuto.add(f.key); manualGeoValue(row, f.key) }
       row[f.key] = v
+      editPattern(row, f.key)
     }
     applyCityForNames(row, nameKinds, keepCoord, coordKinds)
     if (props.autoGeo) for (const kind of coordKinds) props.autoGeo(row, filledAuto, kind)
@@ -974,6 +979,7 @@ function endEdit() {
     const { r, c } = editing.value
     const f = props.fields[c]
     const row = props.stations[r]
+    if (f && (editing.value.geoTyped || row[f.key] !== _editOrig)) editPattern(row, f.key)
     if (f?.auto && (editing.value.geoTyped || row[f.key] !== _editOrig)) manualGeoValue(row, f.key)
     if (f && f.type === 'select') row[f.key] = normalizeFieldValue(f, row[f.key])
     const g = f && geoOfKey(f.key)
@@ -1046,7 +1052,7 @@ function onCapInput(e, r, c) {
   }
   beginCapEdit(r, c)
   // 数字列即时归一全角→半角（尤其全角减号－ U+FF0D），使存值恒为半角 → 经纬度/增益等负数不被 Number() 吞；文本列原样
-  if (editing.value && f.auto) editing.value.geoTyped = true
+  if (editing.value && (f.auto || isGrdCell(f.key))) editing.value.geoTyped = true
   if (editing.value) props.stations[r][f.key] = f.type === 'num' ? halfStr(e.target.value) : e.target.value
 }
 function onCapBlur() {
@@ -1198,6 +1204,7 @@ function clearSel() {
       if (f.auto) manualGeoValue(row, f.key)
       if (isLatLonKey(f.key)) changed.add(geoOfKey(f.key).kind)
       row[f.key] = ''
+      editPattern(row, f.key)
     }
     for (const kind of changed) props.autoGeo?.(row, undefined, kind)
   }
@@ -1242,6 +1249,7 @@ function writeCells(row, pairs) {
     else if (g) { if (row[f.key] !== v) coordKinds.add(g.kind); if (nonEmpty) keepCoord.add(f.key) }
     if (f.auto && nonEmpty) { givenAuto.add(f.key); manualGeoValue(row, f.key) }
     row[f.key] = v
+    editPattern(row, f.key)
   }
   applyCityForNames(row, nameKinds, keepCoord, coordKinds)
   if (props.autoGeo) for (const kind of coordKinds) props.autoGeo(row, givenAuto, kind)
@@ -1521,15 +1529,7 @@ function writeSite(row, g, item) {
   if (g.lat && 'lat' in item) row[g.lat] = clampLatLon(item.lat)
   const altKey = g.kind === 'rx' ? 'rxAltitude' : 'altitude'
   const hasHeight = Number.isFinite(item.altM) && props.fields.some(f => f.key === altKey)
-  if (props.singleSite && row._siteAltitude != null) {
-    // 同坐标也可能由飞行航点换回地面。只清除上次选址带入的高度，保留手填值。
-    if (row[altKey] === row._siteAltitude) row[altKey] = ''
-    delete row._siteAltitude
-  }
-  if (hasHeight) {
-    row[altKey] = String(item.altM / 1000)
-    if (props.singleSite) row._siteAltitude = row[altKey]
-  }
+  if (hasHeight) importSiteHeight(row, altKey, item.altM)
   if ('lon' in item || 'lat' in item) props.autoGeo?.(row, hasHeight ? new Set([altKey]) : undefined, g.kind)
   if (item.diaM != null || item.radome === true || item.pwrW != null) props.siteType?.(row, g.kind, item)
 }
@@ -1587,6 +1587,7 @@ function doBatch() {
     const coordChanged = isLatLonKey(batch.key) && s[batch.key] !== v
     if (batchField.value?.auto) manualGeoValue(s, batch.key)
     s[batch.key] = v
+    editPattern(s, batch.key)
     const cityHit = isNameKey && applyCityByName(s, bg)
     if ((coordChanged || cityHit) && props.autoGeo && bg) props.autoGeo(s, undefined, bg.kind)   // 批量设经纬度/站名同样联动重算降雨/海拔
   }
@@ -1799,7 +1800,8 @@ function clearColContents() {
                       :title="'到资源库编辑「' + displayValue(s, f) + '」的参数'"
                       @mousedown.left.stop.prevent @click.stop="editLibCell(i, c)"><Icon name="pencil" :size="12" /></button>
               <!-- 单元格第二行小字（只读）：链路表「地球站配置」下方挂实时 EIRP/G·T。导航态透明捕获框(inset:0)不遮它、编辑 select 时才盖住，均属预期 -->
-              <span v-if="cellSub && cellSub(f, s)" class="sg-sub">{{ cellSub(f, s) }}</span>
+              <span v-if="warningOf(s, f)" class="sg-sub sg-warning">{{ warningOf(s, f) }}</span>
+              <span v-else-if="cellSub && cellSub(f, s)" class="sg-sub">{{ cellSub(f, s) }}</span>
               <span v-if="isFillAnchor(i, c) && !isEditing(i, c)" class="sg-handle" title="拖动/双击向下填充" @mousedown.left.stop.prevent="onFillDown" @dblclick.stop="onFillDbl"></span>
             </td>
             <td v-if="roLabel" class="sg-ro mono sg-cell" :class="{ sel: inSel(i, fields.length), focus: isFocus(i, fields.length), fillp: inFill(i, fields.length) }"
@@ -2098,6 +2100,7 @@ function clearColContents() {
 .sg-ctx-ex { display: inline-flex; align-items: center; gap: 6px; }
 /* 坏数值格（st-bad 红字之外）：一圈细红框，聚焦外框（outline）照常压在上面 */
 .sg-cell.sg-inv { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 60%, transparent); }
+.sg-cell .sg-warning, .sg-cell.sg-inv .sg-cap.editing, .sg-cell.sg-inv .sg-v.ph { color: var(--danger); }
 
 /* select 单元格下拉指示 chevron：单击即开的热区，聚焦格内层级高于透明捕获框(.sg-cap z3) */
 /* top = 首行中线（.sg-v 上内距 2.5px + 半个 1.3 行高）减去自身半高 9px，随 --lb-fs 走；不写 translateY(-50%) 免掉逐格合成变换节点 */

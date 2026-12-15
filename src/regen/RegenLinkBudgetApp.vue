@@ -1,7 +1,7 @@
 <script setup>
 import WallTimeInput from '../components/WallTimeInput.vue'
 import { stateInKm } from '../shared/altitudeUnits.js'
-import { ref, shallowReactive, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
+import { ref, shallowReactive, reactive, computed, onMounted, onBeforeUnmount, nextTick, toRaw, watch } from 'vue'
 import { askConfirm, confirmState } from '../shared/ui/useConfirm.js'   // 确认框（全平台一份）
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ActivationLock from '../components/ActivationLock.vue'
@@ -9,7 +9,7 @@ import { reportInputParams } from '../shared/lbReport.js'
 import { FIELD_GROUPS, SAT_FIELDS, CARRIER_FIELDS, TX_FIELDS, RX_FIELDS, ISL_FIELDS, LASER_FIELDS, ES_FIELDS, ES_COMMON_FIELDS, ES_TX_FIELDS, ES_RX_FIELDS, defaultsFor, withFieldDefaults, buildRegenParams, buildRegenDownlinkParams, buildRegenIslParams, buildRegenLaserParams, eirpToPowerW } from './regenParams.js'
 import { hopSideOf, regenHopGeometry, regenHopDelay, regenDigestParams } from './regenModeScope.js'   // 上/下行单跳时延口径 · 报告输入清单按模块取字段
 import { stableStringify } from '../shared/configDirty.js'
-import { pf } from '../shared/num.js'   // 全角容错 parseFloat：手填圆轨道高度/倾角（经 sat 面板，不过 StationGrid 归一）也能吃全角数字
+import { pf, numStrict } from '../shared/num.js'   // 全角容错 parseFloat：手填圆轨道高度/倾角（经 sat 面板，不过 StationGrid 归一）也能吃全角数字
 import { s8LinkParams } from '../shared/s8Params.js'   // ITU-R P.618-14 §8 统计口径参数组装 + 适用性门控
 import { migrateLegacyEs } from '../shared/esMigrate.js'
 import { pickColumn, fmtScaled, fmtQty, fmtQtyParts } from '../shared/adaptUnits.js'
@@ -28,7 +28,7 @@ import { resolveRefId, LIB_WINDOWS, libCopyTargets, copyLibEntry, externalLibEnt
 import { createPreviewJob } from '../shared/lbPreview.js'   // 站表实时列（EIRP / G·T / 功放尾标）：输入一变逐行重算，「计算」优先
 import Icon from '../components/Icon.vue'
 import TzPicker from '../components/TzPicker.vue'
-import { tzParts, tzTag, normTzMode } from '../shared/tz.js'
+import { tzTag, normTzMode } from '../shared/tz.js'
 import ConfigTree from '../components/ConfigTree.vue'
 import ConfigTreeMenu from '../components/ConfigTreeMenu.vue'
 import { useConfigTree } from '../shared/useConfigTree.js'
@@ -72,7 +72,7 @@ import { suggestIslRangeKm } from '../e2e/e2eParams.js'   // 导入的星间行�
 import { importedLinkConfigName } from '../../packages/core/models/mapLinks.mjs'
 import { esStationType } from '../shared/lbStationType.js'   // 站带天线口径 / 天线罩 → 对号地球站库条目
 import { ngsoSatBandFacts, satelliteBand, satelliteBandLabel } from '../shared/lbSatBand.js'
-import { fillStationGeo, loadDefaultSiteGeo, withDefaultSite, defaultSiteValue, seedDefaultSite, isDefaultSiteSeed, TX_SITE, RX_SITE } from '../shared/lbDefaultSite.js'   // 站址留空 → R0.01% / 海拔按默认站址取
+import { importSiteHeight, fillStationGeo, waitForStationGeo, loadDefaultSiteGeo, withDefaultSite, defaultSiteValue, seedDefaultSite, isDefaultSiteSeed, TX_SITE, RX_SITE } from '../shared/lbDefaultSite.js'   // 站址留空 → R0.01% / 海拔按默认站址取
 import { validateRows } from '../shared/lbValidate.js'   // D6：计算前数值预校验（不是数 / 越出字段范围）
 import { useNotice } from '../shared/useNotice.js'
 import { reportError, reportPartial } from '../shared/reportError.js'
@@ -1298,9 +1298,6 @@ async function copyWaterfallTsv() {
   try { await navigator.clipboard.writeText(waterfallTsv(segments.value, lbDocT(reportLang.value))); toast('已复制详细预算（TSV）') }
   catch (e) { toast('复制失败') }
 }
-// 几何/访问窗口卡折叠（记忆）
-const geoFold = ref(localStorage.getItem('regen/geoFold') === '1')
-watch(geoFold, (v) => { try { localStorage.setItem('regen/geoFold', v ? '1' : '0') } catch (e) { /* ignore */ } })
 // Ctrl+Enter 全局快捷计算（算当前模块）
 function onGlobalKey(e) {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !computing.value) { e.preventDefault(); computeActive() }
@@ -1349,8 +1346,6 @@ function mergePlatformGeometry(d, geom) {
     d.maxPassDurationDownResult = fmtPass(w.up.maxPassMin)
   }
 }
-const g2 = (n, p = 2) => (n == null || !isFinite(n)) ? '—' : Number(n).toFixed(p)
-const gPass = (m) => (m == null || !isFinite(m)) ? '∞' : Number(m).toFixed(2)
 
 // —— 时标格式化（访问窗口 / 星间互视）——
 // 档位可调：本机 / UTC / UTC±N（口径与格式化在 shared/tz.js，选择器是 TzPicker）。
@@ -1358,7 +1353,7 @@ const gPass = (m) => (m == null || !isFinite(m)) ? '∞' : Number(m).toFixed(2)
 const TZ_KEY = 'regen/geo/tz'
 const tzMode = ref(normTzMode((() => { try { return localStorage.getItem(TZ_KEY) } catch (e) { return null } })(), 'utc'))
 watch(tzMode, (v) => { try { localStorage.setItem(TZ_KEY, String(v)) } catch (e) { /* ignore */ } })
-// 「起点 = 指定」的时刻框：按同一个时区档位显示与解释（换档不改所指的瞬间），角标同几何卡片。
+// 「起点 = 指定」的时刻框与几何页共用时区，换档不改所指的瞬间。
 // 草稿只在回车 / 失焦提交：datetime-local 每敲一键就发一次 input，年份段键到一半是 0002 —— 逐键提交会把公元 2 年落进场景。
 // 解析不出就丢掉草稿，框回到已存值。
 const t0Val = computed(() => t0InputValue(geoT0ISO.value, tzMode.value))
@@ -1368,22 +1363,6 @@ function t0Commit(ms) {
   const iso = new Date(ms).toISOString()
   if (iso) geoT0ISO.value = iso
 }
-const UTCG_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-// 角标：UTC→'UTCG'（对标 STK），其余档位→UTC±H(:MM)（本机档按几何时刻的实际偏移取，夏令时不会标错）
-const geoRefMs = computed(() => {
-  const iso = (islGeo.value && islGeo.value.worst && islGeo.value.worst.worstISO)
-    || (access.value && access.value.windows && access.value.windows.length && access.value.windows[0].startISO)
-  const t = iso ? new Date(iso).getTime() : NaN
-  return Number.isFinite(t) ? t : Date.now()
-})
-const tzSuffix = computed(() => (tzMode.value === 'utc' ? 'UTCG' : tzTag(tzMode.value, geoRefMs.value)))
-function fmtInstant(iso, mode) {
-  if (!iso) return '—'
-  const d = new Date(iso); if (isNaN(d.getTime())) return String(iso)
-  const t = tzParts(d.getTime(), mode), p = (n, w = 2) => String(n).padStart(w, '0')
-  return `${t.d} ${UTCG_MON[t.mo - 1]} ${t.y} ${p(t.h)}:${p(t.mi)}:${p(t.s)}`
-}
-function fmtDur(min) { if (min == null || !isFinite(min)) return '—'; return min >= 60 ? (min / 60).toFixed(2) + ' h' : min.toFixed(1) + ' min' }
 
 // ============ 容量汇总（功能区「导出 › 容量」→ LbCapDialog，纯逻辑在 shared/lbCapacity.js）============
 // 一组＝模块 × 卫星：上行占的是该星的上行频谱、下行占的是下行频谱，两份资源不在一本账上；星间按「发射星 → 接收星」
@@ -1523,7 +1502,7 @@ function refreshSlant() {
   for (const [rows, side] of [[txStations, MANUAL_TX], [rxStations, MANUAL_RX]]) {
     for (const r of rows) {
       const rec = slantSig[r._id] || (slantSig[r._id] = {})
-      const h = pf(satOfRow(r).form.orbitAltitude)
+      const h = pf(satOfRow(r)?.form?.orbitAltitude)
       const sig = `${r[side.latKey]}|${r[side.staAltKey]}|${r[side.eKey]}|${h || ''}`
       const changed = rec[side.dKey] !== undefined && rec[side.dKey] !== sig
       rec[side.dKey] = sig
@@ -1577,9 +1556,18 @@ const rowReadouts = computed(() => {
   const rows = rowsOf(linkMode.value)
   return resultRowIndices(rows, selectedRowIds.value, rowReadout.value?.rowId).map((i) => buildRowReadout(rows[i], i))
 })
+// 几何与过境窗口按本次计算的行快照配对。切换选区时保留同一行的几何对象。
+const budgetGeometryById = computed(() => {
+  const byId = new Map()
+  for (const { rowId, geom, access, islGeo, data, mode, txName, satName } of links.value) {
+    if (geom || access || islGeo) byId.set(rowId, { geom, access, islGeo, linkType: data?.linkType || mode, txName, satName })
+  }
+  return byId
+})
 const selectedBudgetRows = computed(() => rowReadouts.value.map((r) => {
   const link = readoutLinksById.value.get(r.rowId)
-  return { ...r, data: link?.data, effectiveInputs: link?.effectiveInputs, txName: link?.txName, rxName: link?.rxName }
+  return { ...r, data: link?.data, geom: budgetGeometryById.value.get(r.rowId) || null,
+    effectiveInputs: link?.effectiveInputs, txName: link?.txName, rxName: link?.rxName }
 }))
 
 // 「详细预算」节头那枚行号：由 sel 反算，与该节自己的摘要（站对名）同源。
@@ -1712,18 +1700,7 @@ const sweepUnavailable = computed(() => {
     ? 'Figures are unavailable for the laser ISL (its engine entry takes two arguments, unlike the 2-D sweep channel)'
     : '激光星间链路暂不支持出图（其引擎入口是两参形式，与二维扫描通道的调用约定不同）'
 })
-const geom = computed(() => (sel.value ? sel.value.geom : null))
-const access = computed(() => (sel.value ? sel.value.access : null))
-const islGeo = computed(() => (sel.value ? sel.value.islGeo : null))
-// 几何折叠小节的头部摘要（收拢态一眼可见关键量）
-const geoFoldSum = computed(() => {
-  const ig = islGeo.value
-  if (ig && ig.feasible) return `${ig.method} · 最差 ${Math.round(ig.worst.rangeKm)} km · 可见 ${(ig.visibility.visibleFrac * 100).toFixed(1)}%`
-  const g = geom.value
-  if (g && g.feasible) return g.method + (access.value && access.value.feasible ? ` · ${access.value.totalWindows} 次过境` : '')
-  if (g && !g.feasible) return '几何不可行：' + (g.reason || '')
-  return ''
-})
+const geom = computed(() => budgetGeometryById.value.get(sel.value?.rowId) || null)
 
 // ============ 计算（按模块：功能区「计算」算当前模块；导出报告前把别的模块补算齐）============
 // —— 计算前预校验（D6）——
@@ -1748,6 +1725,12 @@ function preValidate(fields, rows, rowNo = (i) => i + 1) {
 async function computeActive() { return computeModule(linkMode.value) }
 async function computeModule(mode) {
   if (!mode || !modules.value.includes(mode)) return
+  if (mode === 'uplink' || mode === 'downlink') {
+    await waitForStationGeo(rowsOf(mode))
+    // 新模块的首行和刚换过站的行可能尚在 300 ms 防抖期，先更新斜距再记录输入代次。
+    clearTimeout(_slantT)
+    if (satConfigs.length) refreshSlant()
+  }
   // 开算前先让已排队的「输入已变」监听跑完（点「计算」之前那一笔改动不算「期间」），再记该模块的输入代次
   await nextTick()
   genAtStart[mode] = inGenBy[mode] || 0
@@ -1832,7 +1815,7 @@ async function computeGround(mode) {
           if (!(geo && geo.feasible)) {
             out.push({ ti, rowId: st._id, txName: rxName, satName, data: null, margin: '—', error: (geo && geo.reason) || '轨道几何不可行', geom: geo, access: null }); continue
           }
-          regenHopGeometry(geo, side)   // 单站求解的 oneWayDelayMs 是上下两侧之和 → 改写成本跳（几何卡 / 回填 / 报告同读这一个数）
+          regenHopGeometry(geo, side)   // 单站求解的 oneWayDelayMs 是上下两侧之和 → 改写成本跳（几何页 / 回填 / 报告同读这一个数）
           applyPfdOrbit(satParams, linkParams, geo.elements)
           // 下行几何注入（单站：收=发，up/dn 同值）
           linkParams.pathAzimuth = linkParams.rxPathAzimuth = geo.worst.dn.azDeg
@@ -1844,7 +1827,7 @@ async function computeGround(mode) {
         }
         // 计算方式随该行所选载波：power = 按收信站实配 G/T 算余量；margin = 按载波系统余量反解所需 G/T
         const dopt = inp.opt
-        sweepStore[st._id] = { satParams, linkParams, opt: dopt }
+        sweepStore[st._id] = { satParams, linkParams, opt: dopt, geo: { minElev: { rx: stationGeo.minElevDeg } } }
         const r = await api.linkBudget.computeRegenDownlink(satParams, linkParams, { ...dopt, captureInputs: true })
         if (r && r.success) {
           const d = r.data
@@ -1887,7 +1870,7 @@ async function computeGround(mode) {
         Object.assign(linkParams, s8LinkParams(geo, { minElevUp: site.minElevation }))
         try { acc = await api.linkBudget.accessWindows({ orbit: orbitSpec, station: stationGeo, t0ISO, horizonHours: geoHorizonHours.value }) } catch (e) { acc = null }
       }
-      sweepStore[st._id] = { satParams, linkParams, opt: copt }
+      sweepStore[st._id] = { satParams, linkParams, opt: copt, geo: { minElev: { tx: stationGeo.minElevDeg } } }
       const r = await api.linkBudget.computeRegenUplink(satParams, linkParams, { ...copt, captureInputs: true })
       if (r && r.success) {
         const d = r.data
@@ -2017,8 +2000,10 @@ async function computeIsl(mode = 'isl') {
       if (r && r.success) {
         const d = r.data
         if (manual) mergeIslManualDistance(d, distKm); else mergeIslGeometry(d, geo)
-        const m = parseFloat(d.linkmargin)
-        out.push({ ti, rowId: link._id, txName, satName: rxName, islManual: manual, data: d, effectiveInputs: r.effectiveInputs, geom: null, islGeo: geo, access: null, margin: d.linkmargin, ok: !isNaN(m) && m >= 0, totalCN: d.carrierTotalCN, thresholdCN: d.thresholdCN, avail: d.systemAvailabilityResult })
+        // 微波星间接口的余量为原始数值。表格按三位小数显示，着色和后续计算仍读原值。
+        const m = d.exact?.linkmargin ?? numStrict(d.linkmargin)
+        if (Number.isFinite(m)) d.linkmargin = m.toFixed(3)
+        out.push({ ti, rowId: link._id, txName, satName: rxName, islManual: manual, data: d, effectiveInputs: r.effectiveInputs, geom: null, islGeo: geo, access: null, margin: d.linkmargin, ok: Number.isFinite(m) && m >= 0, totalCN: d.carrierTotalCN, thresholdCN: d.thresholdCN, avail: d.systemAvailabilityResult })
       } else {
         out.push({ ti, rowId: link._id, txName, satName: rxName, islManual: manual, data: null, margin: '—', error: (r && r.message) || '失败', geom: null, islGeo: geo, access: null })
       }
@@ -2174,22 +2159,20 @@ function onXlsxDone(e) {
   if (e.kind === 'export') toastFile('已导出 Excel', e.path || '')
   else if (e.kind === 'import') toast(`已导入 ${e.rows} 行`)
 }
-// 「卫星几何」卡的时刻：地面段＝典型时刻 t*，星间＝最差时刻 t*。主窗口时间轴拨过去、聚焦这颗星（星间取发射卫星），
-// 并在时间轴上标出 t* 与本次的搜索时窗（同 src + label 覆盖上一次的标记）
-async function locateGeomInMain(kind) {
-  const l = sel.value
-  if (!l) return
-  const row = rowsOf(linkMode.value).find((r) => r._id === l.rowId) || null
-  const g = kind === 'isl' ? islGeo.value : geom.value
-  if (!g || !g.search) return
-  const t = Date.parse(kind === 'isl' ? (g.worst && g.worst.worstISO) : g.search.typicalISO)
+// 地面段定位典型时刻，星间段定位最差时刻的发射卫星。不同模块的 rowId 可能相同。
+async function locateGeomInMain(doc) {
+  const l = readoutLinksById.value.get(doc?.rowId)
+  if (!l?.data || toRaw(doc?.data) !== toRaw(l.data)) return
+  const row = rowOfLink(l)
+  const g = l.islGeo || l.geom
+  if (!row || !g?.search || g.representative) return
+  const t = Date.parse(l.islGeo ? g.worst?.worstISO : g.search.typicalISO)
   if (!Number.isFinite(t)) return
+  const id = satIdentOf(l.islGeo ? resolveSatellite(row.txSatelliteId) : satOfRow(row))
   const s0 = Date.parse(g.search.t0ISO), hh = Number(g.search.horizonHours)
   if (Number.isFinite(s0) && hh > 0) await sceneCmd('markTime', { t0: s0, t1: s0 + hh * 3600000, label: '搜索时窗', src: 'regen' })
   await sceneCmd('markTime', { t0: t, label: 't*', src: 'regen' })
   await sceneCmd('seekClock', { tMs: t })
-  const sat = kind === 'isl' ? (row ? resolveSatellite(row.txSatelliteId) : null) : (row ? satOfRow(row) : curSat.value)
-  const id = satIdentOf(sat)
   if (id) await sceneCmd('focusSat', id)
 }
 
@@ -2389,7 +2372,7 @@ async function importChains(chains, newConfig) {
         const r = newStation(g.fields)
         r[g.name] = site.name || ''; r[g.lon] = String(site.lon); r[g.lat] = String(site.lat)
         const fixAlt = Number.isFinite(site.altM)   // 航迹代表点带实际高度：「海拔」列写它，autoGeo 只补降雨率
-        if (fixAlt) r[g.alt] = String(site.altM / 1000)
+        if (fixAlt) importSiteHeight(r, g.alt, site.altM)
         if (satLink.value) r.satelliteId = sat.id
         const ref = esRefForSite(site, esConfigs[0], sat, t === 'up')
         if (ref) r.stationId = ref.id
@@ -2422,7 +2405,7 @@ const STATE_KEY = 'regen/last'
 // ★ row.sla 是嵌套对象：从响应式行上浅拷出来的是 Vue 的 Proxy，结构化克隆过不了 ——
 // saveConfig 走 IPC 当场抛「保存失败」。applyRowSla 内部 normRowSla 现造纯对象，顺手落平。
 // row.cap（容量汇总的列入 / 载波数）同理：applyRowCap 现造纯对象
-const stripRow = (r) => { const o = {}; for (const k of Object.keys(r)) if (k === '_geoAuto' || !k.startsWith('_')) o[k] = r[k]; if (o.sla) applyRowSla(o, o.sla); if (o.cap) applyRowCap(o, o.cap); return o }
+const stripRow = (r) => { const o = {}; for (const k of Object.keys(r)) if (['_geoAuto', '_siteAltitude', '_rxSiteAltitude', '_grdOrigin'].includes(k) || !k.startsWith('_')) o[k] = r[k]; if (o.sla) applyRowSla(o, o.sla); if (o.cap) applyRowCap(o, o.cap); return o }
 function serializeState() {
   // v3 场景 = 装了哪些模块（有序）+ 各模块的链路行（站址/链路量 + 各列引用的库条目 id）+ 模式/时窗等计算策略。
   // 三库是全局资产（userData/library.json），不再随场景存副本。没装的模块那张表就是空的。
@@ -2533,11 +2516,11 @@ function applyState(st) {
         if (!r || r.opPoint === undefined) return r
         const { opPoint, ...rest } = r
         let w = ''
-        const v = parseFloat(opPoint)
-        if (isFinite(v)) {
+        const v = numStrict(opPoint)
+        if (Number.isFinite(v)) {
           const sat = resolveSatellite((r.satelliteId && satMap[r.satelliteId]) || '')
           const conv = wasEirp ? eirpToPowerW(v, r, sat ? sat.form : {}) : v
-          if (isFinite(conv) && conv > 0) w = String(Math.round(conv * 1000) / 1000)
+          if (Number.isFinite(conv) && conv > 0) w = String(Math.round(conv * 1000) / 1000)
         }
         return { ...rest, opPowerW: w }
       })
@@ -3319,166 +3302,22 @@ onMounted(async () => {
               <button class="lb-mini lb-mini-ico" :disabled="!links.length || selected <= 0" title="上一条" @click="stepDetail(-1)"><Icon name="chevron-up" :size="12" /></button>
               <button class="lb-mini lb-mini-ico" :disabled="!links.length || selected >= links.length - 1" title="下一条" @click="stepDetail(1)"><Icon name="chevron-down" :size="12" /></button>
             </template>
-            <LbMultiBudget v-if="selectedBudgetRows.length > 1 && !reportFigureCapture" :rows="selectedBudgetRows" :show-viz="showViz" :lang="reportLang" orbit-type="REGEN" :adaptive="unitAdaptive" />
+            <LbMultiBudget v-if="selectedBudgetRows.length > 1 && !reportFigureCapture" :rows="selectedBudgetRows" :show-viz="showViz" :lang="reportLang" orbit-type="REGEN" :adaptive="unitAdaptive"
+              v-model:tz="tzMode" :can-locate="!!sceneApi" @locate="locateGeomInMain($event)" />
             <div v-else-if="error" class="lb-err">{{ error }}</div>
             <div v-else-if="!links.length" class="lb-placeholder">尚无预算结果。</div>
             <div v-else-if="sel && sel.error" class="lb-err">链路 {{ pairLabel(sel) }} 计算失败：{{ sel.error }}</div>
             <div v-else-if="core" class="lbx-doc">
-
-            <!-- 几何/访问窗口：预算文档以瀑布为主角，几何收进可折叠小节（记忆展开态），头部常显摘要。
-                 手动几何（斜距/星间链路距离由表内给定）压根没有解算出来的几何 → 整节不出，不留空壳标题。 -->
-            <div v-if="islGeo || geom || access" class="lbx-fold">
-              <div class="lbx-fold-hd" :class="{ closed: geoFold }" @click="geoFold = !geoFold">
-                <span class="chev"><Icon name="chevron-down" :size="12" /></span>
-                <span>{{ linkMode === 'isl' || linkMode === 'laser' ? '星间几何 · 互视' : '站星几何 · 访问窗口' }}</span>
-                <span class="lbx-fold-sum">{{ geoFoldSum }}</span>
+              <div class="lbx-doc-main"><WaterfallTable :segments="segments" pick="cascade" :lang="reportLang" /></div>
+              <div v-if="showViz" class="lbx-doc-side"><LbVizPane ref="vizRef" :engine="sweepEngine" :params="selParams" :sweep2D="api ? api.linkBudget.sweep2D : null"
+                :output-defs="api ? api.linkBudget.outputDefs : null" :sweep-unavailable="sweepUnavailable" :link-scene="linkScene" :geo-link="selParams?.geo"
+                :show-geo="vizShowGeo" :geo-site="vizGeoSite" store-key="regen" :lang="reportLang" @exported="toastFile" /></div>
+              <div class="lbx-doc-ref">
+                <WaterfallTable v-if="showViz && !geom" :segments="chartSegments" pick="rest" :lang="reportLang" />
+                <LbBudgetDetails v-else :segments="segments" :lang="reportLang" orbit-type="REGEN" v-model:view="detailView"
+                  :chart-segments="showViz ? chartSegments : null" :geometry="geom" v-model:tz="tzMode"
+                  :can-locate="!!sceneApi" @locate="locateGeomInMain(sel)" />
               </div>
-              <div v-show="!geoFold" class="lbx-fold-bd">
-            <!-- 星间几何 + 互视可见度（两星微波 ISL，最差工况）-->
-            <div v-if="islGeo && islGeo.feasible" class="geo-card">
-              <div class="geo-top">
-                <div class="geo-title">
-                  <span class="geo-tt">星间几何（最差工况）</span>
-                  <span class="geo-badge" :title="islGeo.representative ? '手动圆轨道：几何示意' : '双 SGP4/SDP4 传播 + 地球临边遮挡'">{{ islGeo.method }}</span>
-                </div>
-                <button v-if="sceneApi && islGeo.worst.worstISO && !islGeo.representative" class="lb-mini geo-loc"
-                        title="主窗口时间轴拨到最差时刻 t* 并聚焦发射卫星；时间轴上标出 t* 与搜索时窗" @click="locateGeomInMain('isl')"><Icon name="locate-fixed" :size="12" />在主窗口定位</button>
-                <TzPicker v-model="tzMode" :ms="geoRefMs" align="right" class="geo-tz"
-                          title="时刻的时标时区：本机 / UTC / UTC±N">{{ tzSuffix }}</TzPicker>
-              </div>
-              <div class="geo-body">
-                <div v-if="islGeo.worst.worstISO && !islGeo.representative" class="geo-row"><span class="geo-l" title="所有几何量取自该物理瞬间（互视样本中星间距离最大 → 最差 FSL）">最差时刻 t*</span><span class="geo-v" style="white-space:normal">{{ fmtInstant(islGeo.worst.worstISO, tzMode) }}</span></div>
-                <div class="geo-row"><span class="geo-l">星间距离（最差）</span><span class="geo-v">{{ g2(islGeo.worst.rangeKm, 1) }}<i>km</i></span></div>
-                <div class="geo-row"><span class="geo-l">最近星间距离</span><span class="geo-v">{{ g2(islGeo.worst.minRangeKm, 1) }}<i>km</i></span></div>
-                <div class="geo-row"><span class="geo-l">发射/接收卫星高度</span><span class="geo-v">{{ g2(islGeo.worst.txAltKm, 1) }} / {{ g2(islGeo.worst.rxAltKm, 1) }}<i>km</i></span></div>
-                <div class="geo-row"><span class="geo-l">地心夹角</span><span class="geo-v">{{ g2(islGeo.worst.centralAngleDeg) }}<i>°</i></span></div>
-                <div class="geo-row"><span class="geo-l">LOS 掠地高度</span><span class="geo-v">{{ g2(islGeo.worst.grazAltKm, 1) }}<i>km</i></span></div>
-                <div class="geo-row"><span class="geo-l">单程链路时延</span><span class="geo-v">{{ g2(islGeo.worst.oneWayDelayMs, 3) }}<i>ms</i></span></div>
-                <div class="geo-row"><span class="geo-l" title="全搜索时窗内两星径向相对速度的峰值（决定最大多普勒）；轨道周期性复现量，与搜索起点无关，多次计算复现">最大距离变化率</span><span class="geo-v">{{ g2(islGeo.worst.rangeRateKmS, 4) }}<i>km/s</i></span></div>
-                <div v-if="linkMode === 'laser'" class="geo-row"><span class="geo-l">相干多普勒 Δf</span><span class="geo-v">±{{ g2(islGeo.worst.maxDopplerHz / 1e9, 3) }}<i>GHz</i></span></div>
-                <div v-else class="geo-row"><span class="geo-l">最大多普勒</span><span class="geo-v">±{{ g2(islGeo.worst.maxDopplerHz / 1000, 3) }}<i>kHz</i></span></div>
-
-                <div class="geo-sec">互视可见度<span class="geo-sec-x">LOS 须清过地表 + 大气余量 {{ islGeo.search.atmMarginKm }}km</span></div>
-                <div class="acc-sum">
-                  时窗 {{ islGeo.search.horizonHours }}h 内可见 <b>{{ (islGeo.visibility.visibleFrac * 100).toFixed(1) }}%</b> · 互视窗口 <b>{{ islGeo.visibility.totalWindows }}</b> 次 · 合计 <b>{{ fmtDur(islGeo.visibility.totalVisibleMin) }}</b>
-                  <span v-if="islGeo.representative" class="acc-note">（手动轨道·示意）</span>
-                </div>
-                <div v-if="islGeo.visibility.windows && islGeo.visibility.windows.length" class="acc-list">
-                  <div class="acc-hd"><span class="acc-c1">#</span><span class="acc-c2">开始（{{ tzSuffix }}）</span><span class="acc-c3">时长</span><span class="acc-c4">最大距离</span></div>
-                  <div v-for="(w, wi) in islGeo.visibility.windows" :key="wi" class="acc-row">
-                    <span class="acc-c1">{{ wi + 1 }}</span>
-                    <span class="acc-c2 mono">{{ fmtInstant(w.startISO, tzMode) }}<em v-if="w.clipped" class="acc-clip" title="窗口被搜索时窗边界截断">clip</em></span>
-                    <span class="acc-c3 mono">{{ fmtDur(w.durationMin) }}</span>
-                    <span class="acc-c4 mono">{{ g2(w.maxRangeKm, 0) }} km</span>
-                  </div>
-                </div>
-
-                <!-- 两星轨道与运动（合并入星间几何卡，发射 / 接收两列，NGSO 式分节）-->
-                <div class="geo-sec" v-if="islGeo.elements && (islGeo.elements.tx || islGeo.elements.rx)" title="发射 / 接收各一列">两星轨道与运动</div>
-                <div v-if="islGeo.elements && (islGeo.elements.tx || islGeo.elements.rx)" class="geo-2col">
-                  <div v-for="side in [{ k: 'tx', name: sel.txName, alt: islGeo.worst.txAltKm, spd: islGeo.worst.txSpeedKmS, gspd: islGeo.worst.txGroundSpeedKmS, el: islGeo.elements.tx }, { k: 'rx', name: sel.satName, alt: islGeo.worst.rxAltKm, spd: islGeo.worst.rxSpeedKmS, gspd: islGeo.worst.rxGroundSpeedKmS, el: islGeo.elements.rx }]" :key="side.k" class="geo-col">
-                    <div class="geo-col-hd" :class="side.k">{{ side.k === 'tx' ? '发射卫星' : '接收卫星' }}<em data-i18n-skip>{{ side.name }}</em></div>
-                    <template v-if="side.el">
-                      <div class="geo-sec">卫星运动</div>
-                      <div class="geo-row"><span class="geo-l">轨道速度<i>惯性系</i></span><span class="geo-v">{{ g2(side.spd, 3) }}<i>km/s</i></span></div>
-                      <div v-if="side.gspd != null" class="geo-row"><span class="geo-l">相对地面速度</span><span class="geo-v">{{ g2(side.gspd, 3) }}<i>km/s</i></span></div>
-                      <div class="geo-row"><span class="geo-l">卫星高度</span><span class="geo-v">{{ g2(side.alt, 1) }}<i>km</i></span></div>
-                      <div class="geo-sec">卫星轨道根数<span class="geo-sec-x">{{ side.el.satnum == null ? '虚拟圆轨道' : '历元' }}</span></div>
-                      <div class="geo-row"><span class="geo-l">半长轴 a</span><span class="geo-v">{{ g2(side.el.a, 3) }}<i>km</i></span></div>
-                      <div class="geo-row"><span class="geo-l">偏心率 e</span><span class="geo-v">{{ g2(side.el.e, 6) }}</span></div>
-                      <div class="geo-row"><span class="geo-l">倾角 i</span><span class="geo-v">{{ g2(side.el.iDeg, 4) }}<i>°</i></span></div>
-                      <div class="geo-row"><span class="geo-l">升交点赤经 Ω</span><span class="geo-v">{{ g2(side.el.raanDeg, 4) }}<i>°</i></span></div>
-                      <div class="geo-row"><span class="geo-l">近地点幅角 ω</span><span class="geo-v">{{ g2(side.el.argpDeg, 4) }}<i>°</i></span></div>
-                      <div class="geo-row"><span class="geo-l">平近点角 M</span><span class="geo-v">{{ g2(side.el.maDeg, 4) }}<i>°</i></span></div>
-                      <div class="geo-row"><span class="geo-l">平均运动 n</span><span class="geo-v">{{ g2(side.el.meanMotionRevDay, 6) }}<i>rev/day</i></span></div>
-                      <div class="geo-row"><span class="geo-l">轨道周期 T</span><span class="geo-v">{{ g2(side.el.periodMin, 3) }}<i>min</i></span></div>
-                      <div class="geo-row"><span class="geo-l">近/远地点高度</span><span class="geo-v">{{ g2(side.el.perigeeAltKm, 1) }} / {{ g2(side.el.apogeeAltKm, 1) }}<i>km</i></span></div>
-                      <div v-if="side.el.satnum" class="geo-row"><span class="geo-l">卫星编号 (NORAD)</span><span class="geo-v">{{ side.el.satnum }}</span></div>
-                    </template>
-                    <div v-else class="geo-col-na">静态几何（无轨道根数）</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- 访问窗口（满足最低仰角及以上的全部过境）-->
-            <div v-if="access" class="geo-card">
-              <div class="geo-top">
-                <div class="geo-title">
-                  <span class="geo-tt">访问窗口</span>
-                  <span class="geo-badge" :title="access.representative ? '手动圆轨道：过境节律/时长真实，绝对时刻仅示意' : '平台精确传播器 SGP4/SDP4'">{{ access.method }}{{ access.representative ? ' · 示意' : '' }}</span>
-                </div>
-                <TzPicker v-model="tzMode" :ms="geoRefMs" align="right" class="geo-tz"
-                          title="时刻的时标时区：本机 / UTC / UTC±N">{{ tzSuffix }}</TzPicker>
-              </div>
-              <div class="geo-body">
-                <div v-if="access.feasible" class="acc-sum">
-                  时窗 {{ (access.search && access.search.horizonHours) || geoHorizonHours }}h 内共 <b>{{ access.totalWindows }}</b> 次过境（≥最低仰角 {{ access.search && access.search.minElevDeg }}°）· 合计可视 <b>{{ fmtDur(access.totalDurationMin) }}</b>
-                  <span v-if="access.representative" class="acc-note">（手动轨道·时刻示意）</span>
-                </div>
-                <div v-else class="acc-none">{{ access.reason || '时窗内不可见' }}</div>
-                <div v-if="access.feasible && access.windows && access.windows.length" class="acc-list">
-                  <div class="acc-hd"><span class="acc-c1">#</span><span class="acc-c2">开始（{{ tzSuffix }}）</span><span class="acc-c3">时长</span><span class="acc-c4">峰值仰角</span></div>
-                  <div v-for="(w, wi) in access.windows" :key="wi" class="acc-row">
-                    <span class="acc-c1">{{ wi + 1 }}</span>
-                    <span class="acc-c2 mono">{{ fmtInstant(w.startISO, tzMode) }}<em v-if="w.clipped" class="acc-clip" title="窗口被搜索时窗边界截断">clip</em></span>
-                    <span class="acc-c3 mono">{{ fmtDur(w.durationMin) }}</span>
-                    <span class="acc-c4 mono">{{ g2(w.peakElevDeg, 1) }}°</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- 站星几何（最差工况）-->
-            <div v-if="geom && geom.feasible" class="geo-card">
-              <div class="geo-top">
-                <div class="geo-title">
-                  <span class="geo-tt">站星几何（最差工况）</span>
-                  <span class="geo-badge">{{ geom.method }}</span>
-                </div>
-                <button v-if="sceneApi && geom.search && geom.search.typicalISO" class="lb-mini geo-loc"
-                        title="主窗口时间轴拨到典型时刻 t* 并聚焦该卫星；时间轴上标出 t* 与搜索时窗" @click="locateGeomInMain('ground')"><Icon name="locate-fixed" :size="12" />在主窗口定位</button>
-              </div>
-              <div class="geo-body">
-                <div class="geo-row"><span class="geo-l">对卫星仰角</span><span class="geo-v">{{ g2(geom.worst.up.elevDeg) }}<i>°</i></span></div>
-                <div class="geo-row"><span class="geo-l">星地斜距</span><span class="geo-v">{{ g2(geom.worst.up.slantKm) }}<i>km</i></span></div>
-                <div class="geo-row"><span class="geo-l">卫星高度</span><span class="geo-v">{{ g2(geom.worst.up.altKm, 1) }}<i>km</i></span></div>
-                <div class="geo-row"><span class="geo-l">覆盖地心半角</span><span class="geo-v">{{ g2(geom.worst.up.coverageHalfAngleDeg) }}<i>°</i></span></div>
-                <div class="geo-row"><span class="geo-l">地面覆盖半径</span><span class="geo-v">{{ g2(geom.worst.up.coverageRadiusKm, 1) }}<i>km</i></span></div>
-                <div class="geo-row"><span class="geo-l">最大过境时长</span><span class="geo-v" :class="{ 'geo-inf': geom.worst.up.maxPassMin == null }">{{ gPass(geom.worst.up.maxPassMin) }}<i v-if="geom.worst.up.maxPassMin != null">min</i></span></div>
-                <div class="geo-row"><span class="geo-l">单程链路时延</span><span class="geo-v">{{ g2(geom.worst.oneWayDelayMs, 3) }}<i>ms</i></span></div>
-
-                <div class="geo-sec">卫星运动</div>
-                <div v-if="geom.worst.speedInertialKmS != null" class="geo-row"><span class="geo-l">轨道速度<i>惯性系</i></span><span class="geo-v">{{ g2(geom.worst.speedInertialKmS, 3) }}<i>km/s</i></span></div>
-                <div v-if="geom.worst.speedGroundRelKmS != null" class="geo-row"><span class="geo-l">相对地面速度<i v-if="geom.dopplerEstimate">估算</i></span><span class="geo-v">{{ g2(geom.worst.speedGroundRelKmS, 3) }}<i>km/s</i></span></div>
-                <div v-if="geom.worst.maxDopplerUpHz != null" class="geo-row"><span class="geo-l">上行多普勒<i v-if="geom.dopplerEstimate">估算</i></span><span class="geo-v">±{{ g2(geom.worst.maxDopplerUpHz / 1000, 3) }}<i>kHz</i></span></div>
-
-                <div class="geo-sec">卫星轨道根数<span class="geo-sec-x">{{ geom.elements && geom.elements.satnum == null ? '虚拟圆轨道' : '历元' }}</span></div>
-                <div class="geo-row"><span class="geo-l">半长轴 a</span><span class="geo-v">{{ g2(geom.elements.a, 3) }}<i>km</i></span></div>
-                <div class="geo-row"><span class="geo-l">偏心率 e</span><span class="geo-v">{{ g2(geom.elements.e, 6) }}</span></div>
-                <div class="geo-row"><span class="geo-l">倾角 i</span><span class="geo-v">{{ g2(geom.elements.iDeg, 4) }}<i>°</i></span></div>
-                <div class="geo-row"><span class="geo-l">升交点赤经 Ω</span><span class="geo-v">{{ g2(geom.elements.raanDeg, 4) }}<i>°</i></span></div>
-                <div class="geo-row"><span class="geo-l">近地点幅角 ω</span><span class="geo-v">{{ g2(geom.elements.argpDeg, 4) }}<i>°</i></span></div>
-                <div class="geo-row"><span class="geo-l">平近点角 M</span><span class="geo-v">{{ g2(geom.elements.maDeg, 4) }}<i>°</i></span></div>
-                <div class="geo-row"><span class="geo-l">平均运动 n</span><span class="geo-v">{{ g2(geom.elements.meanMotionRevDay, 6) }}<i>rev/day</i></span></div>
-                <div class="geo-row"><span class="geo-l">轨道周期 T</span><span class="geo-v">{{ g2(geom.elements.periodMin, 3) }}<i>min</i></span></div>
-                <div class="geo-row"><span class="geo-l">近地点 / 远地点高度</span><span class="geo-v">{{ g2(geom.elements.perigeeAltKm, 1) }} / {{ g2(geom.elements.apogeeAltKm, 1) }}<i>km</i></span></div>
-                <div v-if="geom.elements.satnum" class="geo-row"><span class="geo-l">卫星编号 (NORAD)</span><span class="geo-v">{{ geom.elements.satnum }}</span></div>
-              </div>
-            </div>
-            <div v-else-if="geom && !geom.feasible" class="geo-card geo-note">
-              几何提示：{{ geom.reason }}。
-            </div>
-              </div>
-            </div>
-
-            <!-- 文档区（样式见 styles/lbworkbench.css）：上排＝级联主表 ‖ 图表区，下排＝参考段整幅段带。
-                 三块在 DOM 里排在上面的几何折叠之后，靠 flex order 负值视觉提到文档最前。 -->
-            <div class="lbx-doc-main"><WaterfallTable :segments="segments" pick="cascade" :lang="reportLang" /></div>
-            <div v-if="showViz" class="lbx-doc-side"><LbVizPane ref="vizRef" :engine="sweepEngine" :params="selParams" :sweep2D="api ? api.linkBudget.sweep2D : null"
-              :output-defs="api ? api.linkBudget.outputDefs : null" :sweep-unavailable="sweepUnavailable" :link-scene="linkScene"
-              :show-geo="vizShowGeo" :geo-site="vizGeoSite" store-key="regen" :lang="reportLang" @exported="toastFile" /></div>
-            <div class="lbx-doc-ref"><WaterfallTable v-if="showViz" :segments="chartSegments" pick="rest" :lang="reportLang" /><LbBudgetDetails v-else :segments="segments" :lang="reportLang" orbit-type="REGEN" v-model:view="detailView" /></div>
             </div>
           </LbSection>
         </div>
@@ -3545,16 +3384,8 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.lb-shell {
-  /* 上行 / 下行 = lbPlotTheme.js 的 SERIES 蓝 / 赭（与链路视图、图表同一对，四窗一致） */
-  --up: #15619b; --dn: #b8571a;
-}
-html[data-theme='dark'] .lb-shell { --up: #4a8fc9; --dn: #d2792f; }
-
 /* 功能区「文件」组的刷新按钮：取数中图标旋转（按钮本体走公共 .lbr-big） */
 .lbr-big.spin .app-icon { animation: ui-spin .7s linear infinite; transform-origin: 50% 50%; }
-.geo-loc { flex: none; margin-left: auto; }
-
 
 .lb-placeholder { color: var(--text-faint); font-size: var(--fs-3); text-align: center; line-height: 1.7; }
 
@@ -3597,58 +3428,4 @@ html[data-theme='dark'] .lb-shell { --up: #4a8fc9; --dn: #d2792f; }
 .rlmode-empty-b { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: var(--fs-3); font-weight: 600; padding: 7px 12px; cursor: pointer; background: var(--bg); color: var(--text-muted); border: 1px dashed var(--border-strong); border-radius: var(--r-ctl); }
 .rlmode-empty-b svg { stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; fill: none; }
 .rlmode-empty-b:hover { color: var(--accent); border-color: var(--line-hover); }
-
-/* 链路表节内的说明条 */
-
-
-/* 核心指标（.core-*）三线式样式统一在 styles/lbworkbench.css（三 App 共用，此处不再重复定义） */
-
-/* 站星几何卡：三线语言（上下双线、题注行带栏目线、无底色），tx/rx 双列 */
-.geo-card { margin-bottom: 12px; border-top: 2px solid var(--lb-rule-strong); border-bottom: 2px solid var(--lb-rule-strong); }
-.geo-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 2px 4px; border-bottom: 1px solid var(--lb-rule); }
-.geo-title { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
-.geo-tt { font-size: calc(var(--lb-fs, 11px) + 1px); font-weight: 700; letter-spacing: var(--ls-tight); color: var(--text); }
-.geo-badge { flex: none; align-self: center; font-family: var(--font-mono); font-size: var(--fs-1); font-weight: 700; letter-spacing: var(--ls-tight); line-height: 1; padding: 2px 7px; border-radius: var(--r-ctl); background: var(--bg); color: var(--text-muted); border: 1px solid var(--border-strong); }
-/* 时区角标：一枚可点的档位标（点开是本机 / UTC / UTC±N 的列表，见 TzPicker） */
-.geo-tz { display: inline-flex; flex: none; align-items: center; padding: 3px 9px; border: 1px solid var(--border-strong); border-radius: var(--r-ctl); background: var(--bg); color: var(--text-muted); font-size: var(--fs-2); line-height: 1; font-variant-numeric: tabular-nums; }
-.geo-tz:hover, .geo-tz.open { color: var(--text); border-color: var(--line-hover); }
-.geo-body { padding: 2px 2px 6px; }
-.geo-2col { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; }
-.geo-col { min-width: 0; }
-.geo-col-hd { display: flex; align-items: baseline; gap: 6px; font-size: var(--lb-fs, 11px); font-weight: 700; padding: 3px 0 4px; border-bottom: 2px solid var(--border-strong); margin-bottom: 2px; }
-/* 星间发射 / 接收：与上行 / 下行同一对 SERIES 蓝 / 赭（--up / --dn），绿色只留给状态 */
-.geo-col-hd.tx { color: var(--up); border-bottom-color: var(--up); }
-.geo-col-hd.rx { color: var(--dn); border-bottom-color: var(--dn); }
-.geo-col-hd em { font-style: normal; font-weight: 500; font-size: calc(var(--lb-fs, 11px) - 1px); color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.geo-col-na { font-size: var(--lb-fs, 11px); color: var(--text-faint); padding: 10px 0; }
-.geo-col .geo-sec:first-of-type { border-top: none; padding-top: 3px; margin-top: 4px; }
-.geo-sec { display: flex; align-items: baseline; gap: 7px; font-size: calc(var(--lb-fs, 11px) - 1px); font-weight: 600; color: var(--accent); margin: 8px 0 3px; padding-top: 5px; border-top: 1px solid var(--lb-rule-soft); letter-spacing: var(--ls-tight); }
-.geo-sec-x { font-weight: 400; font-size: var(--fs-1); color: var(--text-faint); letter-spacing: var(--ls-tight); }
-.geo-row { display: grid; grid-template-columns: minmax(0, min(48%, calc(var(--lb-fs, 11px) * 13))) 1fr; align-items: baseline; gap: 12px; padding: 1.5px 0; }
-.geo-l { font-size: var(--lb-fs, 11px); color: var(--text-muted); min-width: 0; }
-.geo-l i { font-style: normal; font-size: var(--fs-1); color: var(--text-faint); margin-left: 4px; letter-spacing: var(--ls-tight); }
-.geo-v { font-size: var(--lb-fs, 11px); font-weight: 700; color: var(--text); text-align: left; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.geo-v i { font-style: normal; font-weight: 500; color: var(--text-faint); margin-left: 5px; }
-.geo-v.geo-inf { font-size: calc(var(--lb-fs, 11px) + 6px); line-height: 1; }
-.geo-v.danger { color: var(--danger); }
-/* 关键行：不再用底色填充，改细辅助线 + 加粗（三线语言） */
-.geo-row.hi { border-top: 1px solid var(--lb-rule-soft); }
-.geo-row.hi .geo-l { color: var(--text); font-weight: 600; }
-.geo-note { padding: 6px 2px; font-size: calc(var(--lb-fs, 11px) - 1px); color: var(--text-muted); line-height: 1.6; font-family: inherit; font-weight: 400; }
-
-/* 访问窗口列表：三线式（顶线/栏目线/底线，无竖线无底色） */
-.acc-sum { font-size: var(--lb-fs, 11px); color: var(--text-muted); line-height: 1.6; }
-.acc-sum b { color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
-.acc-note { color: var(--text-faint); font-size: calc(var(--lb-fs, 11px) - 1px); }
-.acc-none { font-size: var(--lb-fs, 11px); color: var(--warn); line-height: 1.6; }
-.acc-list { margin-top: 6px; border-top: 2px solid var(--lb-rule-strong); border-bottom: 2px solid var(--lb-rule-strong); }
-.acc-hd, .acc-row { display: grid; grid-template-columns: 26px 1fr 64px 62px; gap: 6px; align-items: baseline; padding: 1.5px 2px; font-size: var(--lb-fs, 11px); }
-.acc-hd { color: var(--text-muted); font-weight: 600; border-bottom: 1px solid var(--lb-rule); }
-.acc-row { color: var(--text-muted); }
-.acc-row:hover { background: var(--surface); }
-.acc-row .mono { font-family: var(--font-mono); }
-.acc-c1 { color: var(--text-faint); }
-.acc-c3, .acc-c4 { text-align: left; }
-.acc-clip { font-style: normal; font-size: var(--fs-1); color: var(--text-faint); margin-left: 5px; padding: 0 4px; border: 1px solid var(--border); border-radius: var(--r-ctl); }
-
 </style>

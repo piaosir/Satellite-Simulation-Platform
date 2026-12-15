@@ -6,7 +6,7 @@
 //     多跳下反算欠定，选择器本身就是错的；
 //   · 卫星库一份条目同时带「透明转发器组」与「再生组」，节点是透明还是再生由链上的节点类型定
 //     （链路条右键可切换），检查器只显示对应那组；行内可覆盖。
-//   · 几何全部手填：星地 hop 给斜距 km + 仰角°，星间 hop 给星间距离 km。留空即报错，不按轨道高度兜底。
+//   · 几何全部手填：星地段给斜距 km + 仰角°，星间段给星间距离 km。留空即报错，不按轨道高度兜底。
 //
 // 每个字段 target：'sat'/'link' 只用于三窗的引擎入参分流，本窗口不走那条路——链描述子由
 // buildChain() 直接按语义组装（见文件末），故此处字段声明只管 UI 渲染与默认值。
@@ -31,10 +31,10 @@ const val = (f, v) => (f.type === 'num' ? halfStr(v) : v)
 const pnum = (v) => { const n = parseFloat(halfStr(v)); return isFinite(n) ? n : null }
 
 // ============ 载波体制（不设库，参数直接下放到节点）============
-// 体制不是可复用的资产，它是「这条链的哪一段用什么」——故没有载波库，参数落在【段起点节点】上：
+// 体制不是可复用的资产，它是「这条链的哪一跳用什么」——故没有载波库，参数落在【跳起点节点】上：
 //   · 链首节点（源）＝这条业务的发起点，填完整一套（含信息速率）；
-//   · 下游段起点（再生节点）＝重新编码调制，建节点时默认整套照抄链首那份（「和第一跳一致」），之后各改各的；
-//   · ★ 信息速率全程不能动：只有链首那份算数，各段一律用它（守恒，见 buildChain）。
+//   · 下游跳起点（再生节点）＝重新编码调制，建节点时默认整套照抄链首那份（「和第一跳一致」），之后各改各的；
+//   · ★ 信息速率全程不能动：只有链首那份算数，各跳一律用它（守恒，见 buildChain）。
 export const CARRIER_FIELDS = [
   { key: 'infoRate', label: '信息比特率', unit: 'kbps', type: 'num', min: 0, minEx: true, def: '2048' },
   { key: 'modulation', label: '调制方式', type: 'select', options: ['BPSK', 'QPSK', '8PSK', '16APSK', '32APSK'], def: 'QPSK' },
@@ -58,16 +58,16 @@ export const defaultCarrier = () => ({
 
 // ============ 地球站库（一份配置 = 一种站型的收发射频参数）============
 // 一座站 = 一面天线：口径收发共用（side:'common'），效率按收发频段分设。
-// 频率 / 极化在 hop 上（一条链每一跳频率各异），干扰在卫星上——与平台既定归属一致。
+// 频率 / 极化在链路段上（一条链每一段频率各异），干扰在卫星上——与平台既定归属一致。
 export const ES_FIELDS = [
   { key: 'antennaDiameter', label: '天线口径', tip: '收发共用天线的物理口径', side: 'common', unit: 'm', type: 'num', min: 0.1, max: 50, def: '9.0' },
   { key: 'opPowerW', label: '功放功率预设', tip: '扣除功放输出回退前的发射功率', side: 'tx', hero: true, unit: 'W', type: 'num', min: 0, minEx: true, def: '120' },
-  { key: 'antennaEfficiency', label: '天线口径效率', side: 'tx', unit: '%', type: 'num', min: 0, minEx: true, max: 100, def: '65' },
+  { key: 'antennaEfficiency', label: '天线口径效率', side: 'tx', unit: '%', type: 'num', min: 0, minEx: true, softMax: 100, def: '65' },
   { key: 'paBackoff', label: '功放输出回退', side: 'tx', unit: 'dB', type: 'num', min: 0, def: '0' },
   { key: 'feederLoss', label: '发射馈线损耗', side: 'tx', unit: 'dB', type: 'num', min: 0, def: '3.5' },
   { key: 'uplinkPowerControl', label: '上行功率控制', tip: '上行功率控制 (Uplink Power Control)', side: 'tx', type: 'select', options: ['否', '是', '自定义'], def: '否' },
   { key: 'upcValue', label: '上行功率补偿量', tip: '上行功率控制的自定义补偿量', side: 'tx', unit: 'dB', type: 'num', def: '0' },
-  { key: 'rxAntennaEfficiency', label: '天线口径效率', side: 'rx', unit: '%', type: 'num', min: 0, minEx: true, max: 100, def: '68' },
+  { key: 'rxAntennaEfficiency', label: '天线口径效率', side: 'rx', unit: '%', type: 'num', min: 0, minEx: true, softMax: 100, def: '68' },
   { key: 'rxAntennaNoiseTempMode', label: '天线噪声温度模式', tip: '自动采用 ITU-R P.618-14 §3 晴空天空噪声温度，另计 25 K 地面拾取工程估值。自定义值以晴空为基准。', side: 'rx', type: 'select', options: ['自动', '自定义'], def: '自动' },
   { key: 'rxAntennaNoiseTemp', label: '天线噪声温度', tip: '接收天线输出端的晴空噪声温度', side: 'rx', unit: 'K', type: 'num', min: 0, def: '35' },
   { key: 'rxReceiverNoiseTemp', label: '接收机等效噪声温度', side: 'rx', tip: '折算至接收机输入端的等效噪声温度', unit: 'K', type: 'num', min: 0, def: '75' },
@@ -80,7 +80,7 @@ export const ES_RX_FIELDS = ES_FIELDS.filter((f) => f.side === 'rx')
 // ============ 卫星库（一份条目 = 一颗星，轨道 + 透明组 + 再生组 + 干扰八项）============
 // grp 标记供检查器按节点类型挑组显示：'id' 身份 / 'orbit' 轨道 / 'txp' 透明转发器 / 'regen' 再生 /
 // 'rx' 接收 / 'intfUp' 上行干扰 / 'intfDn' 下行干扰。
-// 轨道组只出现在资源库编辑器里（它是这颗星的属性，不是某一跳的），链上节点不可覆盖。
+// 轨道组只出现在资源库编辑器里（它是这颗星的属性，不是某一段的），链上节点不可覆盖。
 export const SAT_FIELDS = [
   { key: 'satelliteName', label: '卫星名称', type: 'text', def: 'Satellite', grp: 'id' },
   { key: 'orbitClass', label: '轨道类型', tip: 'GSO＝地球静止轨道（定点经度即可定几何）；NGSO＝非静止轨道（手填轨道高度/倾角，或从星历搜索一颗真星取轨道根数）', type: 'select', options: ['GSO', 'NGSO'], def: 'GSO', grp: 'orbit' },
@@ -126,7 +126,7 @@ export function normNgsoSat(ns) {
 //   · GSO —— 定点经度 → 赤道面上的静止星（snapshot 静止几何，与三窗 GEO 口径一致）；
 //   · NGSO 选星 —— 真实轨道根数（SGP4/SDP4）；
 //   · NGSO 手填 —— 圆轨道高度 + 倾角（闭式最差几何，无相位）。
-// 返回 null＝这颗星没有可用轨道，自动几何对涉及它的跳无解（由调用方报因，绝不兜底编数）。
+// 返回 null＝这颗星没有可用轨道，自动几何对涉及它的段无解（由调用方报因，绝不兜底编数）。
 // treeSats＝卫星树（ngso/satTree.js 的 sats）：选星的根数 spec 缺历元时按所选树节点的历元补（找不到节点按旧数据常量），
 // 不让主进程按计算那一刻编一个 —— 与 3D 页同一颗星同一时刻同一处。
 export function orbitSpecOf(cfg, treeSats) {
@@ -150,46 +150,46 @@ export const NODE_ES_FIELDS = [
   { key: 'latitude', label: '纬度', unit: '°N', type: 'num', min: -90, max: 90, def: '39.9042' },
   { key: 'altitude', label: '海拔高度', alias: ['海拔', 'Altitude', 'Tx station · Altitude'], tip: '相对于平均海平面的地球站高度', unit: 'km', type: 'num', def: '0' },
   { key: 'rainRate', label: '降雨率 R₀.₀₁', alias: ['R0.01%', 'Tx station · R0.01%'], tip: 'ITU-R P.837-8 平均年内超越 0.01% 时间的 1 分钟点降雨率', unit: 'mm/h', type: 'num', min: 0, def: '54' },
-  { key: 'availability', label: '年可用度', tip: '超过 99.999% 为雨衰外推估算，最高 99.99999%，100% 为晴空', alias: ['可用度', 'Availability'], unit: '%', type: 'num', min: 0, max: 100, def: '100' }   // 出厂 100%＝晴天（2026-09-16 用户拍板）
+  { key: 'availability', label: '年可用度', tip: '超过 99.999% 为雨衰外推估算，最高 99.99999%，100% 为晴空', alias: ['可用度', 'Availability'], unit: '%', type: 'num', min: 0, max: 100, availabilityAltitude: 'altitude', def: '100' }   // 出厂 100%＝晴天（2026-09-16 用户拍板）
 ]
-// 段起点电平的快调入口：功放功率可在【节点上】覆盖库条目（空＝跟随库）。
-// 只在该站作为段起点（发信站 / 地面转接站的上行侧）时有物理意义，检查器按此显示。
+// 跳起点电平的快调入口：功放功率可在【节点上】覆盖库条目（空＝跟随库）。
+// 只在该站作为跳起点（发信站 / 地面转接站的上行侧）时有物理意义，检查器按此显示。
 export const NODE_ES_TX_FIELDS = [
   { key: 'opPowerW', label: '功放功率', tip: '扣除功放输出回退前的发射功率', unit: 'W', type: 'num', min: 0, minEx: true, def: '' }
 ]
 
 // ============ 节点上的调制解调（再生节点＝解调器 + 编码调制器两个盒子）============
-// 收侧：按【上一段】体制解调，实际门限 = 理论门限 + 本节点解调器的实现损失。
-// 发侧：按【下一段】体制重新编码调制；信息速率默认穿过节点守恒，真要变（星上复用/分流、
+// 收侧：按【上一跳】体制解调，实际门限 = 理论门限 + 本节点解调器的实现损失。
+// 发侧：按【下一跳】体制重新编码调制；信息速率默认穿过节点守恒，真要变（星上复用/分流、
 //       槽位固定换高阶调制）就在这里给适配比，账面上看得见。
 export const NODE_DEMOD_FIELDS = [
   { key: 'demodLossDb', label: '解调实现损耗', tip: '同步、量化和滤波等非理想因素引起的解调门限增量', unit: 'dB', type: 'num', min: 0, def: '0' }
 ]
 // ============ hop 字段 ============
 export const HOP_GS_FIELDS = [
-  { key: 'frequency', label: '载波中心频率', unit: 'GHz', type: 'num', min: 0.1, max: 100, def: '14.25' },
+  { key: 'frequency', label: '载波中心频率', unit: 'GHz', type: 'num', min: 0.1, softMax: 100, def: '14.25' },
   { key: 'polarization', label: '极化方式', type: 'select', options: ['V', 'H', 'L', 'R'], def: 'V' },
   { key: 'tilt', label: '当地极化倾角', type: 'num', unit: '°', def: '', tip: '线极化相对当地水平面的倾角，留空时 GSO 按轨位换算' },
   { key: 'slantRange', label: '斜距', tip: '地球站与卫星之间的直线距离', unit: 'km', type: 'num', min: 0, minEx: true, def: '' },
   { key: 'elevation', label: '仰角', tip: '地球站至卫星视线相对于当地水平面的仰角', unit: '°', type: 'num', min: -90, max: 90, def: '25' },
   { key: 'miscLoss', label: '其他损耗', tip: '指向/极化/天线罩/接头等未单列损耗之综合（dB）', unit: 'dB', type: 'num', min: 0, def: '0.3' }
 ]
-// 星地跳的【侧向】默认频率/极化：上行一套、下行一套。频率与极化是有向量——改拓扑时新跳与
-// 来源跳方向相反（链首接卫星把上行跳变成下行跳这类），承接过来就是串味，此时取本侧默认。
+// 星地段的【侧向】默认频率/极化：上行一套、下行一套。频率与极化是有向量——改拓扑时新段与
+// 来源段方向相反（链首接卫星把上行段变成下行段这类），承接过来就是串味，此时取本侧默认。
 // 几何量（斜距/仰角/其他损耗）与方向无关，照旧承接。见 e2eChainEdit.js 的 reseedHop。
 export const GS_SIDE_DEFAULTS = {
   up: { frequency: '14.25', polarization: 'V' },
   down: { frequency: '12.50', polarization: 'H' }
 }
-const SPACE_AVAIL_FIELD = { key: 'availability', label: '星间链路可用度', tip: '在各跳独立假设下，系统可用度为各跳可用度之积', unit: '%', type: 'num', min: 0, max: 100, def: '100' }
+const SPACE_AVAIL_FIELD = { key: 'availability', label: '星间链路可用度', tip: '在各段独立假设下，系统可用度为各段可用度之积', unit: '%', type: 'num', min: 0, max: 100, def: '100' }
 export const HOP_ISL_FIELDS = [
   { ...SPACE_AVAIL_FIELD },
   { key: 'rangeKm', label: '星间链路距离', tip: '用于计算自由空间损耗的卫星间斜距', unit: 'km', type: 'num', min: 0, minEx: true, def: '' },
-  { key: 'frequency', label: '星间载波频率', alias: ['星间频率', 'ISL Frequency'], unit: 'GHz', type: 'num', min: 0.1, max: 100, def: '23' },
+  { key: 'frequency', label: '星间载波频率', alias: ['星间频率', 'ISL Frequency'], unit: 'GHz', type: 'num', min: 0.1, softMax: 100, def: '23' },
   { key: 'islEirp', label: '发射 EIRP', alias: ['发射EIRP', 'Tx EIRP'], tip: '接收卫星方向的发射等效全向辐射功率', unit: 'dBW', type: 'num', def: '45' },
   { key: 'islGT', label: '接收 G/T', alias: ['接收G/T', 'Rx G/T'], tip: '星间链路接收系统品质因数', unit: 'dB/K', type: 'num', def: '12' },
   // 星间干扰：与星地那四项不是同一个物理域（真空段无雨致去极化、无地面 ASI 路径），且随这条
-  // 链路的几何与频率复用而变，故聚合成一项挂在跳上（与 islEirp/islGT 同构），不挂卫星。
+  // 链路的几何与频率复用而变，故聚合成一项挂在段上（与 islEirp/islGT 同构），不挂卫星。
   { key: 'islCI', label: '星间 C/I', alias: ['星间C/I', 'ISL C/I'], tip: '星间载波功率与同频、邻道及交叉极化干扰总功率之比', unit: 'dB', type: 'num', def: '' },
   { key: 'miscLoss', label: '其他损耗', unit: 'dB', type: 'num', min: 0, def: '1' }
 ]
@@ -238,14 +238,14 @@ export const isSpaceHop = (t) => t === 'isl' || t === 'laser'
 
 // 这颗星【在这条链的这个位置上】真正入账的干扰项（检查器据此只显示生效的那几项）。
 // 逐条对齐引擎口径（见 utils/linkChain.js §干扰口径 A/B/C）：
-//   · 上行四项 —— 只在「接住一条星地上行」的那颗星上入账（进段星：透明走 bentPipeCI、
+//   · 上行四项 —— 只在「接住一条星地上行」的那颗星上入账（首颗卫星：透明走 bentPipeCI、
 //     再生走 directMergeIntfLinear，取的都是接收星那一份）；
-//   · 下行四项 —— 只在「发出一条星地下行」的那颗星上入账（出段星，同上两条路）；
-//   · 下行 C/IM —— 透明星【出星间跳】时另按它自己的工作点折算一次（txpIslImCI）；同组另三项
+//   · 下行四项 —— 只在「发出一条星地下行」的那颗星上入账（末颗卫星，同上两条路）；
+//   · 下行 C/IM —— 透明星【出星间段】时另按它自己的工作点折算一次（txpIslImCI）；同组另三项
 //     不逐星重复（同一批相邻载波随信号走到底，只在边界入账一次）。链首那颗按载荷直发归一
 //     （无来波可转发 ⇒ 不做转发器变换，也就没有互调账），故 i>0 才算；
-//   · 星间那一路的干扰是【跳】的属性（星间C/I 填在跳上），不在这里。
-// 一项都不生效就返回空数组（只中转星间跳的那颗中间星即如此），检查器整组不出。
+//   · 星间那一路的干扰是【段】的属性（星间C/I 填在段上），不在这里。
+// 一项都不生效就返回空数组（只中转星间段的那颗中间星即如此），检查器整组不出。
 export function intfKeysFor(nodes, hops, i) {
   const nd = (nodes || [])[i]
   if (!nd || nd.kind === 'es') return []
@@ -258,7 +258,7 @@ export function intfKeysFor(nodes, hops, i) {
   return keys
 }
 
-// 再生类节点（切段）：再生卫星 + 位于链中部的地球站（地面转接站）
+// 再生类节点（划分跳的边界）：再生卫星 + 位于链中部的地球站（地面转接站）
 export function isRegenClass(node, i, n) {
   if (!node) return false
   if (node.kind === 'regen') return true
@@ -272,7 +272,7 @@ export function isRegenClass(node, i, n) {
  *   linkCalculatorNGSO），代进 thresholdCN = Eb/N₀ + 10·lg(信息速率/噪声带宽) 即得
  *   thresholdCN ≡ Eb/N₀ + 10·lg(k) ≡ Es/N₀，k = FEC×帧效率×调制因子 ÷ 扩频增益。
  *   「门限模式 = esno」时用户填的那个数本身就是 Es/N₀，直接就是门限 C/N。
- * @param {object} carrier 一段的载波体制（ebno / noiseRatioMode / modulation / fec / rsCode / m）
+ * @param {object} carrier 一跳的载波体制（ebno / noiseRatioMode / modulation / fec / rsCode / m）
  * @returns {number|null} 门限 C/N（dB）；体制不全返回 null
  */
 export function thresholdCNOf(carrier) {
@@ -288,12 +288,12 @@ export function thresholdCNOf(carrier) {
 }
 
 /**
- * 收侧解调器的「实际门限 C/N」＝ 本段体制的门限 C/N + 本节点的解调实现损失
- * （口径同引擎 thresholdEffResult：thrEff = 段门限 + 该节点 demodLossDb）。
+ * 收侧解调器的「实际门限 C/N」＝ 本跳体制的门限 C/N + 本节点的解调实现损失
+ * （口径同引擎 thresholdEffResult：thrEff = 跳门限 + 该节点 demodLossDb）。
  *
  * ★ 全程就地算、不读引擎出参：这两项都只由检查器上看得见的输入定（体制 + 实现损失），
  *   读出参就得先点一次计算才看得见，而换体制/填损失时这一格本就该当场跟上。
- * @param {object} carrier 入段那份体制
+ * @param {object} carrier 上一跳的体制
  * @param {*} demodLossDb 该节点填的解调实现损失（留空当 0，口径同引擎 numOr(demodLossDb, 0)）
  * @returns {string|null} 两位小数字符串；体制不全返回 null（纯激光段没有 C/N 门限，由调用方拦）
  */
@@ -303,7 +303,7 @@ export function thresholdEffLive(carrier, demodLossDb) {
   return (thr + (pnum(demodLossDb) || 0)).toFixed(2)
 }
 
-// 段切割（与引擎 utils/linkChain.js 同一口径，前端只为画段标尺）：返回 [{from,to}]
+// 沿用引擎的历史命名。hops 记录相邻节点间的段，segmentsOf 返回按解调节点划分的跳。
 export function segmentsOf(nodes) {
   const n = nodes.length
   if (n < 2) return []
@@ -336,7 +336,7 @@ export function buildChain(row, resolve) {
       for (const f of NODE_ES_FIELDS) if (f.key !== 'name') o[f.key] = val(f, nd[f.key])
       for (const f of ES_FIELDS) o[f.key] = val(f, esf[f.key])
       for (const f of NODE_DEMOD_FIELDS) o[f.key] = val(f, nd[f.key])   // 收侧解调器：实现损失
-      // 功放功率：节点覆盖优先（快调段起点电平），空即跟随库条目
+      // 功放功率：节点覆盖优先（快调跳起点电平），空即跟随库条目
       const ovW = nd.opPowerW
       o.powerW = val({ type: 'num' }, (ovW !== undefined && ovW !== null && ovW !== '') ? ovW : esf.opPowerW)
       return o
@@ -376,9 +376,9 @@ export function buildChain(row, resolve) {
     return o
   })
 
-  // 逐段载波体制：段起点节点（再生卫星 / 地面转接站）自己那份；没有就照抄链首（＝和第一跳一致）。
-  // ★ 信息速率一律取链首那份：一条业务流穿过再生节点守恒，段与段之间只换 MODCOD / 滚降 / 帧效率，
-  //   符号率与占用带宽由「链首的信息速率 + 本段 MODCOD」推出。
+  // 逐跳载波体制：跳起点节点（再生卫星 / 地面转接站）自己那份；没有就照抄链首（＝和第一跳一致）。
+  // ★ 信息速率一律取链首那份：一条业务流穿过再生节点守恒，跳与跳之间只换 MODCOD / 滚降 / 帧效率，
+  //   符号率与占用带宽由「链首的信息速率 + 本跳 MODCOD」推出。
   const carriers = segmentsOf(row.nodes || []).map((sg) => {
     const nd = (row.nodes || [])[sg.from]
     return carrierOut({ ...headCarrier, ...((nd && nd.carrier) || null), infoRate: headCarrier.infoRate })
@@ -393,7 +393,7 @@ export function chainInfoRate(row) {
 
 // ============ 场景序列化（交 IPC → store.saveConfig / 指纹 / localStorage）============
 // ★ 与 buildChain 同一条纪律：出口一律【现造纯数据】。
-// 本窗口的节点上挂着两个【嵌套对象】——链首/段起点的 carrier（那份体制）与卫星节点的 ov
+// 本窗口的节点上挂着两个【嵌套对象】——链首/跳起点的 carrier（那份体制）与卫星节点的 ov
 // （行内覆盖）。只剥一层 _id 的浅拷会把嵌套那层原样带出去，而那层是 Vue 的响应式 Proxy：
 // 它过不了 IPC 的结构化克隆（DataCloneError: could not be cloned），saveConfig 当场抛。
 // 三窗的行是纯扁平的（一层全是字符串），故只有本窗口会踩这个坑。
@@ -419,7 +419,7 @@ export function serializeChainsState(chains, geoMode, slaParams) {
 
 // ============ 手动几何的派生建议值（纯闭式，渲染端就地算）============
 // 口径（2026-08-15 用户定）：手动档下斜距/星间距离是【由几何输入推出的建议值】——换卫星（轨道变）、
-// 改仰角、改站址纬度/海拔时自动重算；星间跳按两星轨道给建议距离。用户手改过的格子在下一次
+// 改仰角、改站址纬度/海拔时自动重算；星间段按两星轨道给建议距离。用户手改过的格子在下一次
 // 几何输入变化前保持不动（重算的触发指纹不含斜距/距离本身）。求解式一律闭式，不走 IPC。
 
 const D2R = Math.PI / 180

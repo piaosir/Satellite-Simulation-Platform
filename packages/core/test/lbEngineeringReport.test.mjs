@@ -114,15 +114,17 @@ for (const lang of ['zh', 'en']) {
       assert.deepEqual(sheet.getRow(5).values.slice(3), batch.map(l => '#' + l.no))
       assert.deepEqual(sheet.getRow(6).values.slice(3), batch.map(l => l.txName))
       assert.deepEqual(sheet.getRow(7).values.slice(3), batch.map(l => l.rxName))
-      assert.equal(sheet.getCell('B8').value, en ? 'Unit' : '单位')
+      assert.equal(sheet.getCell('B8').value, en ? 'Dimension' : '量纲')
+      assert.equal(sheet.getCell('B8').alignment.horizontal, 'center')
     }
     const fr = rowOf(ws, input); assert.equal(fr.getCell(2).value, '(GHz)'); assert.equal(fr.getCell(3).value, 14.25); assert.equal(fr.getCell(3).numFmt, '0.0000')
     const mr = rowOf(ws, label + (en ? ' · Rain' : ' · 降雨')); assert.equal(mr.getCell(2).value, '(dB)'); assert.equal(mr.getCell(3).value, 0); assert.equal(mr.getCell(3).numFmt, '0.00')
     assert.equal(text(rowOf(ws, 'MODCOD').getCell(3).value), 'QPSK 3/4')
     assert.equal(wb.worksheets.length, 3, 'The requested overview precedes the preserved engineering matrices')
     assert.equal(wb.worksheets[0].name, en ? 'Overview' : '总览')
-    assert.deepEqual(ws.columns.map(c => c.width), [27, 8, ...Array(8).fill(8.75)])
-    assert.deepEqual(matrices[1].columns.map(c => c.width), [27, 8, 8.75])
+    assert.equal(wb.worksheets[0].getCell('B7').value, en ? 'Dimension' : '量纲')
+    assert.deepEqual(ws.columns.map(c => c.width), [27, 13, ...Array(8).fill(8.75)])
+    assert.deepEqual(matrices[1].columns.map(c => c.width), [27, 13, 8.75])
     assert.equal(ws.getCell('A3').font.name, '仿宋_GB2312'); assert.equal(ws.getCell('A3').font.size, 22)
     assert.equal(fr.getCell(3).font.name, '宋体'); assert.equal(fr.getCell(3).font.size, 10)
     assert.equal(mr.height, 12.95); assert.equal(mr.getCell(3).border.left.style, 'thin')
@@ -218,7 +220,7 @@ for (const lang of ['zh', 'en']) {
   const model = buildReportModel({ lang: 'zh', orbitType: 'E2E', links: [link] })
   report.enrichReportModel(model)
   const s = link.segments.find((s) => s.id === 'segments')
-  assert.equal(s.unitHeading, '实收 / 门限单位')
+  assert.equal(s.unitHeading, '实收 / 门限量纲')
   const rows = matrixBlocks([{ segments: [s] }], 'zh')[0].rows
   assert.deepEqual(rows.map((r) => r.unit), ['dB', 'dB', 'dB', 'dBm', 'dBm', 'dB'])
   assert.deepEqual(rows.map((r) => r.values[0].raw), [6.8, 6.8, 0, -36, -35.8889, -0.1111])
@@ -305,7 +307,7 @@ for (const lang of ['zh', 'en']) {
   assert.equal(get('共同可见率'), run.data.exact.visibilityFactor * 100)
   assert.equal(get('上行传播时延'), run.data.exact.linkDelayUpResult)
   assert.equal(get('下行传播时延'), run.data.exact.linkDelayDownResult)
-  for (const id of ['downlinkTotalAttenuationResult', 'uplinkTotalAttenuationResult', 'uplinkStatDifference']) {
+  for (const id of ['downlinkTotalAttenuationResult', 'uplinkAppliedAttenuationResult', 'uplinkStatDifference']) {
     const row = link.segments.find(s => s.id === 'propagation').rows.find(r => r.id === id)
     assert.deepEqual(['上行', '下行'].map(s => get(s + row.label)), [row.rawUp, row.rawDown])
   }
@@ -358,8 +360,9 @@ for (const lang of ['zh', 'en']) {
     assert.equal(ws.getCell('E6').value, 'A')
     assert.equal(ws.getCell('E7').value, 'B')
     assert.equal(rowOf(ws, en ? 'Calculation error' : '计算错误').getCell(5).value, 'TEST')
+    assert.deepEqual(overview.columns.map(col => col.width), [en ? 36 : 27, 13, 15, 15, 15])
+    assert.deepEqual(ws.columns.map(col => col.width), [27, 13, 8.75, 8.75, 8.75])
     for (const sheet of [overview, ws]) {
-      assert.deepEqual(sheet.columns.map(col => col.width), [27, 8, 8.75, 8.75, 8.75])
       sheet.getColumn(1).eachCell(cell => {
         assert.doesNotMatch(cell.text, /计算依据|Calculation references| · (上行|下行|合计|Uplink|Downlink|Total)$/)
         assert.equal(cell.formula, undefined, 'Operator signs remain literal text')
@@ -394,10 +397,13 @@ for (const lang of ['zh', 'en']) {
         assert.deepEqual(actual.sort(), original.sort())
       }
     }
-    const used = rowOf(overview, en ? 'Power Usage Ratio (%)' : '功率占用率 (%)')
-    assert.equal(rowOf(overview, en ? 'Combined C/(N+I) (dB)' : '合计 C/(N+I) (dB)').getCell(3).value, data.exact.carrierTotalCN)
+    const used = rowOf(overview, en ? 'Power Usage Ratio' : '功率占用率')
+    assert.equal(used.getCell(2).value, '(%)')
+    assert.equal(rowOf(overview, en ? 'Combined C/(N+I)' : '合计 C/(N+I)').getCell(3).value, data.exact.carrierTotalCN)
+    assert.equal(rowOf(overview, en ? 'Allocated Bandwidth' : '分配带宽').getCell(2).value, en ? '(MHz)' : '(kHz)')
     for (const metric of model.summary.metrics) {
-      const row = rowOf(overview, metric.label)
+      const row = rowOf(overview, metric.label.replace(/ \([^()]+\)$/, ''))
+      assert.equal([row.getCell(1).text, row.getCell(2).text].filter(Boolean).join(' '), metric.label)
       if (Number.isFinite(metric.rawValues?.[0])) assert.equal(row.getCell(3).value, metric.rawValues[0])
     }
     assert.equal(used.getCell(3).value, data.exact.powerUsageRatio)
@@ -423,12 +429,15 @@ for (const lang of ['zh', 'en']) {
     assert.equal(bandwidth.getCell(2).value, en ? '(MHz)' : '(kHz)')
     assert.ok(Math.abs(bandwidth.getCell(4).value - smaller.exact.allocBandwidthResult / (en ? 1000 : 1)) < 1e-10)
     const xml = await docText(await buildReportDocx(model))
+    assert.ok(xml.includes(en ? '>Dimension<' : '>量纲<'))
+    assert.doesNotMatch(xml, />(?:Unit|单位)</)
     for (const label of [...weather.heads, detail('balanceMargin').label, detail('thermalNoisePower').label]) assert.ok(xml.includes(label))
     assert.ok(!xml.includes('SLA '), 'No SLA chapter by default')
     const brief = { lang, results: data, adaptUnits: en, solveMode: 'margin' }
     const briefBook = await open(await report.buildExcel(brief))
     assert.deepEqual(briefBook.worksheets.map(s => s.name), [en ? 'Link Budget' : '链路预算'])
     const [briefSheet] = briefBook.worksheets
+    assert.equal(briefSheet.getCell('C4').value, en ? 'Dimension' : '量纲')
     assert.equal(briefSheet.pageSetup.printTitlesRow, '1:4')
     assert.equal(briefSheet.pageSetup.orientation, 'portrait')
     const frequency = detail('uplinkFrequencyResult')
@@ -437,7 +446,9 @@ for (const lang of ['zh', 'en']) {
     assert.deepEqual(inputs.map(label => rowOf(briefSheet, label).getCell(2).value), [cn.rawUp, cn.rawDown])
     assert.equal(rowOf(briefSheet, detail('thermalNoisePower').label).getCell(2).value, detail('thermalNoisePower').rawUp)
     assert.equal(rowOf(briefSheet, detail('powerCarrierLimit').label).getCell(2).value, 0)
-    assert.ok((await docText(await report.buildWord(brief))).includes(detail('thermalNoisePower').label))
+    const briefXml = await docText(await report.buildWord(brief))
+    assert.ok(briefXml.includes(en ? '>Dimension<' : '>量纲<'))
+    assert.ok(briefXml.includes(detail('thermalNoisePower').label))
   }
 }
 console.log('lbEngineeringReport: all passed')

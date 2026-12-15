@@ -26,7 +26,7 @@ export function colLabel(c, unitOf) {
 // 「经度 (°E)」「经度（°E）」「经度」→ 同一个键；「收信站・经度」（Excel 里换了日文间隔点）→「收信站·经度」
 const normKey = (s) => String(s == null ? '' : s)
   .replace(/[（）]/g, (ch) => (ch === '（' ? '(' : ')'))
-  .replace(/\([^)]*\)\s*$/, '')
+  .replace(/(?:\([^)]*\)|\[(?:km|m|米|千米)\])\s*$/i, '')
   .replace(/[*＊]/g, '')
   .replace(/[・•‧∙⋅･]/g, GROUP_SEP)
   .replace(/\s+/g, '')

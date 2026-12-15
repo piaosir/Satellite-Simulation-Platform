@@ -8,6 +8,7 @@
 // 条目自动命名也据此报（改带宽就报带宽、改符号率就报符号率，见 lbAutoName.carrierAutoName）。
 
 import { fmtQty } from './adaptUnits.js'   // 显示单位自适应（kbps→Mbps/Gbps、kHz→MHz/GHz…），与结果列同一套档位表
+import { numStrict } from './num.js'
 
 // ===== 调制方式：族 + 星座阶数 M ⇄ 名字 ⇄ 调制因子（bit/符号）=====
 // ★ 本段是 packages/core/utils/modulation.js 的【渲染端手写副本】——那边是 CJS、只在主进程跑，
@@ -82,13 +83,20 @@ export function modulationOptions(extra) {
   return out
 }
 
-// '3/4' → 0.75；'0.75' → 0.75；空/非法 → def
+// 与引擎 positiveRatio 保持一致。留空用缺省，非法输入不按前缀估算。
 export function parseFrac(s, def) {
-  if (s === '' || s == null) return def
-  if (typeof s === 'number') return s
-  s = String(s).trim()
-  if (s.includes('/')) { const p = s.split('/'); const a = Number(p[0]); const b = Number(p[1]); return b ? a / b : def }
-  const n = parseFloat(s); return isNaN(n) ? def : n
+  const text = String(s ?? '').trim()
+  if (!text) return def
+  const parts = text.split('/')
+  if (parts.length > 2) return NaN
+  const [n, d = 1] = parts.map(numStrict)
+  const rate = n / d
+  return n > 0 && d > 0 && Number.isFinite(rate) && rate > 0 ? rate : NaN
+}
+
+export function ratioWarning(label, value) {
+  if (!Number.isFinite(value) || value <= 0) return label + '无效'
+  return value > 1 ? label + ' > 1' : ''
 }
 const num = (v, d) => { const n = parseFloat(v); return isNaN(n) ? d : n }
 

@@ -172,11 +172,13 @@ function openTool(cur, spec, hooks) {
   }
   const S = winShell()
   const geo = S.geometry(spec.key, { width: spec.w, height: spec.h, minWidth: spec.minW, minHeight: spec.minH })
+  // 新建预算工作台一律最大化，保留原尺寸供用户还原。复用已打开的窗口时不改变当前大小。
+  const maximize = spec.startMaximized || geo.maximized
   const win = new BrowserWindow({
     ...geo.opt,
     minWidth: spec.minW,
     minHeight: spec.minH,
-    show: !geo.maximized,   // 记着最大化：先不显示，maximize() 后再 show()，不闪一帧还原尺寸
+    show: !maximize,   // 最大化：先不显示，maximize() 后再 show()，不闪一帧还原尺寸
     title: spec.title,
     backgroundColor: winTheme.winBg(),
     autoHideMenuBar: true,
@@ -188,7 +190,7 @@ function openTool(cur, spec, hooks) {
       devTools: !app.isPackaged
     }
   })
-  if (geo.maximized) { win.maximize(); win.show() }
+  if (maximize) { win.maximize(); win.show() }
   if (spec.removeMenu) win.removeMenu()
   loadPage(win, spec.page)
   bindDevTools(win)
@@ -332,7 +334,7 @@ let _lbAllowClose = false   // 关窗守卫放行标志：默认 false→拦截 
 // 关窗前先拦一次，转问渲染进程「配置存了没」：渲染进程冲刷自动保存、按需问过用户后回调 confirmCloseLinkBudget()
 // 才真正关闭；没有未保存改动时渲染进程会立即回调，观感上仍是秒关。渲染端接不住（没加载完 / 崩溃 / 卡死）的兜底见 windowGuard.js。
 function createLinkBudgetWindow() {
-  _lbWin = openTool(_lbWin, { key: 'linkbudget', page: 'linkbudget.html', title: 'GSO 透明转发链路预算', w: 1440, h: 900, minW: 1100, minH: 720, guard: 'linkbudget:closeRequested' },
+  _lbWin = openTool(_lbWin, { key: 'linkbudget', page: 'linkbudget.html', startMaximized: true, title: 'GSO 透明转发链路预算', w: 1440, h: 900, minW: 1100, minH: 720, guard: 'linkbudget:closeRequested' },
     { allowed: () => _lbAllowClose, setAllowed: (v) => { _lbAllowClose = v }, onClosed: () => { _lbWin = null } })
   return _lbWin
 }
@@ -345,7 +347,7 @@ function confirmCloseLinkBudget() {
 let _ngsoWin = null
 let _ngsoAllowClose = false
 function createNgsoWindow() {
-  _ngsoWin = openTool(_ngsoWin, { key: 'ngso', page: 'ngso.html', title: 'NGSO 透明转发链路预算', w: 1440, h: 900, minW: 1100, minH: 720, guard: 'ngso:closeRequested' },
+  _ngsoWin = openTool(_ngsoWin, { key: 'ngso', page: 'ngso.html', startMaximized: true, title: 'NGSO 透明转发链路预算', w: 1440, h: 900, minW: 1100, minH: 720, guard: 'ngso:closeRequested' },
     { allowed: () => _ngsoAllowClose, setAllowed: (v) => { _ngsoAllowClose = v }, onClosed: () => { _ngsoWin = null } })
   return _ngsoWin
 }
@@ -358,7 +360,7 @@ function confirmCloseNgso() {
 let _regenWin = null
 let _regenAllowClose = false
 function createRegenWindow() {
-  _regenWin = openTool(_regenWin, { key: 'regen', page: 'regen.html', title: '再生处理（OBP）链路预算', w: 1440, h: 900, minW: 1100, minH: 720, guard: 'regen:closeRequested' },
+  _regenWin = openTool(_regenWin, { key: 'regen', page: 'regen.html', startMaximized: true, title: '再生处理（OBP）链路预算', w: 1440, h: 900, minW: 1100, minH: 720, guard: 'regen:closeRequested' },
     { allowed: () => _regenAllowClose, setAllowed: (v) => { _regenAllowClose = v }, onClosed: () => { _regenWin = null } })
   return _regenWin
 }
@@ -371,7 +373,7 @@ function confirmCloseRegen() {
 let _e2eWin = null
 let _e2eAllowClose = false
 function createE2eWindow() {
-  _e2eWin = openTool(_e2eWin, { key: 'e2e', page: 'e2e.html', title: '端到端链路预算（多跳 / 混合转发）', w: 1520, h: 940, minW: 1180, minH: 740, guard: 'e2e:closeRequested' },
+  _e2eWin = openTool(_e2eWin, { key: 'e2e', page: 'e2e.html', startMaximized: true, title: '端到端链路预算（多跳 / 混合转发）', w: 1520, h: 940, minW: 1180, minH: 740, guard: 'e2e:closeRequested' },
     { allowed: () => _e2eAllowClose, setAllowed: (v) => { _e2eAllowClose = v }, onClosed: () => { _e2eWin = null } })
   return _e2eWin
 }

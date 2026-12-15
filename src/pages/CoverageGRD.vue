@@ -8,6 +8,7 @@ import { view } from '../stores/view'
 import { createGlobeScene } from '../viz/globe3d/scene.js'
 import { createFlatCoverage } from '../viz/flatmap/flatCoverage.js'
 import { antennaBasis, projectGrid, fieldDb, contourLines, relLevels } from '../viz/grd/coverage.js'
+import { RS_GEO, A } from '../viz/wgs84.js'
 import { fieldRgba, colorAt, SCHEME_NAMES } from '../viz/grd/colormap.js'
 import { fmtGeoSlot } from '../shared/orbitClass.js'
 
@@ -66,7 +67,7 @@ async function selectBeam(b) {
 function reproject() {
   if (!beam) return
   const m = beam.meta
-  const basis = antennaBasis(m.satLon, s.boreLon == null ? m.satLon : s.boreLon, s.boreLat, s.yaw)
+  const basis = antennaBasis(m.satLon, s.boreLon == null ? m.satLon : s.boreLon, s.boreLat, s.yaw, m.satLat, m.satAlt)
   beam.proj = projectGrid(m.grid, m.igrid, basis)
 }
 
@@ -74,7 +75,7 @@ function reproject() {
 function recompute(refit) {
   if (!beam) return
   const setLike = { P1: beam.P1, P2: beam.P2, NX: beam.proj.NX, NY: beam.proj.NY }
-  const field = fieldDb(setLike, beam.proj, { pol: s.pol, gainOffset: s.gainOffset, pathLoss: s.pathLoss })
+  const field = fieldDb(setLike, beam.proj, { pol: s.pol, gainOffset: s.gainOffset, pathLoss: s.pathLoss, hNadir: beam.meta.satAlt ?? (RS_GEO - A) })
   const hi = field.max, lo = field.max - s.range
 
   // 面（L2a）

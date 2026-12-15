@@ -5,13 +5,14 @@ const {
   HeadingLevel, WidthType, AlignmentType, BorderStyle
 } = require('docx')
 const ExcelJS = require('exceljs')
-const { numericReading, paginateEngineeringSheet, MAX_COLUMNS, matrixColumns, fitReferenceRows, writeReferenceHeader } = require('./reportEngineering')
+const { numericReading, paginateEngineeringSheet, metricColumns, capacityMatrixParts, slaMatrixTables, matrixColumns,
+  fitReferenceRows, writeReferenceHeader } = require('./reportEngineering')
 const adaptiveUnits = require('../../packages/core/utils/adaptiveUnits.js')
 // 列宽/行高自适应：各表的宽高常数按「常见内容」定，遇到长站名 / 长标签 / 英文导出会被截断，
 // 故写盘前整本过一遍，只把装不下的列与行放大到刚好装下（只增不减，版式不变）。
 const { autofitBook, maxLineUnits } = require('./reportAutofit')
 
-const { prepareBudgetDetails, splitColumns, briefRows } = require('./reportBudget')
+const { prepareBudgetDetails, briefRows } = require('./reportBudget')
 const { resultNumber: rawResult } = require('../../packages/core/utils/budgetMetrics')
 
 function brief(payload) {
@@ -20,7 +21,7 @@ function brief(payload) {
   return {
     title: meta.title || (en ? 'Satellite Link Budget Report' : '卫星链路预算报告'),
     sheet: en ? 'Link Budget' : '链路预算',
-    head: en ? ['Parameter', 'Value', 'Unit'] : ['环节', '数值', '单位'],
+    head: [en ? 'Parameter' : '环节', en ? 'Value' : '数值', strFor(payload.lang).unit],
     context: [(en ? 'Satellite ' : '卫星 ') + (params.satelliteName || '—'),
       (en ? 'Band ' : '频段 ') + (params.frequencyBand || '—'),
       new Date().toLocaleString(en ? 'en-US' : 'zh-CN')].join(' · '),
@@ -76,7 +77,7 @@ async function buildExcel(payload) {
     else numericReading(row.getCell(2), r.value, r.raw)
     row.font = { name: FNT, bold: !!r.section }
   }
-  ws.columns = [{ width: 27 }, { width: 11 }, { width: 8 }]
+  ws.columns = [{ width: 27 }, { width: 11 }, { width: 13 }]
   fitReferenceRows(ws, 1)
   ws.pageSetup = { ...ws.pageSetup, paperSize: 9, orientation: 'portrait', fitToWidth: 1, fitToHeight: 0,
     printTitlesRow: '1:4', printArea: 'A1:C' + ws.rowCount }
@@ -133,16 +134,16 @@ const STR = {
     calcFailed: '计算失败：',
     capHeader: (n, failed) => `容量汇总（${n} 条链路${failed ? ` · ${failed} 条失败已排除` : ''}）`,
     totalCap: '总容量', totalBw: '总带宽', totalPbw: '总功率等效带宽', avgEff: '平均频谱效率',
-    param: '参数', uplink: '上行', downlink: '下行', total: '合计', value: '数值', unit: '单位',
+    param: '参数', uplink: '上行', downlink: '下行', total: '合计', value: '数值', unit: '量纲',
     // 再生式各体制汇总表专属列头（上行/下行/星间微波/星间激光按信号流向裁剪，避免整列空白）
     satGtDn: '收信站 G/T (dB/K)', satEirpDn: '下行载波 EIRP (dBW)', availDown: '下行可用度 (%)',
     islFreq: '星间频率 (GHz)', islDist: '星间距离 (km)', islTxEirp: '发射卫星 EIRP (dBW)',
     islRxGt: '接收卫星 G/T (dB/K)', islCN: '星间 C/(N+I) (dB)', islVis: '互视可见度 (%)', availSys: '系统可用度 (%)',
     laserDist: '星间距离 (km)', laserTxPower: '发射光功率 (dBm)', laserPrx: '接收光功率 (dBm)',
     laserPreq: '所需接收功率 (dBm)', laserDoppler: '相干多普勒 (GHz)', dataRate: '信息比特率 (kbit/s)',
-    // 端到端（第四窗）汇总列头：链是一串节点，指标按「构成 → 段结算 → 链级性能 → 时延」四段排
-    e2eNodes: '节点数', e2eHops: '跳数', e2eSegs: '段数', e2eWeakest: '最小余量段',
-    e2eWeakCN: '最弱段 C/(N+I) (dB)', e2eMargin: '端到端余量 (dB)', e2eBer: '端到端 BER',
+    // 端到端（第四窗）汇总列头：链是一串节点，指标按「构成 → 逐跳结算 → 链级性能 → 时延」四段排
+    e2eNodes: '节点数', e2eHops: '跳数', e2eSegs: '段数', e2eWeakest: '最小余量跳',
+    e2eWeakCN: '最弱跳 C/(N+I) (dB)', e2eMargin: '端到端余量 (dB)', e2eBer: '端到端 BER',
     e2eOutage: '年中断 (min)', e2ePropDelay: '传播时延 (ms)', e2eProcDelay: '处理时延 (ms)', e2eDelay: '端到端时延 (ms)',
     geo: {
       sheetName: '几何关系',
@@ -181,7 +182,7 @@ const STR = {
     calcFailed: 'Calculation Failed: ',
     capHeader: (n, failed) => `Capacity Summary (${n} link${n > 1 ? 's' : ''}${failed ? `, ${failed} failed excluded` : ''})`,
     totalCap: 'Total Capacity', totalBw: 'Total Bandwidth', totalPbw: 'Total Power-equivalent bandwidth', avgEff: 'Average Spectral Efficiency',
-    param: 'Parameter', uplink: 'Uplink', downlink: 'Downlink', total: 'Total', value: 'Value', unit: 'Unit',
+    param: 'Parameter', uplink: 'Uplink', downlink: 'Downlink', total: 'Total', value: 'Value', unit: 'Dimension',
     // Per-scheme regenerative summary column heads (trimmed by signal flow to avoid all-blank columns)
     satGtDn: 'Rx Station G/T (dB/K)', satEirpDn: 'Downlink carrier EIRP (dBW)', availDown: 'Downlink Availability (%)',
     islFreq: 'ISL Frequency (GHz)', islDist: 'Inter-Sat Range (km)', islTxEirp: 'Tx Sat EIRP (dBW)',
@@ -189,8 +190,8 @@ const STR = {
     laserDist: 'Inter-Sat Range (km)', laserTxPower: 'Tx Optical Power (dBm)', laserPrx: 'Rx Optical Power (dBm)',
     laserPreq: 'Required Rx Power (dBm)', laserDoppler: 'Coherent Doppler (GHz)', dataRate: 'Information bit rate (kbit/s)',
     // End-to-end (fourth workbench) summary column heads
-    e2eNodes: 'Nodes', e2eHops: 'Hops', e2eSegs: 'Segments', e2eWeakest: 'Minimum-margin segment',
-    e2eWeakCN: 'Weakest-Segment C/(N+I) (dB)', e2eMargin: 'End-to-End Margin (dB)', e2eBer: 'End-to-End BER',
+    e2eNodes: 'Nodes', e2eHops: 'Hops', e2eSegs: 'Segments', e2eWeakest: 'Minimum-margin hop',
+    e2eWeakCN: 'Weakest-Hop C/(N+I) (dB)', e2eMargin: 'End-to-End Margin (dB)', e2eBer: 'End-to-End BER',
     e2eOutage: 'Annual Outage (min)', e2ePropDelay: 'Propagation Delay (ms)', e2eProcDelay: 'Processing Delay (ms)', e2eDelay: 'End-to-End Delay (ms)',
     geo: {
       sheetName: 'Geometry',
@@ -323,7 +324,7 @@ function fmtBwText(khz) {
 
 // —— 汇总表头两行：标准 / 调制编码（四窗同列）——
 // 「标准」引擎不认识（选一条 MODCOD 只是把八个值整套填进表单，见 utils/modcodTables.js），故由各窗
-// 从载波表单带来（link.carrier.stds，端到端逐段一份，见 shared/useLbReport.js）；「调制编码」取引擎回显——
+// 从载波表单带来（link.carrier.stds，端到端逐跳一份，见 shared/useLbReport.js）；「调制编码」取引擎回显——
 // 与详细预算「载波」段同一组出参（modulationResult / fecResult），表里写的一定是这次真正算过的那一档，
 // 用户套完 MODCOD 又手改调制的情形也如实。
 // 3GPP 行前缀体制内序号（NR 的 MCS 序号 / NB-IoT 的 I_TBS）；NB-IoT 的码率是引擎按当前 I_SF / I_RU
@@ -340,9 +341,9 @@ function modcodTextOf(d, lang) {
   const mf = [mod, fec].filter(Boolean).join(' ')
   return [idx, mf].filter(Boolean).join(' · ')
 }
-// 一条链路的逐段出参：端到端的 data.carriers[] 一段一份（再生节点之后可换调制），其余体制就是 data 本身
+// 一条链路的逐跳出参：端到端的 data.carriers[] 一跳一份（再生节点之后可换调制），其余体制就是 data 本身
 const carrierSegsOf = (d) => (d && Array.isArray(d.carriers) && d.carriers.length ? d.carriers : [d])
-// 逐段文本并成一格：各段相同写一次，不同按段序用「 / 」并列；取不到的段写「—」，一段都没有也是「—」
+// 逐跳文本并成一格：各跳相同写一次，不同按跳序用「 / 」并列，缺值写「—」
 function joinSegs(list) {
   const arr = (list || []).map((s) => (s == null || String(s).trim() === '' ? '—' : String(s).trim()))
   if (!arr.length) return '—'
@@ -400,14 +401,14 @@ function regenSummaryRows(t, mode, lang) {
 
 function e2eSummaryRows(t, lang) {
   const en = lang === 'en'
-  // 门限和实收量必须属于同一最小余量段。光学段的实际所需光功率已含实现损失。
+  // 门限和实收量必须属于同一最小余量跳。光学段的实际所需光功率已含实现损失。
   const weakest = (l) => l.data.segments?.find((s) => s.weakest || s.no === l.data.weakestSegment)
   const weak = (label, key, optical) => ({ label, key, optional: true, digits: 2, raw: (l) => {
     const segment = weakest(l)
     return !!segment?.laser === optical ? rawResult(segment, key) : null
   } })
   return [
-    field(t.e2eNodes, 'nodeCount'), field(t.e2eHops, 'hopCount'), field(t.e2eSegs, 'segmentCount'),
+    field(t.e2eNodes, 'nodeCount'), field(t.e2eHops, 'segmentCount'), field(t.e2eSegs, 'hopCount'),
     field(t.dataRate, 'infoRateResult'), field(t.allocBw, 'allocBandwidthResult'), field(t.specEff, 'spectralEfficiencyResult'),
     field(t.e2eWeakest, 'weakestSegment'),
     { ...field(t.e2eWeakCN, 'carrierTotalCN', 2), optional: true, raw: (l) => weakest(l)?.laser ? null : rawResult(l.data, 'carrierTotalCN') },
@@ -487,7 +488,7 @@ function summaryMetrics(rows, links, adaptive) {
   return metrics
 }
 // 瀑布段渲染辅助（与小程序 exportLinkBudget 同口径：黑白三线表）
-// 列头：段自带 heads（工况对照「晴空 / 降雨」、端到端逐段汇总「C/(N+I) / 段余量」，builder 已按语言出字）优先，
+// 列头：段自带 heads（工况对照「晴空 / 降雨」、端到端逐跳汇总「C/(N+I) / 跳余量」，builder 已按语言出字）优先，
 // 长度对不上列数才按列数取「上行 / 下行 / 合计」——与屏幕 WaterfallTable.headsOf、Word segTable 同一判据
 const valueHeaders = (cols, t, seg) => ((seg && Array.isArray(seg.heads) && seg.heads.length === cols)
   ? seg.heads
@@ -1209,7 +1210,7 @@ function summarize(links, orbitType, regenMode, t, lang, adaptive) {
 
   const stats = []
   // 端到端：只出「总容量」= Σ 各链业务信息速率。业务速率在一条链上全程守恒（再生节点解调重调后
-  // 速率不变），求和是实打实的服务总量；而带宽/功率占用逐段各不相同（各段体制可换、各透明星各占各的），
+  // 速率不变），求和是实打实的服务总量；而带宽/功率占用逐跳各不相同（各跳体制可换、各透明星各占各的），
   // 加不出一个链级的数——不编造，那两行整体不出（口径同 linkChain.js「不出链级功率/带宽占比」）。
   if (orbitType === 'E2E') {
     if (done.length) {
@@ -1822,13 +1823,19 @@ function sheetNameFor(link, used) {
 // "Key link results" section. Styling remains the Excel Link_result template.
 function addReportOverviewSheet(wb, model) {
   const en = model.lang === 'en', L = model.t || {}, doc = model.doc || {}
-  const ws = wb.addWorksheet(en ? 'Overview' : '总览', { views: [{ showGridLines: false, state: 'frozen', ySplit: 5 }] })
-  const rule = { style: 'thin', color: { argb: 'FF000000' } }
-  const sections = sectionsOf(model)
-  const sla = model.hasSla ? require('./reportCompact').buildCompactReport({ ...model, kind: 'sla' }, { excel: true }).tables : []
+  const strings = strFor(model.lang)
+  const param = L.param || strings.param, dimension = L.unit || strings.unit
+  const rule = { style: 'thin', color: { argb: 'FFB5C4D4' } }
+  const headerStyle = { rule, color: 'FF17365D', height: 18 }
+  const sections = sectionsOf(model).map(section => ({
+    ...section, capacities: capacityMatrixParts(section.summary.cap, dimension)
+  }))
+  const sla = slaMatrixTables(model)
   const last = Math.max(3, ...sla.map(t => t.head.length), ...sections.map(s => Math.max(
-    Math.min(4, s.links.length) + 2, Math.min(MAX_COLUMNS, s.summary.cap?.head?.length || 0))))
-  matrixColumns(ws, last)
+    Math.min(4, s.links.length) + 2, ...s.capacities.map(t => t.head.length))))
+  const ws = wb.addWorksheet(en ? 'Overview' : '总览', { views: [{ showGridLines: false, state: 'frozen', ySplit: 5,
+    ...(last > 6 ? { xSplit: 2, topLeftCell: 'C6' } : {}) }] })
+  matrixColumns(ws, last, { parameter: en ? 36 : 27, link: last === 3 ? 24 : last > 6 ? 12 : 15 })
   ws._referenceHeadings = new Set(); ws._engineeringKeep = []
   const put = (r, c, value, heading = false, raw) => {
     const cell = ws.getCell(r, c)
@@ -1850,27 +1857,27 @@ function addReportOverviewSheet(wb, model) {
     if (headingStart === null) headingStart = r
     ws.mergeCells(r, 1, r, last)
     put(r, 1, title, true); ws._referenceHeadings.add(r)
-    ws.getRow(r++).height = 17.25
+    ws.getRow(r++).height = 21
   }
-  const table = (head, rows, groups = [], gap = false, rawRows = [], numberRow) => {
+  const table = ({ head, rows, groupRows = [], rawRows = [], numberRow, align = [] }) => {
     if (!head.length || !rows.length) return
     const start = headingStart === null ? r : headingStart
     headingStart = null
-    r = writeReferenceHeader(ws, r, head, numberRow)
+    r = writeReferenceHeader(ws, r, head, numberRow, headerStyle)
     const header = r - 1
     rows.forEach((values, ri) => {
       values.forEach((value, ci) => {
-        if (gap && ci === 1) return
         const cell = put(r, ci + 1, value, false, rawRows[ri]?.[ci])
-        if (groups[ri]) cell.font = { name: '仿宋_GB2312', size: 10, bold: true, underline: true }
-        if (ci) cell.border = { left: rule, ...(ci < head.length - 1 ? { right: rule } : {}) }
+        if (align[ci]) cell.alignment = { ...cell.alignment, horizontal: align[ci] }
+        if (groupRows[ri]) cell.font = { name: '仿宋_GB2312', size: 10, bold: true, underline: true }
+        if (ci >= 2) cell.border = { left: rule }
       })
-      ws.getRow(r++).height = 12.95
+      ws.getRow(r++).height = 15
     })
     head.forEach((_, ci) => { const cell = ws.getCell(r - 1, ci + 1); cell.border = { ...cell.border, bottom: rule } })
     ws._engineeringKeep.push([start, rows.length <= 30 ? r - 1 : Math.min(r - 1, header + 2)])
     if (rows.length > 10) ws._engineeringKeep.push([r - 3, r - 1])
-    r++
+    ws.getRow(r++).height = 7
   }
   heading(en ? 'Key link results' : '链路主要结果')
   for (const section of sections) {
@@ -1879,21 +1886,30 @@ function addReportOverviewSheet(wb, model) {
     // Match Word's four-link batches, including failed/unavailable columns.
     for (let from = 0; from < section.links.length; from += 4) {
       const part = section.links.slice(from, from + 4)
-      if (metrics.length) table([L.param || (en ? 'Parameter' : '参数'), '', ...part.map((l) => '#' + l.no)],
-        metrics.map((metric) => [metric.label, '', ...metric.values.slice(from, from + part.length)]), [], true,
-        metrics.map((metric) => [null, null, ...(metric.rawValues || []).slice(from, from + part.length)]))
+      const numbers = part.map(l => '#' + l.no)
+      const paths = part.some(l => l.txName || l.rxName) && part.map(l => [l.txName, l.rxName].filter(Boolean).join(' → ') || '—')
+      if (metrics.length) table({
+        numberRow: paths ? [en ? 'Link No.' : '链路编号', '', ...numbers] : null,
+        head: [param, dimension, ...(paths || numbers)], align: ['left', 'center'],
+        rows: metrics.map(m => [...metricColumns(m.label, m.unit), ...m.values.slice(from, from + part.length)]),
+        rawRows: metrics.map(m => [null, null, ...(m.rawValues || []).slice(from, from + part.length)])
+      })
     }
-    const cap = section.summary.cap
-    if (cap?.head?.length && cap.rows?.length) {
+    if (section.capacities.length) {
       heading(L.capacity || (en ? 'Capacity' : '容量汇总'))
-      for (const part of splitColumns(cap, last - 1)) table(part.head, part.rows, [], false, part.rawRows)
+      section.capacities.forEach(table)
     } else if (section.summary.stats?.length) {
       heading(L.capacity || (en ? 'Capacity' : '容量汇总'))
-      table([L.param, L.value], section.summary.stats.map((row) => [row.label, row.value]))
+      // 端到端及旧快照的统计值以「数值 量纲」存储。只拆数值，缺失标记保持原样。
+      table({ head: [param, dimension, L.value || strings.value], align: ['left', 'center'],
+        rows: section.summary.stats.map(({ label, value }) => {
+          const match = /^([+-]?\d+(?:\.\d+)?)\s+(\S+)$/.exec(value)
+          return match ? [label, '(' + match[2] + ')', match[1]] : [label, '', value]
+        }) })
     }
   }
   for (const block of sla) {
-    heading(block.title); table(block.head, block.rows, block.groupRows, false, block.rawRows, block.numberRow)
+    heading(block.title); table(block)
   }
   return ws
 }

@@ -172,7 +172,7 @@ function makeModel(lang = 'zh', sections = [{ key: 'uplink', regenMode: 'uplink'
     // 默认方向写在参数前，工况和逐段汇总保留原来的自定义轴。
     const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await report.buildReportWorkbook(model))
     const ws = wb.worksheets.find((x) => x.name.startsWith('Link_result'))
-    assert.deepEqual(ws.columns.map(c => c.width), [27, 8, 8.75])
+    assert.deepEqual(ws.columns.map(c => c.width), [27, 13, 8.75])
     const rows = []; ws.eachRow((row, rn) => { const a = []; row.eachCell({ includeEmpty: true }, (c, cn) => { a[cn - 1] = textOf(c.value) }); rows[rn] = a })
     for (const [id, h] of [['weather', heads[0]], ['segments', heads[1]]]) {
       const seg = segs.find((s) => s.id === id)
@@ -231,6 +231,13 @@ for (const lang of ['zh', 'en']) {
   }
   modes.forEach((mode, index) => {
     const ws = wb.worksheets[index + 1], values = valuesOf(ws)
+    assert.equal(ws.getCell('B8').value, lang === 'en' ? 'Dimension' : '量纲')
+    if (mode !== 'laser') {
+      const capRow = ws.getColumn(1).values.indexOf(lang === 'en' ? 'Capacity' : '容量')
+      assert.ok(capRow > 0)
+      assert.equal(ws.getCell(capRow, 2).value, '(kbit/s)')
+      assert.equal(ws.getCell(capRow, 3).value, 1000 * (index + 1))
+    }
     assert.equal(ws.getCell('C5').value, '#' + (index + 1), 'Global link number survives for ' + mode)
     assert.equal(ws.getCell('C6').value, model.links[index].txName)
     assert.equal(ws.getCell('C7').value, model.links[index].rxName)

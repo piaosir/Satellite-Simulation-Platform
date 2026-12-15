@@ -3,8 +3,8 @@ import WallTimeInput from '../components/WallTimeInput.vue'
 // 端到端链路预算工作台（第四窗，多跳 / 混合转发）。
 //
 // 与前三窗的关系：三库（地球站 / 卫星 / 载波）与工作台范式照旧，独有的是「链」这个对象——
-// 一行 = 一条端到端链路 = 节点序列 + hop 序列。计算只有正向电平递推一种（引擎 utils/linkChain.js），
-// 因此功能区没有「计算方式」选择器：多跳下反算欠定，「该调哪个旋钮」由逐段余量排序（弱段高亮）承担。
+// 一行 = 一条端到端链路 = 节点序列 + 传播段序列。计算只有正向电平递推一种（引擎 utils/linkChain.js），
+// 因此功能区没有「计算方式」选择器：多跳下反算欠定，「该调哪个旋钮」由逐跳余量排序（弱跳高亮）承担。
 // 几何全部手填（斜距 / 星间距离），留空即该行报错——不按轨道高度兜底换算。
 import { stateInKm } from '../shared/altitudeUnits.js'
 import { ref, shallowRef, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
@@ -71,7 +71,7 @@ import {
   blankNgsoSat, normNgsoSat, orbitSpecOf, defaultCarrier, chainInfoRate, serializeChainsState,
   orbitAltKmOf, gsoLookAngles, suggestIslRangeKm
 } from './e2eParams.js'
-// 链路条的拓扑编辑（插入 / 删除 / 端点改型 / 端点外接 + 跳参数播种 + 体制移交）与 GSO 门限口径：纯数据逻辑在这份模块里
+// 链路条的拓扑编辑（插入 / 删除 / 端点改型 / 端点外接 + 段参数播种 + 体制移交）与 GSO 门限口径：纯数据逻辑在这份模块里
 import { ensureSegCarriers, normEndpointKinds, insertNodeAt, removeNodeAt, toggleEndpointAt, extendEndAt, autoGeoMinElev } from './e2eChainEdit.js'
 import { useLbReport } from '../shared/useLbReport.js'
 import { syncAutoNames, adoptAutoFlag, withAutoFlag, newCfgName, newFolderName, copyNameOf } from '../shared/lbAutoName.js'
@@ -253,7 +253,7 @@ function defaultChain(name) {
   a.carrier = defaultCarrier()
   return { _id: uid('c'), name: name || '', nameAuto: true, nodes: [a, s, b], hops: [h1, h2] }
 }
-// 每个段起点都得有一份具体的体制：ensureSegCarriers（e2eChainEdit.js）没有就整套照抄链首＝「和第一跳一致」。
+// 每个跳起点都得有一份具体的体制：ensureSegCarriers（e2eChainEdit.js）没有就整套照抄链首＝「和第一跳一致」。
 // 链首那份体制（唯一定义业务速率的地方）
 const headCarrier = computed(() => (cur.value && cur.value.nodes[0] && cur.value.nodes[0].carrier) || null)
 const chains = reactive([defaultChain()])
@@ -352,9 +352,10 @@ function resultValue(rowId, d) {
   if (d.customId) return customVals.value[rowId]?.[d.key] || '—'
   const v = systemDataByRow.value[rowId]?.[d.key]
   if (v == null) return '—'
-  if (d.scientific) return cellNum(results[rowId]?.[d.key])
+  const raw = results[rowId]?.[d.sourceKey ?? d.key]
+  if (d.scientific) return cellNum(raw)
   const scale = resultScales.value[d.key]
-  return scale ? fmtScaled(scale.conv(v)) : cellNum(results[rowId]?.[d.key] ?? v)
+  return scale ? fmtScaled(scale.conv(v)) : cellNum(raw ?? v)
 }
 const resultBad = (rowId, d) => d.key === 'e2eMarginResult' && systemDataByRow.value[rowId]?.[d.key] < 0
 const rowReadouts = computed(() => selectedBudgetRows.value.map((row) => ({
@@ -387,22 +388,22 @@ function onChainTableKey(event) {
   } else if (event.key === 'Escape') { selectedRowIds.value = []; colPickOpen.value = false }
 }
 
-// 信息速率不守恒（3GPP 段的速率由本段物理层参数定，链首钉不住）：引擎逐段比对后报出，这里只陈述数字
+// 信息速率不守恒（3GPP 载波的速率由本跳物理层参数定，链首钉不住）：引擎逐跳比对后报出，这里只陈述数字
 const rateMismatchText = computed(() => {
   const d = curResult.value
   const mm = d && Array.isArray(d.rateMismatch) ? d.rateMismatch : []
   if (!mm.length) return ''
-  return mm.map((m) => `第 ${m.seg} 段信息比特率 ${m.rateKbps.toFixed(3)} kbit/s ≠ 链首 ${m.headKbps.toFixed(3)} kbit/s`).join('；')
+  return mm.map((m) => `第 ${m.seg} 跳信息比特率 ${m.rateKbps.toFixed(3)} kbit/s ≠ 链首 ${m.headKbps.toFixed(3)} kbit/s`).join('；')
 })
 
-// 链路自动命名：没起过名就随节点走（「发信站→收信站 · 1星2跳」），用户改过一次即钉死。
+// 链路自动命名：没起过名就随节点走（「发信站→收信站 · 1星1跳」），用户改过一次即钉死。
 // 名字是数据（存进 configs.json、显示在 <input> 与打了 skip 的名字位上），呈现层翻不到 ⇒ 生成时按语言出字。
 function chainAutoName(row) {
   if (!row) return ''
   const a = row.nodes[0], b = row.nodes[row.nodes.length - 1]
   const nSat = row.nodes.filter((n) => n.kind !== 'es').length
   const head = `${a && a.name ? a.name : ''}→${b && b.name ? b.name : ''}`
-  const n = row.hops.length
+  const n = segmentsOf(row.nodes).length
   return `${head} · ` + byLang(`${nSat}星${n}跳`, `${nSat} sat${nSat > 1 ? 's' : ''}, ${n} hop${n > 1 ? 's' : ''}`)
 }
 function syncChainNames() {
@@ -440,14 +441,14 @@ function removeChain(i) {
 }
 
 // —— 链路条编辑：插入 / 删除 / 类型切换 ——
-// 改拓扑的数据逻辑（跳参数按新类型重新播种、链首换人时移交业务体制、端点卫星归一为再生类）在
+// 改拓扑的数据逻辑（段参数按新类型重新播种、链首换人时移交业务体制、端点卫星归一为再生类）在
 // e2eChainEdit.js，口径与踩过的坑见那边的头注；这里只建节点（站名按语言、站址按角色）、出提示、收尾刷新。
-// 改拓扑即作废这条链上一次解出的自动几何：它是按【旧的】跳序解的，跳的增删会让它整体错位，
+// 改拓扑即作废这条链上一次解出的自动几何：它是按【旧的】段序解的，段的增删会让它整体错位，
 // 挂在新拓扑上显示就是张冠李戴。结果本身照旧留着（另有「输入已变」提示），只清几何。
 function clearSolved(row) { if (row) delete geoSolved[row._id] }
 // 编辑被挡住时的提示（e2eChainEdit 回提示键；文案留在窗口这一侧）
 const EDIT_BLOCKED = {
-  relayOnSpaceHop: '地面转接站仅能插在星间跳上（两端须是卫星）',
+  relayOnSpaceHop: '地面转接站仅能插在星间段上（两端须是卫星）',
   minNodes: '链最少 2 个节点',
   esEsAfterRemove: '删除后将出现地球站直连地球站（非卫星链路）',
   esEs: '地球站不能直连地球站'
@@ -477,7 +478,7 @@ function toggleKind(i) {
   ensureSegCarriers(row); markStale()
 }
 // 端点在「地球站 ⇄ 卫星」之间切换：链两端不必是地球站——载波可以从星上发起（星上载荷直发），
-// 也可以在星上解调结算（只算上行段）。切完相邻那一跳的类型会变（星地 ⇄ 星间），照例重新播种。
+// 也可以在星上解调结算（只算上行段）。切完相邻那一段的类型会变（星地 ⇄ 星间），照例重新播种。
 // 出厂占位站名切换端点时不带过去（「发信站」挂在卫星头上是张冠李戴）；用户自己起的名跟着走。
 const PLACEHOLDER_NODE_NAMES = Object.values(NODE_NAMES).flat()
 function toggleEndpoint(i) {
@@ -526,7 +527,7 @@ const selHopFields = computed(() => {
   return base
     .filter((f) => f.key !== 'slantRange' && f.key !== 'rangeKm')
     .map((f) => (f.key === 'elevation'
-      ? { ...f, label: '最小工作仰角', tip: '本跳的最低工作仰角门限：自动几何据此解最差工况（斜距最大的那一刻）' }
+      ? { ...f, label: '最小工作仰角', tip: '本段最低工作仰角，用于求解最大斜距' }
       : f))
 })
 // 卫星节点：库条目做底、行内 ov 覆盖（空值 = 跟随库；占位符显示库里的数）
@@ -682,20 +683,20 @@ watch(chains, () => scanSites('live'), { deep: true })
 
 const nodeIsRelay = computed(() => !!(cur.value && selNode.value && selNode.value.kind === 'es' && sel.index > 0 && sel.index < cur.value.nodes.length - 1))
 
-// —— 逐段载波体制 ——
-// 再生类节点解调-重调即可换调制：它出发的那一段用它自己选的体制（不选＝跟随链路那份）。
-// 段起点＝发信站 / 再生卫星 / 地面转接站 / 链首卫星，与引擎的分段口径同一套（segmentsOf）。
+// —— 逐跳载波体制 ——
+// 再生类节点解调-重调即可换调制：它出发的那一跳用它自己选的体制（不选＝跟随链路那份）。
+// 跳起点＝发信站 / 再生卫星 / 地面转接站 / 链首卫星，与引擎的划分口径同一套（segmentsOf）。
 const segRanges = computed(() => segmentsOf((cur.value && cur.value.nodes) || []))
-// 该节点【起】的段（发侧：在这里重新编码调制）与【止】的段（收侧：在这里解调）
+// 该节点【起】的跳（发侧：在这里重新编码调制）与【止】的跳（收侧：在这里解调）
 const selSegIndex = computed(() => (cur.value && sel.type === 'node') ? segRanges.value.findIndex((s) => s.from === sel.index) : -1)
 const selEndSegIndex = computed(() => (cur.value && sel.type === 'node') ? segRanges.value.findIndex((s) => s.to === sel.index) : -1)
-// 本段那份体制：段起点节点自己那份，没有就是链首那份（＝和第一跳一致）
+// 本跳那份体制：跳起点节点自己那份，没有就是链首那份（＝和第一跳一致）
 const segCarrierForm = (si) => {
   const sg = segRanges.value[si]
   const nd = (sg && cur.value) ? cur.value.nodes[sg.from] : null
   return (nd && nd.carrier) || headCarrier.value || {}
 }
-// 收侧那台解调器的实际门限 C/N = 入段体制的门限 C/N + 本节点的解调实现损失。
+// 收侧那台解调器的实际门限 C/N = 上一跳体制的门限 C/N + 本节点的解调实现损失。
 // 两项都只由这个面板上看得见的输入定，故就地算——没点过计算也有数，改体制 / 填损失当场跟上
 // （口径与算式见 e2eParams.thresholdEffLive；门限 C/N 与门限 Es/N₀ 同值，那里有推导）。
 // 纯激光段没有 C/N 门限（判据是接收光功率对所需接收功率）⇒ 不出这一行。
@@ -705,7 +706,7 @@ const selThresholdEff = computed(() => {
   if (i > 0 && hopTypeOf(nodes[i - 1], nodes[i], cur.value.hops[i - 1]) === 'laser') return null
   return thresholdEffLive(segCarrierForm(selEndSegIndex.value), (selNode.value || {}).demodLossDb)
 })
-// 段标尺上的体制名：业务速率（全链同一个）+ 本段调制与码率
+// 跳标尺上的体制名：业务速率（全链同一个）+ 本跳调制与码率
 function segCarrierNameOf(row, si) {
   const segment = segmentsOf(row?.nodes || [])[si]
   const f = (segment && row.nodes[segment.from]?.carrier) || row?.nodes?.[0]?.carrier || {}
@@ -721,10 +722,10 @@ const unitAdaptive = ref(isUnitAdaptive())
 const fmtQtyRate = (kbps) => (unitAdaptive.value && Math.abs(kbps) >= 1000 ? (kbps / 1000).toFixed(3).replace(/\.?0+$/, '') + ' Mbit/s' : String(Number(kbps.toFixed(3))) + ' kbit/s')
 
 // ============ 几何：手动 / 自动 ============
-// 与 NGSO / 再生式两窗同一套口径，差别只在这里逐跳各解各的（一条链上每一跳的星、站、频率都不同）：
-//   · 星地跳——按该跳卫星的轨道 + 地面端站址解最差工况：GSO 走静止几何（定点经度 → 斜距/仰角）、
+// 与 NGSO / 再生式两窗同一套口径，差别只在这里逐段各解各的（一条链上每一段的星、站、频率都不同）：
+//   · 星地段——按该段卫星的轨道 + 地面端站址解最差工况：GSO 走静止几何（定点经度 → 斜距/仰角）、
 //     NGSO 选星走平台 SGP4/SDP4、NGSO 手填走圆轨道闭式。此档下「仰角」字段是【最低仰角】门限。
-//   · 星间跳——按两端卫星轨道解时窗内最差（最大）星间距离（双 SGP4 + 地球临边遮挡判可见）。
+//   · 星间段——按两端卫星轨道解时窗内最差（最大）星间距离（双 SGP4 + 地球临边遮挡判可见）。
 // ★ 自动档不改用户单元格：解出来的几何只写进【送算的那份链描述子】与 geoSolved（供检查器/链路条
 //   显示），切回手动仍是用户自己填的那两个数——两档互不覆盖，切换不丢数。
 const GEO_MODES = [{ v: 'manual', l: '手动' }, { v: 'auto', l: '自动最差' }]
@@ -760,8 +761,8 @@ const satOrbitOf = (nd) => orbitSpecOf(satCfgOf(nd), satTree.value)
 const satLabelOf = (nd) => (nd && (nd.name || ((satCfgOf(nd) || {}).name) || '')) || ''
 
 // —— 手动几何的派生建议值（口径见 e2eParams.js 的 gsoLookAngles/suggestIslRangeKm 头注）——
-// 换卫星 / 改仰角 / 改站址纬度海拔 ⇒ 斜距自动重算；GSO 星地跳连仰角一起回填（真几何，站与星定了
-// 它就定了）；星间跳按两星轨道给建议距离。触发指纹只含【几何输入】，不含斜距/距离本身——
+// 换卫星 / 改仰角 / 改站址纬度海拔 ⇒ 斜距自动重算；GSO 星地段连仰角一起回填（真几何，站与星定了
+// 它就定了）；星间段按两星轨道给建议距离。触发指纹只含【几何输入】，不含斜距/距离本身——
 // 用户手改的格子在下一次几何输入变化前保持不动。自动档不扫（红线：自动档不改用户单元格）。
 const _geoSeedFp = new Map()   // hop._id → 上次见到的几何输入指纹
 function hopSeedInfo(row, i) {
@@ -822,7 +823,7 @@ function scanGeoSeeds(prime) {
       if (prev === info.fp) continue
       _geoSeedFp.set(h._id, info.fp)
       if (prime) continue                              // 场景载入：只记指纹，存盘值优先
-      // 几何输入变了（prev 有值）⇒ 重算回填；新出现的跳只在格子为空时给建议值
+      // 几何输入变了（prev 有值）⇒ 重算回填；新出现的段只在格子为空时给建议值
       //（复制链路 / 载入分享包带来的既有数不动）
       if (prev !== undefined || info.empty) info.apply()
     }
@@ -834,7 +835,7 @@ const stationGeoOf = (nd, hop) => ({
   lonDeg: pf(nd.longitude), latDeg: pf(nd.latitude), altKm: (pf(nd.altitude) || 0),
   minElevDeg: pf(hop.elevation) || 0, freqGHz: pf(hop.frequency) || 14
 })
-// 解一条链的全部跳几何，就地写进 chain（送算的那份纯数据）。失败即返回报因，绝不兜底编数。
+// 解一条链的全部段的几何，就地写进 chain（送算的那份纯数据）。失败即返回报因，绝不兜底编数。
 // 时窗起点按场景的「起点」设置取（shared/geoT0.js，与 NGSO / 再生式同口径）：时间轴此刻 / 点「计算」时的系统时间 / 指定时刻。
 async function solveChainGeometry(row, chain) {
   const t0ISO = resolveGeoT0ISO(geoT0Mode.value, geoT0ISO.value)
@@ -847,23 +848,23 @@ async function solveChainGeometry(row, chain) {
     if (t === 'up' || t === 'down') {
       const es = (t === 'up') ? a : b, satNode = (t === 'up') ? b : a
       const orbit = satOrbitOf(satNode)
-      if (!orbit) return { error: `第 ${i + 1} 跳：卫星「${satLabelOf(satNode)}」没有可用轨道（GSO 需定点经度；NGSO 需轨道高度或选一颗星）` }
-      // 地面站 → 单颗透明转发星 → 地面站是一段，收发两跳必须取同一瞬间。
-      // 再生类节点仍按独立解调段求解；单边星地跳给求解器同一站。
+      if (!orbit) return { error: `第 ${i + 1} 段：卫星「${satLabelOf(satNode)}」没有可用轨道（GSO 需定点经度；NGSO 需轨道高度或选一颗星）` }
+      // 地面站 → 单颗透明转发星 → 地面站是一跳，收发两段必须取同一瞬间。
+      // 再生类节点仍按独立解调的跳求解；单边星地段给求解器同一站。
       const paired = t === 'up' && b.kind === 'txp' && row.nodes[i + 2]?.kind === 'es'
       const endpoints = paired ? [es, row.nodes[i + 2]] : [es]
       const sites = []
       for (const [offset, station] of endpoints.entries()) {
         const hop = row.hops[i + offset]
         const st = stationGeoOf(station, hop)
-        if (!isFinite(st.lonDeg) || !isFinite(st.latDeg)) return { error: `第 ${i + offset + 1} 跳地球站「${station.name || ''}」缺经纬度` }
-        if (!isFinite(pf(hop.elevation))) return { error: `第 ${i + offset + 1} 跳缺最低仰角（°）` }
+        if (!isFinite(st.lonDeg) || !isFinite(st.latDeg)) return { error: `第 ${i + offset + 1} 段地球站「${station.name || ''}」缺经纬度` }
+        if (!isFinite(pf(hop.elevation))) return { error: `第 ${i + offset + 1} 段缺最低仰角（°）` }
         st.minElevDeg = autoGeoMinElev(orbit, st.minElevDeg)
         sites.push(st)
       }
       let g = null
       try { g = await api.linkBudget.ngsoGeometry({ orbit, tx: sites[0], rx: sites[1] || sites[0], t0ISO, horizonHours: geoHorizonHours.value }) } catch (e) { g = null }
-      if (!g || !g.feasible) return { error: `第 ${i + 1} 跳几何无解：${g?.reason || '求解失败'}` }
+      if (!g || !g.feasible) return { error: `第 ${i + 1} 段几何无解：${g?.reason || '求解失败'}` }
       for (const offset of sites.keys()) {
         const j = i + offset
         const down = t === 'down' || offset === 1
@@ -876,12 +877,12 @@ async function solveChainGeometry(row, chain) {
     } else {
       // 手动圆轨道历元钉到本链 t0（pinCircularEpoch）：主进程星间端点缺历元按计算那一刻补，与时间轴上的 t0 不同步
       const orbitA = pinCircularEpoch(satOrbitOf(a), t0ISO), orbitB = pinCircularEpoch(satOrbitOf(b), t0ISO)
-      if (!orbitA || !orbitB) return { error: `第 ${i + 1} 跳：星间两端须各有可用轨道（「${satLabelOf(!orbitA ? a : b)}」缺轨道）` }
+      if (!orbitA || !orbitB) return { error: `第 ${i + 1} 段：星间两端须各有可用轨道（「${satLabelOf(!orbitA ? a : b)}」缺轨道）` }
       let g = null
       try { g = await api.linkBudget.islGeometry({ orbitA, orbitB, t0ISO, horizonHours: geoHorizonHours.value, freqGHz: pf(h.frequency) || 23 }) } catch (e) { g = null }
-      if (!g || !g.feasible) return { error: `第 ${i + 1} 跳星间几何无解：${(g && g.reason) || '求解失败'}` }
+      if (!g || !g.feasible) return { error: `第 ${i + 1} 段星间几何无解：${(g && g.reason) || '求解失败'}` }
       // 两端解到同一位置（同一颗星 / 同一定点经度）时距离为 0：报因，别把 0 写进引擎再报「缺距离」
-      if (!(g.worst.rangeKm > 0)) return { error: `第 ${i + 1} 跳星间距离解得 0 km（两端是同一颗星或同一定点经度）` }
+      if (!(g.worst.rangeKm > 0)) return { error: `第 ${i + 1} 段星间距离解得 0 km（两端是同一颗星或同一定点经度）` }
       chain.hops[i].rangeKm = g.worst.rangeKm.toFixed(1)
       // 手动圆轨道（representative）的时刻只是示意，不给定位
       solved.push({ rangeKm: g.worst.rangeKm.toFixed(1), method: g.method || '', visibleFrac: g.visibility ? g.visibility.visibleFrac : null,
@@ -890,7 +891,7 @@ async function solveChainGeometry(row, chain) {
   }
   return { solved }
 }
-// 本跳在自动档解出的几何（检查器/链路条读它显示；手动档为空）
+// 本段在自动档解出的几何（检查器/链路条读它显示；手动档为空）
 const solvedHop = (rowId, i) => (geoSolved[rowId] || [])[i] || null
 const curSolvedHop = computed(() => (cur.value && sel.type === 'hop') ? solvedHop(cur.value._id, sel.index) : null)
 
@@ -904,7 +905,7 @@ function markStale() { _inGen++; if (Object.keys(results).length) resultsStale.v
 
 // —— 计算前预校验（D6）——
 // 数值格不是数、或越出字段范围（schema 的 min / max，口径见 shared/lbValidate.js）：引擎按前缀解析会静默算出错数，
-// 故开算前逐链查一遍——各跳（按跳的类型取字段表；自动几何下距离不是输入，不查）、地球站节点（站址 / 功放 / 解调）、
+// 故开算前逐链查一遍——各段（按段的类型取字段表；自动几何下距离不是输入，不查）、地球站节点（站址 / 功放 / 解调）、
 // 卫星节点的行内覆盖值。坏链不送引擎、该链结果清空并写明是哪一格；通知条常驻列出前 3 处与总数。
 function chainBadItems(row) {
   const items = []
@@ -919,7 +920,7 @@ function chainBadItems(row) {
     const t = hopTypeOf(row.nodes[k], row.nodes[k + 1], h)
     let fs = t === 'laser' ? HOP_LASER_FIELDS : t === 'isl' ? HOP_ISL_FIELDS : HOP_GS_FIELDS
     if (!geoManual.value) fs = fs.filter((f) => f.key !== 'slantRange' && f.key !== 'rangeKm')
-    take(`第 ${k + 1} 跳`, fs, h)
+    take(`第 ${k + 1} 段`, fs, h)
   })
   return items
 }
@@ -951,7 +952,7 @@ async function compute() {
       if (gone()) continue
       if (badChains.has(row)) { delete results[row._id]; delete geoSolved[row._id]; errors[row._id] = badChains.get(row); continue }
       const chain = buildChain(row, { es: resolveEs, sat: resolveSat })
-      // 自动档：先按各跳的星与站解几何，写进这份链描述子（用户单元格不动）
+      // 自动档：先按各段的星与站解几何，写进这份链描述子（用户单元格不动）
       delete geoSolved[row._id]
       if (!geoManual.value) {
         const g = await solveChainGeometry(row, chain)
@@ -981,7 +982,7 @@ async function compute() {
 }
 
 // SLA 可用度档位扫描：整表一次批量 IPC（见 core 的 scanSlaTiers）。
-// 端到端按同一个 k 缩放链上全部地球站节点的可用度（星间跳保持指定可用度），使系统可用度恰为该档；
+// 端到端按同一个 k 缩放链上全部地球站节点的可用度（星间段保持指定可用度），使系统可用度恰为该档；
 // 不钉工作点——正向电平递推本就没有自由变量。会话态、不入存档；随结果一起过期。
 // ★ 出 IPC 前必须现造纯数据：Vue 的 Proxy 过不了结构化克隆，invoke 当场抛且无 catch 时全静默。
 let _slaChainOf = {}                 // 最近一次计算送进引擎的链描述子（按行 _id），惰性扫描要照它重跑
@@ -1060,7 +1061,7 @@ let _offUnitMode = null
 onMounted(() => { _offUnitMode = onUnitModeChange((v) => { unitAdaptive.value = v; refreshDoc() }) })
 onBeforeUnmount(() => { if (_offUnitMode) _offUnitMode() })
 
-// 拼表在 shared/lbWaterfallTsv.js（四窗一份）：多列段出列头（逐段汇总「C/(N+I) / 段余量」取段自带的 heads），
+// 拼表在 shared/lbWaterfallTsv.js（四窗一份）：多列段出列头（逐跳汇总「C/(N+I) / 跳余量」取段自带的 heads），
 // 空格保位——早先这里把空串格滤掉再拼，符号列空着或某侧没值时整行左移、与列头错位
 async function copyWaterfallTsv() {
   if (!segments.value.length) return
@@ -1071,9 +1072,9 @@ async function copyWaterfallTsv() {
 // ============ SLA 建议 ============
 // 功能区「导出 › SLA」→ LbSlaDialog，纯逻辑在 shared/lbSla.js。建议值只从链结果推导（本窗没有
 // 「留底入参」那一层：链描述子由 buildChain 现组，可用度/频率/极化都能从 hops[] 与 transponders[]
-// 直接读回）。带宽逐透明星一行，不合成链级数；MIR = CIR（逐段体制可不同，不做 ACM 外推）。
+// 直接读回）。带宽逐透明星一行，不合成链级数；MIR = CIR（逐跳体制可不同，不做 ACM 外推）。
 // 可用度构成按链上实际的实体数计：地球站几个就乘几个（链首按发信射频、其余按收信射频），卫星几颗
-// 就乘几颗 —— 三跳的链比单跳多两个环节，承诺值本就该低一截。
+// 就乘几颗 —— 三段的链比单段多两个环节，承诺值本就该低一截。
 // 采用值/勾选存在链上（row.sla），随场景与分享包自然带走；SLA 参数是场景级。
 // ★ 弹窗自带链路下拉（slaIdx），与左侧链列表的聚焦项（curIdx）分开走：填 SLA 不该把详细预算
 //   和拓扑图一起拽到别的链上去。打开时对齐到当前聚焦链，之后各走各的。
@@ -1177,8 +1178,8 @@ const slaAllOn = computed(() => {
 // 此处只把本窗的数据源接上去。两处与三窗不同，都是本窗的事实而不是新口径：
 //   ① 一条【链】就是三窗口径里的一条【链路】：#N、发信站 → 收信站取链首/链尾节点名。
 //   ② 不带 inputs（三窗的「输入参数」块走各自的 FIELD_GROUPS + 单条链路一份入参）——
-//      端到端的入参逐节点、逐跳各一份，而它们已经由瀑布的 cls:'param' 三段（载波与调制 /
-//      逐跳几何与时延 / 收发链参数）逐项列全了。另立一份字段字典只会与表单漂移。
+//      端到端的入参逐节点、逐段各一份，而它们已经由瀑布的 cls:'param' 三段（载波与调制 /
+//      逐段几何与时延 / 收发链参数）逐项列全了。另立一份字段字典只会与表单漂移。
 //   ③ 没有图表区（本窗不出地理场图 / 链路视图），故 vizAvailable=false、恒不带图。
 // segments 交给主进程按 orbitType 现补（同一个 buildWaterfallSegments，与屏幕同源），
 // 于是「全部链」都有全量段，而不只是屏幕上正看着的那一条。
@@ -1217,8 +1218,8 @@ const { reportDlg, reportVariant, openReportDialog, openSlaReportDialog, submitR
   lang: () => reportLang.value,
   appVersion: () => appVersion.value,
   paramsFor: () => null,
-  // 总报告「逐参数对照」头两行（标准 / 调制编码）：逐段交出该段起点节点那份载波体制（段切割与
-  // buildChain 同一口径：段起点没有自己那份就照抄链首），标准名由 useLbReport 解析、调制编码取引擎逐段回显
+  // 总报告「逐参数对照」头两行（标准 / 调制编码）：逐跳交出该跳起点节点那份载波体制（跳的划分与
+  // buildChain 同一口径：跳起点没有自己那份就照抄链首），标准名由 useLbReport 解析、调制编码取引擎逐跳回显
   carrierOf: (l) => {
     const row = chains.find((r) => r._id === l.rowId)
     if (!row) return null
@@ -1266,9 +1267,9 @@ const { reportDlg, reportVariant, openReportDialog, openSlaReportDialog, submitR
 // ============ 工具：斜距 / 星间距离 ============
 const slantToolOpen = ref(false)
 const islToolOpen = ref(false)
-// 斜距工具挂在【当前选中的星地跳】上：工具交回的是轨道高度，斜距按该跳地面端的站址纬度/海拔
-// 与本跳仰角走 WGS-84「绕站一圈最大值」算出（口径与 NGSO / 再生式两窗完全一致，见 shared/slantRange.js）。
-// scope='all' 时把本链路全部星地跳按各自的站址与仰角一起填。
+// 斜距工具挂在【当前选中的星地段】上：工具交回的是轨道高度，斜距按该段地面端的站址纬度/海拔
+// 与本段仰角走 WGS-84「绕站一圈最大值」算出（口径与 NGSO / 再生式两窗完全一致，见 shared/slantRange.js）。
+// scope='all' 时把本链路全部星地段按各自的站址与仰角一起填。
 const gsHops = computed(() => {
   if (!cur.value) return []
   const out = []
@@ -1285,7 +1286,7 @@ const slantToolPair = computed(() => {
   return { hop: cur.value.hops[sel.index], es: t === 'up' ? cur.value.nodes[sel.index] : cur.value.nodes[sel.index + 1] }
 })
 // 轨道 spec → 代表高度：orbitAltKmOf 已上移到 e2eParams.js（几何建议值与斜距工具共用）
-// 工具初值的轨道高度：优先取本跳那颗星【自己的轨道】（GSO 35786 / NGSO 选星或手填的高度）——
+// 工具初值的轨道高度：优先取本段那颗星【自己的轨道】（GSO 35786 / NGSO 选星或手填的高度）——
 // 卫星库有了轨道之后，这个数不该再靠斜距反推。星没有轨道时才退回由斜距 + 仰角反推一个量级。
 const slantToolAlt = computed(() => {
   const p = slantToolPair.value
@@ -1313,7 +1314,7 @@ function applySlantFill({ altKm, scope }) {
   }
   slantToolOpen.value = false
   markStale()
-  toast(n ? `已按各跳站址与仰角填入 ${n} 处斜距（轨道高度 ${Number(altKm).toFixed(0)} km）` : '没有可填的星地跳')
+  toast(n ? `已按各段站址与仰角填入 ${n} 处斜距（轨道高度 ${Number(altKm).toFixed(0)} km）` : '没有可填的星地段')
 }
 const spaceHops = computed(() => {
   if (!cur.value) return []
@@ -1323,7 +1324,7 @@ const spaceHops = computed(() => {
 // 库里那颗星没有可用轨道时 orbit 为 null，工具里退回「自定义轨道」四项。
 const islToolSats = computed(() => satConfigs.map((c) => ({ id: c.id, name: c.name || c.form.satelliteName || c.id, orbit: orbitSpecOf(c, satTree.value), summary: satSummary(c) })))
 const islToolHop = computed(() => (sel.type === 'hop' && isSpaceHop(selHopType.value)) ? cur.value.hops[sel.index] : null)
-// 打开工具时两端直接落在本跳那两颗星上
+// 打开工具时两端直接落在本段那两颗星上
 const islToolSrc = computed(() => {
   if (!cur.value || sel.type !== 'hop' || !isSpaceHop(selHopType.value)) return { a: '', b: '' }
   const a = cur.value.nodes[sel.index], b = cur.value.nodes[sel.index + 1]
@@ -1336,7 +1337,7 @@ function applyIslRangeFill({ rangeKm, scope }) {
   for (const h of list) { if (rangeKm > 0) { h.rangeKm = Number(rangeKm).toFixed(1); n++ } }
   islToolOpen.value = false
   markStale()
-  toast(n ? `已填入 ${n} 处星间链路距离` : '没有可填的星间跳')
+  toast(n ? `已填入 ${n} 处星间链路距离` : '没有可填的星间段')
 }
 
 // ============ 场景持久化 ============
@@ -1485,7 +1486,6 @@ const rowRefWarn = (row) => {
   }
   return bad.length ? `引用悬空：${[...new Set(bad)].join(' / ')}（已回退到库中第一份）` : ''
 }
-const segCountOf = (row) => segmentsOf(row.nodes).length
 const cellNum = (v) => (v === '' || v == null ? '—' : v)
 const marginCls = (v) => { const n = parseFloat(v); return isFinite(n) && n < 0 ? 'st-bad' : '' }   // 只有负余量转危险色；正值中性（四窗同口径）
 // 注：转发器功率/带宽占比不进这张表——那是【某一颗透明星】的资源账，不是端到端的量，
@@ -1630,9 +1630,9 @@ async function reloadSatTree() {
 //       取不到退回手动轨道（高度 / 倾角取主窗口那一拍的值）。同一批里同一颗星（satKey）只解一次；解不出的那颗星所在链路算跳过。
 //   站：站名 / 经纬度入节点（降雨率 / 海拔由 scanSites 按站址取）；带天线口径 → 按口径对号地球站库（shared/lbStationType.js），
 //       没带口径沿用缺省引用（库第一份，同新建节点）。本窗的地球站库没有损耗字段，天线罩记不进库条目：
-//       罩损（mapLinks.radomeLossDb，按该跳频率分档）并进与它相邻的星地跳「其他损耗」——自它发出的上行跳、进它的下行跳。
-//   跳：按类型播种（同 e2eChainEdit.reseedHop：星地按上 / 下行侧向默认，星间 / 激光走星间默认）；斜距 / 星间距离留空，手动档由 scanGeoSeeds 给建议值。
-//   节点：链端卫星恒为再生（与引擎端点归一同口径），中间卫星按载荷的转发方式；体制落链首（defaultCarrier），段起点照抄。
+//       罩损（mapLinks.radomeLossDb，按该段频率分档）并进与它相邻的星地段「其他损耗」——自它发出的上行段、进它的下行段。
+//   段：按类型播种（同 e2eChainEdit.reseedHop：星地按上 / 下行侧向默认，星间 / 激光走星间默认）；斜距 / 星间距离留空，手动档由 scanGeoSeeds 给建议值。
+//   节点：链端卫星恒为再生（与引擎端点归一同口径），中间卫星按载荷的转发方式；体制落链首（defaultCarrier），跳起点照抄。
 const _ctxQueue = []
 let _ctxReady = false, _ctxChain = Promise.resolve()
 // 失败不再静默（A5）：从地图带对象进来没成，通知条常驻报因
@@ -1719,7 +1719,7 @@ function esIdForSite(p) {
   return esConfigs[esConfigs.length - 1].id
 }
 // 本窗收任何有效链路。推来的 ctx.links 只经主进程清洗过形状，结构判据（同 mapLinks.linkIssues）在这里再校一遍：
-// ≥ 2 节点、跳数 = 节点数 − 1、站有经纬度、相邻不同为地球站、相邻不为同一颗星、跳类型与两端相符、激光跳两端须为再生卫星（链端卫星恒再生）
+// ≥ 2 节点、段数 = 节点数 − 1、站有经纬度、相邻不同为地球站、相邻不为同一颗星、段类型与两端相符、激光段两端须为再生卫星（链端卫星恒再生）
 const okSite = (p) => !!p && p.t === 'es' && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon))
 function chainFits(c) {
   const ps = c && Array.isArray(c.nodes) ? c.nodes : [], hs = c && Array.isArray(c.hops) ? c.hops : []
@@ -1778,7 +1778,7 @@ async function isFactoryChain(row) {
   if (!row || row.nameAuto === false || row.sla) return false
   const ref = defaultChain()
   if (row.nodes.length !== ref.nodes.length || row.hops.length !== ref.hops.length) return false
-  const bare = (o) => { const r = JSON.parse(JSON.stringify(o)); delete r._id; return r }
+  const bare = (o) => { const r = JSON.parse(JSON.stringify(o)); delete r._id; delete r._geoAuto; return r }
   const phName = (v) => { for (const k in NODE_NAMES) if (isDefaultName(v, ...NODE_NAMES[k])) return '#' + k; return v }
   const dry = JSON.parse(JSON.stringify(row))
   const derived = dry.hops.map((h, i) => {
@@ -2010,7 +2010,7 @@ onMounted(async () => {
                 <!-- 原第三行「算法 · 正向递推」是固定说明（CLAUDE.md），已删，三行竖排还会把功能区撑高一截；
                      其口径挪到本组组名「计算」的 title 上。★ 不并进下面「几何」的 title：英文界面按整串查词典，
                      拼出来的新串查不到，会译成中英夹杂的残句 -->
-                <label title="几何来源：自动最差＝按各跳卫星的轨道解最差工况（GSO 静止几何 / NGSO 选星走 SGP4 / NGSO 手填走圆轨道闭式；星间跳按两星轨道取时窗内最大距离），此时「仰角」字段是最低仰角门限；手动＝斜距与仰角、星间距离由各跳自己填"><span>几何</span>
+                <label title="自动模式按轨道和最低工作仰角求最差工况，手动模式逐段指定距离和仰角"><span>几何</span>
                   <select v-model="geoMode" style="width: 86px"><option v-for="g in GEO_MODES" :key="g.v" :value="g.v">{{ g.l }}</option></select>
                 </label>
                 <label v-if="!geoManual" title="从起点起在此时窗内解最差工况几何"><span>时窗</span>
@@ -2032,8 +2032,8 @@ onMounted(async () => {
                 {{ computing ? '计算中…' : '计算' }}
               </button>
               <!-- 几何工具统一挂在「计算」组（三窗同一处、同一枚图标）：只服务于手动几何档 -->
-              <button class="lbr-big" :disabled="!gsHops.length || !geoManual" title="斜距工具：按站址纬度/海拔/仰角与轨道高度计算 WGS-84 最大斜距（绕站一圈取最大），填入本跳或本链路全部星地跳（几何=自动时斜距由求解器给出，本工具仅服务于手动档）" @click="slantToolOpen = true"><Icon name="ruler-dimension-line" :size="16" />斜距</button>
-              <button class="lbr-big" :disabled="!spaceHops.length || !geoManual" title="星间距离工具：两星轨道在时间轴上的星间距离，填入本跳或本链路全部星间跳（几何=自动时距离由求解器给出，本工具仅服务于手动档）" @click="islToolOpen = true"><Icon name="ruler-dimension-line" :size="16" />星间距离</button>
+              <button class="lbr-big" :disabled="!gsHops.length || !geoManual" title="按站址、仰角和轨道高度计算 WGS-84 最大斜距，可应用于本段或全部星地段" @click="slantToolOpen = true"><Icon name="ruler-dimension-line" :size="16" />斜距</button>
+              <button class="lbr-big" :disabled="!spaceHops.length || !geoManual" title="按两星轨道计算星间距离，可应用于本段或全部星间段" @click="islToolOpen = true"><Icon name="ruler-dimension-line" :size="16" />星间距离</button>
             </div>
             <div class="lbr-cap" title="端到端仅有正向电平递推一种算法：多跳下反算欠定（目标余量可由发信站功放、任一透明星回退、任一再生星 EIRP 补足）">计算</div>
           </div>
@@ -2081,7 +2081,7 @@ onMounted(async () => {
                     <th class="c-nm">名称</th>
                     <th class="c-n" title="由链首载波指定的端到端信息比特率">信息比特率 (kbit/s)</th>
                     <th class="c-n" title="链上节点数（发信站 + 中继 + 收信站）">节点数</th>
-                    <th class="c-n" title="被再生类节点（再生卫星 / 地面转接站）切出的段数">段数</th>
+                    <th class="c-n" title="相邻节点之间的链路段数">段数</th>
                     <th v-for="d in resultDefsOn" :key="d.key" class="c-n c-res" :title="d.tip || d.label">{{ d.label }}<i v-if="resultUnit(d)"> ({{ resultUnit(d) }})</i></th>
                     <th class="c-act"></th>
                   </tr>
@@ -2097,7 +2097,7 @@ onMounted(async () => {
                     </td>
                     <td class="c-n">{{ cellNum(chainInfoRate(row)) }}</td>
                     <td class="c-n">{{ row.nodes.length }}</td>
-                    <td class="c-n">{{ segCountOf(row) }}</td>
+                    <td class="c-n">{{ row.hops.length }}</td>
                     <td v-for="d in resultDefsOn" :key="d.key" class="c-n c-res" :class="{ 'st-bad': resultBad(row._id, d) }">{{ resultValue(row._id, d) }}</td>
                     <td class="c-act">
                       <span v-if="errors[row._id]" class="e2-err" :title="errors[row._id]"><Icon name="alert-triangle" :size="12" /></span>
@@ -2136,25 +2136,25 @@ onMounted(async () => {
               <aside class="e2-insp">
                 <div v-if="selectedChainRows.length > 1 && cur" class="e2-insp-chain"><b class="lbx-rr-no">#{{ curIdx + 1 }}</b><span data-i18n-skip>{{ cur.name }}</span></div>
                 <div class="e2-insp-hd">
-                  <span class="e2-insp-t"><LbResourceIcon v-if="selNode" :kind="selNode.kind === 'es' ? 'station' : 'sat'" />{{ sel.type === 'node' ? '节点' : 'hop' }}</span>
+                  <span class="e2-insp-t"><LbResourceIcon v-if="selNode" :kind="selNode.kind === 'es' ? 'station' : 'sat'" />{{ sel.type === 'node' ? '节点' : '段' }}</span>
                   <span class="e2-insp-s" data-i18n-skip>{{ sel.type === 'node' ? (selNode && selNode.name) : (selHopType === 'up' ? '星地上行' : selHopType === 'down' ? '星地下行' : selHopType === 'laser' ? '星间激光' : '星间微波') }}</span>
                 </div>
                 <div v-if="!cur" class="e2-insp-none">暂无链路。</div>
                 <template v-else-if="sel.type === 'node' && selNode">
-                  <!-- 收侧：解调器（按上一段体制解调，实际门限 = 理论门限 + 本机实现损失） -->
+                  <!-- 收侧：解调器（按上一跳体制解调，实际门限 = 理论门限 + 本机实现损失） -->
                   <template v-if="selEndSegIndex >= 0">
                     <div class="e2-sub"><LbResourceIcon kind="carrier" />解调（入）</div>
                     <div class="e2-ref">
-                      <span class="e2-ref-l" title="从上一段进来的那条载波：本节点按它的体制解调">入段体制</span>
+                      <span class="e2-ref-l" title="本节点按上一跳的载波体制解调">上一跳体制</span>
                       <span class="e2-ro" data-i18n-skip>{{ segCarrierName(selEndSegIndex) }}</span>
                     </div>
                     <E2eFields :fields="NODE_DEMOD_FIELDS" :form="selNode" />
                     <div v-if="selThresholdEff !== null" class="e2-ref">
-                      <span class="e2-ref-l" title="入段门限 C/N 与本节点解调实现损耗之和">实际门限 C/N</span>
+                      <span class="e2-ref-l" title="上一跳门限 C/N 与本节点解调实现损耗之和">实际门限 C/N</span>
                       <span class="e2-ro">{{ selThresholdEff }} dB</span>
                     </div>
                   </template>
-                  <!-- 发侧：编码调制器（本节点发出的那一段用什么体制；链首那份还定义业务速率） -->
+                  <!-- 发侧：编码调制器（本节点发出的那一跳用什么体制；链首那份还定义业务速率） -->
                   <template v-if="selSegIndex >= 0 && selNode.carrier">
                     <div class="e2-sub"><LbResourceIcon kind="carrier" />调制（出）</div>
                     <div v-if="sel.index > 0" class="e2-ref">
@@ -2175,7 +2175,7 @@ onMounted(async () => {
                       <button class="e2-edit" title="在资源库中编辑该站型" @click="editInLibrary('station', selNode.esId)"><Icon name="external-link" :size="12" /></button>
                     </div>
                     <div v-if="nodeIsRelay" class="e2-tagline">地面转接站</div>
-                    <!-- 功放快调：段起点（发信站 / 转接站上行侧）才有电平意义；空＝跟随库，占位显示库值 -->
+                    <!-- 功放快调：跳起点（发信站 / 转接站上行侧）才有电平意义；空＝跟随库，占位显示库值 -->
                     <E2eFields v-if="selSegIndex >= 0" :fields="NODE_ES_TX_FIELDS" :form="selNode" :base="selEsBase" />
                     <div class="e2-ref">
                       <label for="e2-site-name" class="e2-ref-l" :title="byLang('搜索城市或地图站址', 'Search cities or map sites')">站名</label>
@@ -2217,7 +2217,7 @@ onMounted(async () => {
                       <span class="e2-ref-l">名称</span>
                       <input v-model="selNode.name" class="e2-in wide" data-i18n-skip :placeholder="selSatBase.satelliteName || ''" />
                     </div>
-                    <div class="e2-tagline">{{ selNode.kind === 'regen' ? '再生（解调-重调，切段）' : '透明（变频放大转发）' }}</div>
+                    <div class="e2-tagline">{{ selNode.kind === 'regen' ? '再生（解调-重调）' : '透明（变频放大转发）' }}</div>
                     <E2eFields :fields="selSatFields" :form="selNode.ov" :base="selSatBase" />
                     <template v-if="selIntfFields.length">
                       <div class="e2-sub"><Icon name="device-analytics" :size="14" /> 干扰</div>
@@ -2227,9 +2227,9 @@ onMounted(async () => {
                 </template>
                 <template v-else-if="sel.type === 'hop' && selHop">
                   <E2eFields :fields="selHopFields" :form="selHop" />
-                  <!-- 自动几何：本跳解出来的斜距/仰角（或星间距离）——用户单元格不动，这里报实际送算的那份 -->
+                  <!-- 自动几何：本段解出来的斜距/仰角（或星间距离）——用户单元格不动，这里报实际送算的那份 -->
                   <div v-if="!geoManual && curSolvedHop" class="e2-auto">
-                    <span class="e2-auto-l" title="按本跳卫星轨道与站址解出的最差工况几何（送入引擎的即为该几何；上方单元格是手动档的值，不被覆盖）">自动几何</span>
+                    <span class="e2-auto-l" title="按本段卫星轨道与站址求得的最差工况几何">自动几何</span>
                     <template v-if="curSolvedHop.rangeKm">{{ curSolvedHop.rangeKm }} km</template>
                     <template v-else>{{ curSolvedHop.slantRange }} km · {{ curSolvedHop.elevation }}°</template>
                     <em v-if="curSolvedHop.method">{{ curSolvedHop.method }}</em>
@@ -2264,10 +2264,10 @@ onMounted(async () => {
                  :elev-deg="slantToolPair ? slantToolPair.hop.elevation : 25"
                  :lat-deg="slantToolPair ? slantToolPair.es.latitude : (cur && cur.nodes[0] ? cur.nodes[0].latitude : 0)"
                  :sta-alt-km="slantToolPair ? slantToolPair.es.altitude : (cur && cur.nodes[0] ? cur.nodes[0].altitude : 0)"
-                 :row-count="gsHops.length" :has-row="!!slantToolPair" side-label="星地跳"
+                 :row-count="gsHops.length" :has-row="!!slantToolPair" side-label="星地段"
                  @fill="applySlantFill" @close="slantToolOpen = false" />
     <LbIslRangeTool :open="islToolOpen" :sats="islToolSats" :src-a="islToolSrc.a" :src-b="islToolSrc.b"
-                    :row-count="spaceHops.length" :has-row="!!islToolHop" :default-hours="24" side-label="星间跳"
+                    :row-count="spaceHops.length" :has-row="!!islToolHop" :default-hours="24" side-label="星间段"
                     @fill="applyIslRangeFill" @close="islToolOpen = false" />
 
     <!-- 交付级报告：元信息 / 输出格式与三窗同一个对话框。viz-available=false —— 本窗没有图表区，
@@ -2395,7 +2395,7 @@ html[data-theme='dark'] .lb-shell { --up: #4a8fc9; --dn: #d2792f; }
 .e2-insp :deep(.bb-i) { font-size: var(--fs-3); padding: 2px 4px; background-color: transparent; border-color: transparent; }
 .e2-insp :deep(.bb-i:hover) { background-color: var(--wash-hover); border-color: var(--border); }
 .e2-insp :deep(.bb-i:focus) { background-color: var(--bg); border-color: var(--accent-ui); }
-/* 速率链：非锚点＝算出来的，退一档；锁定档（下游段）整列都是读数 */
+/* 速率链：非锚点＝算出来的，退一档；锁定档（下游跳）整列都是读数 */
 .e2-insp :deep(.bb-rt .bb-i) { color: var(--text-muted); }
 .e2-insp :deep(.bb-rt .bb-i.bb-anch) { color: var(--text); }
 .e2-insp :deep(.bb-i[readonly]) { cursor: not-allowed; }
@@ -2428,11 +2428,11 @@ html[data-theme='dark'] .lb-shell { --up: #4a8fc9; --dn: #d2792f; }
 .e2-city-n { min-width: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-3); }
 .e2-city-x { flex: 1; min-width: 0; font-size: var(--fs-2); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .e2-city-g { flex: none; font-size: var(--fs-2); color: var(--text-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
-/* 行首标签列：四字标签（业务速率 / 入段体制 / 解调实现…）在 42px 下会折行，给到 60px 并钉住不换行。
+/* 行首标签列：四字标签（业务速率 / 上一跳体制 / 解调实现…）在 42px 下会折行，给到 60px 并钉住不换行。
    ★ 是 min-width 不是 width：定死宽度时更长的标签（实际门限 C/N）会溢出去压在读数上。
    四字及以下一律吃满 60px ⇒ 读数列照旧对齐，只有超长那一行把自己的读数往右推。 */
 .e2-ref-l { flex: none; min-width: 60px; font-size: var(--fs-3); color: var(--text-muted); white-space: nowrap; }
-/* 只读读数（入段体制 / 实际门限 / 本段速率）：与输入行同高，无框 */
+/* 只读读数（上一跳体制 / 实际门限 / 本跳速率）：与输入行同高，无框 */
 .e2-ro { flex: 1; min-width: 0; font-size: var(--fs-3); color: var(--text); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .e2-tagline { font-size: var(--fs-2); color: var(--text-faint); margin: 2px 0 5px; }
 .e2-sub { margin: 8px 0 3px; padding-bottom: 2px; font-size: var(--fs-3); letter-spacing: var(--ls-label); color: var(--text-muted); border-bottom: 1px solid var(--lb-rule); }

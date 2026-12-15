@@ -52,17 +52,22 @@ try {
   ;({ buildReportPdf } = require('../../../electron/services/reportPdf'))
 } finally { Module._load = originalLoad }
 
-const filename = fileURLToPath(new URL('../../../src/report/ReportOverview.vue', import.meta.url))
-const { descriptor } = parse(fs.readFileSync(filename, 'utf8'), { filename })
-const compiled = compileScript(descriptor, { id: 'pdf-overview', inlineTemplate: true, templateOptions: { ssr: true } })
-const componentModule = new Module(filename)
-componentModule.filename = filename
-componentModule.paths = require.resolve.paths('vue')
-componentModule._compile(transformSync(compiled.content, { format: 'cjs' }).code, filename)
-const ReportOverview = componentModule.exports.default
+function printComponent(name) {
+  const filename = fileURLToPath(new URL(`../../../src/report/${name}.vue`, import.meta.url))
+  const { descriptor } = parse(fs.readFileSync(filename, 'utf8'), { filename })
+  const compiled = compileScript(descriptor, { id: name, inlineTemplate: true, templateOptions: { ssr: true } })
+  const componentModule = new Module(filename)
+  componentModule.filename = filename
+  componentModule.paths = require.resolve.paths('vue')
+  componentModule._compile(transformSync(compiled.content, { format: 'cjs' }).code, filename)
+  return componentModule.exports.default
+}
+const ReportOverview = printComponent('ReportOverview')
+const ReportBudgetTables = printComponent('ReportBudgetTables')
 const fixture = (lang, orbitType = 'GEO') => {
   const model = buildReportModel({ lang, orbitType, satelliteName: 'SAT-1', frequencyBand: 'Ku',
     links: [{ no: 1, txName: 'TX-1', rxName: 'RX-1', ok: true, data: { linkmargin: '2.50' },
+      inputs: [{ title: 'RF', rows: [{ label: 'f', value: '14.25', unit: 'GHz' }] }],
       figures: [{ title: 'Budget contour', dataUrl: 'data:image/png;base64,cHJlc2VydmVk' }] }] })
   enrichReportModel(model)
   return model
@@ -86,6 +91,11 @@ for (const lang of ['zh', 'en']) {
   assert.ok(html.includes(handedOff.topologyReference.dataUrl) && html.includes(expected.caption),
     'The print page renders the illustration and source caption, not just model metadata')
   assert.ok(html.includes('943') && html.includes('398'), 'The original aspect ratio is available before decoding')
+  const { inputs, segments } = handedOff.links[0]
+  const details = await renderToString(createSSRApp(ReportBudgetTables, { lang, inputs, segments, unitHeading: handedOff.t.unit }))
+  const headings = [...details.matchAll(/<th class="unit">([^<]+)<\/th>/g)].map((m) => m[1])
+  assert.deepEqual(headings, Array(1 + segments.length).fill(lang === 'en' ? 'Dimension' : '量纲'))
+  assert.ok(details.includes('>GHz</td>') && details.includes('>dB</td>'))
 }
 for (const lang of ['zh', 'en']) for (const orbitType of ['REGEN', 'E2E']) {
   const model = fixture(lang, orbitType), before = JSON.stringify(model.links)

@@ -10,7 +10,8 @@
 //   · 气象：站点列表由弹窗编辑后整份发回 envLive.sites；读数随时钟由 envLive 自己刷，装配成快照推过去。
 // 主进程只中继（electron/main.js 的 perfWin）；推过去的一律是纯数据（JSON 克隆），响应式代理过不了 IPC。
 import { ref, watch, nextTick } from 'vue'
-import { cityLabelText } from './usePerfTable.js'
+import { cityLabelText, timedPattern } from './usePerfTable.js'
+import { propOf, overlayVersion } from '../constellation/satPos.js'
 import { usePerfTableCatalog } from './perfTableCatalog.js'
 import { cityBoxItems } from './cityBoxes.js'
 import { perfGeomOf, pointingSig } from './useSatPerfTable.js'
@@ -173,8 +174,7 @@ export function createPerfWinHost(D) {
   function polygonsSnap() {
     return (D.polygons?.() || []).map(pg => ({ id: pg.id, name: pg.name || byLang('未命名多边形', 'Unnamed polygon'), color: pg.color, n: pg.pts.length }))
   }
-  function groundCtxSnap(key) {
-    const ctx = D.grd.getPerfContext(antennaOf(key))
+  function groundCtxSnap(key, ctx = timedPattern(D.grd.getPerfContext(antennaOf(key)))) {
     if (!ctx) return { ctx: null, ctxBeams: [] }
     return {
       ctx: { key, pol: ctx.settings?.pol, satName: ctx.satName, antName: ctx.antName, beams: ctx.beams.length, satNo: ctx.satNo, antNo: ctx.antNo },
@@ -182,17 +182,24 @@ export function createPerfWinHost(D) {
     }
   }
   // 带时刻的城市行按那一刻取值：源星沿星历走到那一刻、指向按各自语义重算（与对星表时段扫描同一套 perfGeomOf）。
-  // 没有带时刻的行 / 宿主没给星历钩子 → null（时刻只作一列读数，取值照当前时刻）
+  // 只有不带时刻的行按当前时刻取值。时标行解不出时，保留行并将该时刻读数留空。
   // 返回 { at, fp }：at 懒建几何（缓存全命中时一次星历都不解），fp＝带时刻行取值的全部输入指纹
   // （时钟不在里面：带时刻行的值只看自己那一刻）。
   function ctxAtOf(ctx, stations, opts) {
-    if (!ctx || ctx.noEph || !ctx.meta || typeof D.perfGeomEnv !== 'function' || typeof D.satcovTimes !== 'function') return null
+    if (!ctx) return null
     if (!(stations || []).some((s) => Number.isFinite(s.tMs))) return null
+    const missing = { at: () => null, fp: null }
+    if (!ctx.meta || typeof D.perfGeomEnv !== 'function' || typeof D.satcovTimes !== 'function') return missing
     let env = null, times = null
-    try { env = D.perfGeomEnv(ctx) || {}; times = D.satcovTimes() } catch { return null }
+    try { env = D.perfGeomEnv(ctx) || {}; times = D.satcovTimes() }
+    catch (e) { console.warn('[GRD] 航点星历不可用', e); return missing }
+    if ((ctx.noEph || ctx.dynamic) && !env.srcRec) return missing
     let geom = null, bad = false
     const at = (tMs) => {
-      if (!geom && !bad) { try { geom = perfGeomOf(ctx, times, env) } catch { bad = true } }
+      if (!geom && !bad) {
+        try { geom = perfGeomOf(ctx, times, env) }
+        catch (e) { console.warn('[GRD] 航点几何不可用', e); bad = true }
+      }
       if (!geom) return null
       const m = geom.srcMetaAt(tMs)
       return m ? { basis: geom.basisAt(tMs, m), meta: m } : null
@@ -210,9 +217,10 @@ export function createPerfWinHost(D) {
     try { sig = pointingSig(ctx.settings, m) } catch { sig = null }
     try {
       return JSON.stringify([
-        ctx.key, ctx.anRev || 0, ctx.satNo, ctx.antNo, ctx.satName, ctx.antName, oid(ctx.igrid), oid(ctx.icomp),
+        ctx.key, ctx.anRev || 0, ctx.satNo, ctx.antNo, ctx.satName, ctx.antName, ctx.igrid, ctx.icomp,
         ctx.beams.map((b) => b.bi + ':' + oid(b.beam) + ':' + (b.seq || '')), ctx.settings, sig, opts,
-        oid(src && src.rec), src ? 0 : [m.satLon, m.satLat, m.satAlt], oid(bore && bore.rec), ccOff
+        oid(propOf(src)), src ? 0 : [m.satLon, m.satLat, m.satAlt], oid(propOf(bore)),
+        !!src?._cc, !!bore?._cc, ccOff, overlayVersion(), env.attVersion, !!env.attAt
       ])
     } catch { return null }   // 设置里有拼不成 JSON 的东西 → 不缓存（每拍照旧全算）
   }
@@ -220,7 +228,7 @@ export function createPerfWinHost(D) {
   function refreshGround(key) {
     const list = winsOf('ground', key)
     if (!list.length) { _groundCache.delete(key); return }
-    const ctx = D.grd.getPerfContext(antennaOf(key))
+    const ctx = timedPattern(D.grd.getPerfContext(antennaOf(key)))
     const opts = D.perf.getOpts(key)
     const stations = D.perf.stationsOf(key)
     const ca = ctxAtOf(ctx, stations, opts)
@@ -230,7 +238,7 @@ export function createPerfWinHost(D) {
       if (!cache || cache.fp !== ca.fp) { cache = { fp: ca.fp, map: new Map() }; _groundCache.set(key, cache) }
     } else _groundCache.delete(key)
     const r = D.perf.computeRows(ctx, opts, stations, ca ? ca.at : null, cache)
-    const snap = groundCtxSnap(key)
+    const snap = groundCtxSnap(key, ctx)
     for (const w of list) push(w.id, { rows: r.rows, ctx: snap.ctx, ctxBeams: snap.ctxBeams, stamp: D.timeLabel(), tzMode: D.tzMode() })
   }
   function pushGroundFull(w) {
@@ -296,7 +304,7 @@ export function createPerfWinHost(D) {
       case 'ready': w.ready = true; pushGroundFull(w); break
       case 'locate': D.locate?.(p); break
       case 'statistics': {
-        const ctx = D.grd.getPerfContext(antennaOf(key))
+        const ctx = timedPattern(D.grd.getPerfContext(antennaOf(key)))
         const opts = { ...D.perf.getOpts(key), filterOn: false }
         const stations = D.perf.stationsOf(key)
         const ca = ctxAtOf(ctx, stations, opts)
@@ -543,7 +551,7 @@ export function createPerfWinHost(D) {
     const list = offs; offs = []
     for (const off of list) { try { off() } catch { /* 已摘 */ } }
     for (const w of wins.values()) { for (const s of w.stops) { try { s() } catch { /* 已停 */ } } w.stops = [] }
-    wins.clear(); queue.clear(); closing.clear()
+    wins.clear(); queue.clear(); closing.clear(); _groundCache.clear()
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = 0 }
     if (_boxT) { clearTimeout(_boxT); _boxT = 0 }
   }

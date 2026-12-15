@@ -81,7 +81,19 @@ export async function loadDefaultSiteGeo(api) {
 
 // Persist the last automatic value. Immutable replacements keep undo snapshots
 // and rows cloned by the grid independent. A manual edit detaches just that cell.
+const pendingGeo = new WeakMap()
+const heightTag = key => key === 'rxAltitude' ? '_rxSiteAltitude' : '_siteAltitude'
+
+// 航点高度随对应站址更新。按侧保存，允许手工改成与自动值相同的数字。
+export function importSiteHeight(row, key, metres) {
+  if (!Number.isFinite(metres)) return
+  manualGeoValue(row, key)
+  row[heightTag(key)] = row[key] = String(metres / 1000)
+}
+
 export function manualGeoValue(row, key) {
+  pendingGeo.get(row)?.delete(key)
+  if (key === 'altitude' || key === 'rxAltitude') delete row[heightTag(key)]
   if (row._geoAuto?.[key] == null) return
   const auto = { ...row._geoAuto }
   delete auto[key]
@@ -95,22 +107,43 @@ function writeAuto(row, key, value) {
   row._geoAuto = { ...row._geoAuto, [key]: value }
 }
 
+// 只等待仍然对应当前单元格的查询，先前站址的慢响应不参与本轮计算。
+export async function waitForStationGeo(rows) {
+  const jobs = new Set()
+  for (const row of rows) {
+    const cells = pendingGeo.get(row)
+    if (cells) for (const job of cells.values()) jobs.add(job)
+  }
+  await Promise.all(jobs)
+}
+
 export async function fillStationGeo(api, row, lonK, latK, rainK, elevK, skip) {
   const keys = []
+  if (!pendingGeo.has(row)) pendingGeo.set(row, new Map())
+  const pending = pendingGeo.get(row)
   for (const key of [rainK, elevK]) {
     if (!key) continue   // 日凌只取海拔
     const wasAuto = row._geoAuto?.[key] != null && row[key] === row._geoAuto[key]
-    manualGeoValue(row, key)
+    pending.delete(key)
     if (skip?.has(key)) continue
+    const imported = key === elevK && row[heightTag(key)] != null && row[key] === row[heightTag(key)]
+    manualGeoValue(row, key)
     // Remove stale data before IPC so immediate calculations use the new site.
-    if (wasAuto) row[key] = ''
+    if (wasAuto || imported) row[key] = ''
     if (blank(row[key])) keys.push(key)
   }
   const lat = num(row[latK]), lon = num(row[lonK])
   if (!keys.length || lat == null || lon == null || !api?.linkBudget?.geoFill) return
-  let geo
-  try { geo = await api.linkBudget.geoFill(lat, lon) } catch { return }
-  if (!geo || geo.locked || num(row[latK]) !== lat || num(row[lonK]) !== lon) return
+  // 失败仍保持留空，交给计算内核按当前坐标查图。不得把错误值记为自动值。
+  let request
+  try { request = Promise.resolve(api.linkBudget.geoFill(lat, lon)).catch(() => null) } catch { return }
+  for (const key of keys) pending.set(key, request)
+  const geo = await request
+  const current = geo && !geo.locked && num(row[latK]) === lat && num(row[lonK]) === lon
   // A manual value typed while waiting for IPC (including zero) wins.
-  for (const key of keys) writeAuto(row, key, geoStr(geo, key === rainK ? 'rainRate' : 'altitude'))
+  for (const key of keys) {
+    if (pending.get(key) !== request) continue
+    pending.delete(key)
+    if (current) writeAuto(row, key, geoStr(geo, key === rainK ? 'rainRate' : 'altitude'))
+  }
 }

@@ -10,7 +10,7 @@ import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { validateValue, validateRows, validateForm, rangeText, rangeTitle, invalidTitle } from '../../../src/shared/lbValidate.js'
+import { validateValue, validateRows, validateForm, rangeText, rangeTitle, invalidTitle, limitWarning, balanceWarning } from '../../../src/shared/lbValidate.js'
 import { numStrict, NUM_RE } from '../../../src/shared/num.js'
 import * as GEO from '../../../src/linkbudget/params.js'
 import * as NGSO from '../../../src/ngso/ngsoParams.js'
@@ -79,6 +79,17 @@ const FREE = { key: 'sfdRef', label: 'SFDref', unit: 'dBW/m²', type: 'num', def
       ...E2E.NODE_DEMOD_FIELDS, ...E2E.HOP_GS_FIELDS, ...E2E.HOP_ISL_FIELDS, ...E2E.HOP_LASER_FIELDS]]
   ]
   for (const [name, fields] of all) {
+    const siteAvail = fields.filter(f => f.availabilityAltitude)
+    ok(`${name}：地面年可用度标明上下限，保留晴空和空间站例外`, siteAvail.length > 0 && siteAvail.every(f =>
+      ['50', '99.99999', '100', ''].every(v => !limitWarning(f, v)) &&
+      limitWarning(f, '49') === '低于 50%' && limitWarning(f, '99.999999') === '超过 99.99999%' &&
+      !limitWarning(f, '49', { [f.availabilityAltitude]: 100 })))
+    const soft = fields.filter(f => ['centerFrequency','rxCenterFrequency','frequency','islFreq','antennaEfficiency','rxAntennaEfficiency'].includes(f.key))
+    ok(`${name}：频率、天线效率超限只提示，保留下限和格式校验`, soft.length >= 4 && soft.every(f =>
+      !limitWarning(f, '100') && !limitWarning(f, '') && !limitWarning(f, 'abc') &&
+      limitWarning(f, '１０１') === (f.unit === '%' ? '超过 100%' : '超过 100 GHz') &&
+      !validateRows([f], [{[f.key]:'101'}]).length && !validateForm([f], {[f.key]:'101'}).length &&
+      validateValue(f, '0') && validateValue(f, 'abc')))
     const badDef = fields.filter((f) => f.type === 'num' && validateValue(f, f.def))
     ok(`★ ${name}：出厂缺省值全部合法`, badDef.length === 0, badDef.map((f) => f.key + '=' + f.def).join(', '))
     const badRange = fields.filter((f) => (f.min != null && typeof f.min !== 'number') || (f.max != null && typeof f.max !== 'number')
@@ -88,8 +99,10 @@ const FREE = { key: 'sfdRef', label: 'SFDref', unit: 'dBW/m²', type: 'num', def
     ok(`${name}：频率 / 经纬度 / 可用度 / 口径都带范围`, ['centerFrequency', 'rxCenterFrequency', 'frequency', 'longitude', 'latitude', 'uplinkAvailability', 'availability', 'antennaDiameter']
       .filter((k) => fields.some((f) => f.key === k && f.type === 'num')).every((k) => withRange.some((f) => f.key === k)))
   }
-  const fq = GEO.ALL_FIELDS.find((f) => f.key === 'centerFrequency')
-  ok('GSO 上行频率填 14250 → 标红（单位 GHz）', validateValue(fq, '14250') && validateValue(fq, '14250').code === 'range')
+  const message = (solveMode, resolvedMargin, overDb = 0) => balanceWarning({data:{solveMode,exact:{overDb}},resolvedMargin})
+  ok('只对超出 ±50 dB 的实际平衡点提示', !message('balance', 50) && !message('balance', -50) &&
+    !message('margin', 55) && !message('power', -55) && !message('overbalance', 53, 3) &&
+    !!message('overbalance', -49, 2) && !!message('balance', 50.1) && !!message('balance', -55))
 }
 
 // ---------- ④ 渲染端与引擎同一语法 ----------

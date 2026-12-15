@@ -111,7 +111,7 @@ function setRainModel(mode) {
   for (const row of cases) {
     if (mode === 'auto') {
       if (row.rainRate !== row._geoAuto?.rainRate) row._manualRainRate = row.rainRate
-      autoGeo(row)
+      autoGeo(row, row._siteAltitude != null ? new Set(['altitude']) : undefined)
     } else if (row._manualRainRate != null) {
       manualGeoValue(row, 'rainRate')
       row.rainRate = row._manualRainRate
@@ -575,7 +575,7 @@ async function applyToolContext(c) {
     const at = fresh ? 0 : cases.length
     cases.splice(at, fresh ? cases.length : 0, ...rows)
     const fills = []
-    for (let i = at; i < at + rows.length; i++) fills.push(autoGeo(cases[i]))   // 取回响应式代理：异步回填才触发重绘
+    for (let i = at; i < at + rows.length; i++) fills.push(autoGeo(cases[i], cases[i]._siteAltitude != null ? new Set(['altitude']) : undefined))   // 取回响应式代理：异步回填才触发重绘
     // 等海拔 / 降雨率回填落定再往下走（autoGeo 自带 try/catch、从不 reject，取不到就原样留着）；回填值随后由自动保存落盘
     await Promise.all(fills)
   }

@@ -32,22 +32,32 @@ function run(){
   const s=selection.value, start=performance.now()
   const regions=merge.value?[{polygons:polygons.value,name:t('合并所选区域','Union')}]:polygons.value.map(p=>({name:p.name,polygons:[p]}))
   const w=worker=new Worker(new URL('./region.worker.js',import.meta.url),{type:'module'})
-  const items=[]
+  const items=[],issues=[]
   let mesh
   progress.value=0
   config.value=[['UTC',new Date(s.timeMs).toISOString()],['N',size.value],['Union',String(merge.value)],['Options',JSON.stringify(s.options)],
     ['Mode',s.regionMode],...(s.regionMode==='joint'?[['Service','Max absolute directivity (RSS for ratios)']]:[]),
+    ...s.failures.map(reason=>['Unavailable',reason]),
     ...polygons.value.flatMap(p=>p.pts.map(pt=>[p.name,pt.join(', ')])),
     ...s.beams.map(({name,ctx,bm})=>[name,JSON.stringify({id:ctx.key,beam:bm.seq,pol:ctx.settings.pol,gainOffset:ctx.settings.gainOffset,pathLoss:ctx.settings.pathLoss,ctype:ctx.settings.ctype,refDb:ctx.settings.refDb,basis:ctx.basis,igrid:ctx.igrid,icomp:ctx.icomp})])]
-  function fail(msg){if(worker===w){cancel();error.value=msg}}
+  function finish(){
+    if(worker!==w)return
+    cancel()
+    results.value=items
+    ms.value=Math.round(performance.now()-start)
+    config.value.push(...issues.map(reason=>['Error',reason]))
+    error.value=issues.length ? issues[0]+(issues.length>1?' (+'+(issues.length-1)+')':'') : ''
+  }
+  function fail(msg){issues.push(msg);finish()}
   w.onerror=e=>fail(e.message||'Worker')
   w.onmessage=({data})=>{
     if(worker!==w)return
     if(data.error)return fail(data.error)
+    if(data.issue)issues.push(data.issue)
     if(data.progress!=null)progress.value=data.progress
     if(data.mesh)mesh=data.mesh
     if(data.row)items.push({...data.row,mesh})
-    if(data.done){cancel();results.value=items;ms.value=Math.round(performance.now()-start)}
+    if(data.done)finish()
   }
   try {w.postMessage({selection:s,regions,resolution:size.value})} catch(e){fail(e.message)}
 }

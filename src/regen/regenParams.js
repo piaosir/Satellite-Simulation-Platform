@@ -17,7 +17,7 @@
 
 import { defaultsFor, withFieldDefaults } from '../ngso/ngsoParams.js'
 import { satelliteBand } from '../shared/lbSatBand.js'
-import { halfStr, pf } from '../shared/num.js'   // 全角减号/数字归一到半角，避免负数（经纬度/EIRP/SFDref 等）被引擎 Number()/parseFloat() 吞掉
+import { halfStr, numStrict } from '../shared/num.js'   // 全角减号/数字归一到半角，避免负数（经纬度/EIRP/SFDref 等）被引擎 Number()/parseFloat() 吞掉
 // 数值字段（type:'num'）先归一全角→半角再入参；文本/select 原样（勿改站名等）
 const putNum = (obj, f, v) => { obj[f.key] = f.type === 'num' ? halfStr(v) : v }
 
@@ -54,10 +54,10 @@ export const FIELD_GROUPS = [
     key: 'sat', title: '卫星群', icon: 'sat',
     fields: [
       { key: 'satelliteName', label: '卫星名称', type: 'text', def: 'Satellite', target: 'sat' },
-      { key: 'centerFrequency', label: '上行中心频率', tip: '上行中心频率', unit: 'GHz', type: 'num', min: 0.1, max: 100, def: '14.25', target: 'link', pair: 'up' },
+      { key: 'centerFrequency', label: '上行中心频率', tip: '上行中心频率', unit: 'GHz', type: 'num', min: 0.1, softMax: 100, def: '14.25', target: 'link', pair: 'up' },
       { key: 'uplinkPolarization', label: '上行极化方式', tip: '上行极化方式', type: 'select', options: ['V', 'H', 'L', 'R'], def: 'V', target: 'link', pair: 'up' },
       // 下行频率/极化：再生式下行模式用（上行模式忽略）。一颗星天然有上/下行两套频率极化，故并入卫星群。
-      { key: 'rxCenterFrequency', label: '下行中心频率', tip: '下行中心频率（再生式下行用）', unit: 'GHz', type: 'num', min: 0.1, max: 100, def: '12.5', target: 'link', pair: 'dn' },
+      { key: 'rxCenterFrequency', label: '下行中心频率', tip: '下行中心频率（再生式下行用）', unit: 'GHz', type: 'num', min: 0.1, softMax: 100, def: '12.5', target: 'link', pair: 'dn' },
       { key: 'downlinkPolarization', label: '下行极化方式', tip: '下行极化方式（再生式下行用）', type: 'select', options: ['V', 'H', 'L', 'R'], def: 'H', target: 'link', pair: 'dn' },
       { key: 'orbitAltitude', label: '轨道高度', tip: '圆轨道高度；选星（卫星/天线树选择、从星历搜索）后由所选卫星轨道自动确定。手动几何下改它即重算各行斜距', unit: 'km', type: 'num', min: 0, minEx: true, def: '8000', target: 'link', pair: 'orbit' },
       { key: 'orbitInclination', label: '轨道倾角', tip: '轨道倾角；选星后由所选卫星轨道根数自动确定', unit: '°', type: 'num', min: 0, max: 180, def: '45', target: 'sat', pair: 'orbit' },
@@ -80,7 +80,7 @@ export const FIELD_GROUPS = [
     key: 'station', title: '地球站', icon: 'dish',
     fields: [
       { key: 'antennaDiameter', rxKey: 'rxAntennaDiameter', label: '天线口径', tip: '收发共用天线的物理口径', side: 'common', unit: 'm', type: 'num', min: 0.1, max: 50, def: '2.4', target: 'link' },
-      { key: 'antennaEfficiency', label: '天线口径效率', side: 'tx', unit: '%', type: 'num', min: 0, minEx: true, max: 100, def: '65', target: 'link' },
+      { key: 'antennaEfficiency', label: '天线口径效率', side: 'tx', unit: '%', type: 'num', min: 0, minEx: true, softMax: 100, def: '65', target: 'link' },
       { key: 'paBackoff', label: '功放输出回退', side: 'tx', unit: 'dB', type: 'num', min: 0, def: '0', target: 'link' },
       { key: 'feederLoss', label: '发射馈线损耗', tip: 'MEO 预设 0.5 dB：2.4 m 用户站短馈线（大型关口站长波导为 3 dB 量级）', side: 'tx', unit: 'dB', type: 'num', min: 0, def: '0.5', target: 'link' },
       { key: 'uplinkPowerControl', label: '上行功率控制', tip: '上行功率控制 (Uplink Power Control)', side: 'tx', type: 'select', options: ['否', '是', '自定义'], def: '否', target: 'link' },
@@ -92,7 +92,7 @@ export const FIELD_GROUPS = [
       // hero:true 仅指渲染位置——与口径并列排在配置面板顶部主参数条（功放是站型的另一个定性指标），side 仍为 'tx'。
       { key: 'opPowerW', label: '功放功率预设', tip: '扣除功放输出回退前的发射功率', side: 'tx', hero: true, unit: 'W', type: 'num', min: 0, minEx: true, def: '0.2', target: 'op' },
       // —— 接收链（工作点 G/T 的构成量）：天线（口径共用公共字段）+ 噪温 + 馈线 → 引擎按 gOverTe = 天线增益 − 系统噪温dB − 馈线损耗 算 G/T（含精确雨致 G/T 劣化）——
-      { key: 'rxAntennaEfficiency', label: '天线口径效率', side: 'rx', unit: '%', type: 'num', min: 0, minEx: true, max: 100, def: '65', target: 'link' },
+      { key: 'rxAntennaEfficiency', label: '天线口径效率', side: 'rx', unit: '%', type: 'num', min: 0, minEx: true, softMax: 100, def: '65', target: 'link' },
       { key: 'rxAntennaNoiseTempMode', label: '天线噪声温度模式', tip: '自动采用 ITU-R P.618-14 §3 晴空天空噪声温度，另计 25 K 地面拾取工程估值。自定义值以晴空为基准。', side: 'rx', type: 'select', options: ['自动', '自定义'], def: '自动', target: 'link' },
       { key: 'rxAntennaNoiseTemp', label: '天线噪声温度', tip: '接收天线输出端的晴空噪声温度', side: 'rx', unit: 'K', type: 'num', min: 0, def: '35', target: 'link' },
       { key: 'rxReceiverNoiseTemp', label: '接收机等效噪声温度', side: 'rx', tip: '折算至接收机输入端的等效噪声温度', unit: 'K', type: 'num', min: 0, def: '75', target: 'link' },
@@ -126,7 +126,7 @@ export const FIELD_GROUPS = [
       { key: 'altitude', label: '海拔高度', alias: ['海拔', 'Altitude', 'Tx station · Altitude', '发信站·海拔', 'Tx station · Height above mean sea level'], tip: '相对于平均海平面的地球站高度', unit: 'km', type: 'num', def: '', target: 'link', auto: 'elev' },
       // 工作点（功放功率）已随站型移入「地球站配置」发射参数（opPowerW，见 station 组）
       { key: 'rainRate', label: '降雨率 R₀.₀₁', alias: ['R0.01%', 'Tx station · R0.01%', '发信站·R0.01%', 'Tx station · Rain rate R₀.₀₁'], tip: 'ITU-R P.837-8 平均年内超越 0.01% 时间的 1 分钟点降雨率', unit: 'mm/h', type: 'num', min: 0, def: '', target: 'link', auto: 'rain' },
-      { key: 'uplinkAvailability', label: '年可用度', tip: '超过 99.999% 为雨衰外推估算，最高 99.99999%，100% 为晴空', alias: ['可用度', 'Availability', 'Tx station · Availability', '发信站·可用度', 'Tx station · Annual availability'], unit: '%', type: 'num', min: 0, max: 100, def: '100', target: 'link' }   // 出厂 100%＝晴天（p=0：雨衰 / 云衰 / XPD 全不计入，2026-09-16 用户拍板）
+      { key: 'uplinkAvailability', label: '年可用度', tip: '超过 99.999% 为雨衰外推估算，最高 99.99999%，100% 为晴空', alias: ['可用度', 'Availability', 'Tx station · Availability', '发信站·可用度', 'Tx station · Annual availability'], unit: '%', type: 'num', min: 0, max: 100, availabilityAltitude: 'altitude', def: '100', target: 'link' }   // 出厂 100%＝晴天（p=0：雨衰 / 云衰 / XPD 全不计入，2026-09-16 用户拍板）
     ]
   },
   {
@@ -150,7 +150,7 @@ export const FIELD_GROUPS = [
       { key: 'rxSlantRange', label: '斜距', tip: '收信站到卫星的星地斜距。随仰角 / 纬度 / 海拔 / 轨道高度自动计算（WGS-84，取绕站一圈的最大值），也可直接改；上述四项变化时重新计算。', unit: 'km', type: 'num', min: 0, minEx: true, def: '', target: 'link', manualOnly: true },
       { key: 'rxAltitude', label: '海拔高度', alias: ['海拔', 'Altitude', 'Rx station · Altitude', '收信站·海拔', 'Rx station · Height above mean sea level'], tip: '相对于平均海平面的地球站高度', unit: 'km', type: 'num', def: '', target: 'link', auto: 'elev' },
       { key: 'rxRainRate', label: '降雨率 R₀.₀₁', alias: ['R0.01%', 'Rx station · R0.01%', '收信站·R0.01%', 'Rx station · Rain rate R₀.₀₁'], tip: 'ITU-R P.837-8 平均年内超越 0.01% 时间的 1 分钟点降雨率', unit: 'mm/h', type: 'num', min: 0, def: '', target: 'link', auto: 'rain' },
-      { key: 'rxDownlinkAvailability', label: '年可用度', tip: '超过 99.999% 为雨衰外推估算，最高 99.99999%，100% 为晴空', alias: ['可用度', 'Availability', 'Rx station · Availability', '收信站·可用度', 'Rx station · Annual availability'], unit: '%', type: 'num', min: 0, max: 100, def: '100', target: 'link' }   // 出厂 100%＝晴天（p=0：雨衰 / 云衰 / XPD 全不计入，2026-09-16 用户拍板）
+      { key: 'rxDownlinkAvailability', label: '年可用度', tip: '超过 99.999% 为雨衰外推估算，最高 99.99999%，100% 为晴空', alias: ['可用度', 'Availability', 'Rx station · Availability', '收信站·可用度', 'Rx station · Annual availability'], unit: '%', type: 'num', min: 0, max: 100, availabilityAltitude: 'rxAltitude', def: '100', target: 'link' }   // 出厂 100%＝晴天（p=0：雨衰 / 云衰 / XPD 全不计入，2026-09-16 用户拍板）
     ]
   },
   {
@@ -171,7 +171,7 @@ export const FIELD_GROUPS = [
       // 星间干扰：与星地那八项不是同一个物理域（真空段无雨致去极化、无地面 ASI 路径），且随这条
       // 链路的几何与频率复用而变，故聚合成一项挂在这条星间链路上（与 islEirp/islGT 同构），不挂卫星。
       { key: 'islCI', label: '星间 C/I', alias: ['星间C/I', 'ISL C/I'], tip: '星间载波功率与同频、邻道及交叉极化干扰总功率之比', unit: 'dB', type: 'num', def: '', target: 'sat' },
-      { key: 'islFreq', label: '星间载波频率', alias: ['星间频率', 'ISL Frequency'], tip: '星间链路频率（GHz，典型 Ka/V 频段星间）', unit: 'GHz', type: 'num', min: 0.1, max: 100, def: '23', target: 'sat' },
+      { key: 'islFreq', label: '星间载波频率', alias: ['星间频率', 'ISL Frequency'], tip: '星间链路频率（GHz，典型 Ka/V 频段星间）', unit: 'GHz', type: 'num', min: 0.1, softMax: 100, def: '23', target: 'sat' },
       { key: 'islMiscLoss', label: '星间其他路径损耗', alias: ['其他损耗', 'Other losses'], tip: '指向/极化/馈线等未单列损耗之综合（dB）', unit: 'dB', type: 'num', min: 0, def: '1', target: 'sat' },
       { key: 'islAtmMargin', label: '大气净空高度', alias: ['大气余量', 'Atmospheric Margin'], tip: '星间视线相对于地表的最小净空高度，仅用于遮挡判断', unit: 'km', type: 'num', min: 0, def: '100', target: 'geom', autoOnly: true },
       // 最大工作距离：把「几何上互视」收窄成「工程上会用这条链路」。留空＝不限，最差工况就落在
@@ -229,31 +229,26 @@ export const ES_RX_FIELDS = ES_FIELDS.filter((f) => f.side === 'rx')   // 接收
 
 export { defaultsFor, withFieldDefaults }   // 后者：留空格按 f.def（灰字）入算，见 ngsoParams.js
 
-// 引擎需要一套完整的 NGSO 弯管入参才能良定求解；再生口径下这些下行/转发器量数学上相消（已冒烟验证）。
-// 此处提供占位默认，仅为让引擎跑通，绝不影响再生式上行结果。
-// 转发器占位（sfd/带宽/回退）——干扰八项（上/下行）已上移「卫星群」逐星供给（见 SAT_FIELDS，target:'sat'），
-// 不在占位内：由各 build 函数的 SAT_FIELDS 循环写入 satParams。
-const XPDR_PLACEHOLDER = { sfdRef: '-84', sfdGtRef: '0', transponderBandwidth: '36', BOi: '6', BOo: '3' }
-// 干扰占位（仅星间 ISL 用：星间 C/N 不依赖地面上/下行干扰环境，给全集占位让弯管引擎良定；地面上/下行由卫星群供给）
-const INTF_PLACEHOLDER = {
-  aciUplinkFactor: '30', adjUplinkFactor: '25', xpolUplinkFactor: '26', hpaIntermodFactor: '24',
-  aciDownlinkFactor: '30', adjDownlinkFactor: '25', xpolDownlinkFactor: '26', xpdrIntermodFactor: '21'
-}
-const DL_LINK_DEFAULTS = {
-  rxCenterFrequency: '12.5', downlinkPolarization: 'H',
-  rxAntennaDiameter: '3.7', rxAntennaEfficiency: '65', rxEIRP: '46',
-  rxAntennaNoiseTemp: '35', rxReceiverNoiseTemp: '75', rxDownlinkAvailability: '100',
-  rxFeederLoss: '0.2', downlinkOtherLoss: '0.3'
+// 每次仅复制当前方向的频率、极化和干扰。对向频率也不能改变本方向的默认噪温频段。
+function groundSatellite(satForm, linkParams, up) {
+  const satParams = { frequencyBand: satelliteBand({
+    frequencyBand: satForm.frequencyBand,
+    [up ? 'centerFrequency' : 'rxCenterFrequency']: satForm[up ? 'centerFrequency' : 'rxCenterFrequency']
+  }) }
+  for (const f of SAT_FIELDS) {
+    if (f.pair === (up ? 'dn' : 'up')) continue
+    if ((up ? /Downlink|xpdrIntermod/ : /Uplink|hpaIntermod/).test(f.key)) continue
+    putNum(f.target === 'link' ? linkParams : satParams, f, satForm[f.key])
+  }
+  return satParams
 }
 
 // 组装单条再生式上行链路的 { satParams, linkParams }：某颗卫星(satForm) + 某份载波信号(carrierForm)
 // + 某发信站(txStation) + 该站所选地球站配置(esForm，发射链射频参数；缺省用库默认值)。
 export function buildRegenParams(satForm, carrierForm, txStation, esForm) {
   if (!esForm) esForm = { ...defaultsFor(ES_COMMON_FIELDS), ...defaultsFor(ES_TX_FIELDS) }
-  const satParams = { frequencyBand: satelliteBand(satForm) }
   const linkParams = { altitudeUnit: 'km' }
-  // 卫星群字段按 target 分流
-  for (const f of SAT_FIELDS) putNum(f.target === 'link' ? linkParams : satParams, f, satForm[f.key])
+  const satParams = groundSatellite(satForm, linkParams, true)
   // 载波
   for (const f of CARRIER_FIELDS) { if (f.target === 'op') continue; putNum(linkParams, f, carrierForm[f.key]) }   // 求解策略(target:'op')不进引擎
   // 地球站配置：公共（天线口径）+ 发射链（效率/功放/馈线/UPC）→ linkParams；上行干扰(target:'sat') → satParams；
@@ -269,76 +264,51 @@ export function buildRegenParams(satForm, carrierForm, txStation, esForm) {
     if (f.target === 'meta' || f.target === 'op') continue
     putNum(f.target === 'sat' ? satParams : linkParams, f, txStation[f.key])
   }
-  // 下行/转发器占位（引擎需完整入参；再生口径相消）。干扰八项已由上方 SAT_FIELDS 循环按卫星写入 satParams。
-  Object.assign(satParams, XPDR_PLACEHOLDER)
-  Object.assign(linkParams, DL_LINK_DEFAULTS)
-  // 下行地理镜像发信站，使弯管引擎下行几何良定（再生不参与；主计算另注入 rxSlantRange 覆盖）
-  linkParams.rxEarthStationLocation = txStation.earthStationLocation
-  linkParams.rxLongitude = txStation.longitude
-  linkParams.rxLatitude = txStation.latitude
-  linkParams.rxMinElevation = txStation.minElevation
-  linkParams.rxAltitude = txStation.altitude
-  linkParams.rxRainRate = txStation.rainRate
-  linkParams.rxOrbitAltitude = linkParams.orbitAltitude
-  // 引擎入口换算：有效 sfdRef = sfdRef + sfdGtRef（与 NGSO 一致；此处 sfdGtRef=0 原样）
-  const gtRef = parseFloat(satParams.sfdGtRef)
-  const sfd = parseFloat(satParams.sfdRef)
-  if (gtRef && !isNaN(gtRef) && !isNaN(sfd)) satParams.sfdRef = sfd + gtRef
   // 剥离 Vue 响应式代理，避免经 Electron IPC 结构化克隆报错
   return { satParams: JSON.parse(JSON.stringify(satParams)), linkParams: JSON.parse(JSON.stringify(linkParams)) }
 }
 
-// —— 工作点换算：工作点EIRP(dBW) ⇄ 功放大小(W)（与引擎口径一致，已对表验证）——
+// 旧档 EIRP ⇄ 功放大小。原始档未记录雨时 UPC 补偿量，按额定输出减设备回退换算。
 // 引擎：txAntennaGain = 20lg(πD/λ) + 10lg(η)，stationEIRP = 功放dBW − 功放回退 + 天线增益 − 馈线损耗。
 // 频率取该发信站所选卫星的上行中心频率；station 参数传该站所选「地球站配置」表单
 // （antennaDiameter/antennaEfficiency/feederLoss/paBackoff 均已移入地球站库）。
 const _C_LIGHT = 0.299792458   // GHz·m（λ = c/f）
 export function txAntennaGainDbi(diameterM, effPct, freqGHz) {
-  const D = pf(diameterM); const eff = pf(effPct); const f = pf(freqGHz)
+  const D = numStrict(diameterM); const eff = numStrict(effPct); const f = numStrict(freqGHz)
   if (!(D > 0) || !(eff > 0) || !(f > 0)) return NaN
   const lambda = _C_LIGHT / f
   return 20 * Math.log10(Math.PI * D / lambda) + 10 * Math.log10(eff / 100)
 }
 // 工作点EIRP(dBW) → 功放大小(W)。station 提供 antennaDiameter/antennaEfficiency/feederLoss/paBackoff，satForm 提供 centerFrequency。
 export function eirpToPowerW(eirpDbw, station, satForm) {
-  const eirp = pf(eirpDbw); if (isNaN(eirp)) return NaN
+  const eirp = numStrict(eirpDbw); if (!Number.isFinite(eirp)) return NaN
   const g = txAntennaGainDbi(station.antennaDiameter, station.antennaEfficiency, satForm.centerFrequency)
-  const feeder = pf(station.feederLoss) || 0
-  const backoff = pf(station.paBackoff) || 0
-  if (isNaN(g)) return NaN
+  const feeder = numStrict(station.feederLoss) ?? 0
+  const backoff = numStrict(station.paBackoff) ?? 0
+  if (!Number.isFinite(g) || !(feeder >= 0 && backoff >= 0)) return NaN
   const paDbw = (eirp - g + feeder) + backoff       // 功放建议功率(dBW)
-  return Math.pow(10, paDbw / 10)
+  const watts = 10 ** (paDbw / 10)
+  return Number.isFinite(watts) && watts > 0 ? watts : NaN
 }
 // 功放大小(W) → 工作点EIRP(dBW)
 export function powerWToEirp(powerW, station, satForm) {
-  const w = pf(powerW); if (!(w > 0)) return NaN
+  const w = numStrict(powerW); if (!(w > 0)) return NaN
   const g = txAntennaGainDbi(station.antennaDiameter, station.antennaEfficiency, satForm.centerFrequency)
-  const feeder = pf(station.feederLoss) || 0
-  const backoff = pf(station.paBackoff) || 0
-  if (isNaN(g)) return NaN
+  const feeder = numStrict(station.feederLoss) ?? 0
+  const backoff = numStrict(station.paBackoff) ?? 0
+  if (!Number.isFinite(g) || !(feeder >= 0 && backoff >= 0)) return NaN
   const selectedPower = 10 * Math.log10(w) - backoff
   return selectedPower + g - feeder
 }
 
 // ==================== 再生式下行（广播）====================
-// 收信站群按弯管口径给引擎喂一套完整入参才能良定求解——再生下行只读引擎的下行损耗/几何中间量，
-// 上行侧数学上不参与（引擎跑一次即可）。此处给上行占位默认，仅让引擎跑通，绝不影响再生下行结果。
-// 上行站占位（不含 centerFrequency/uplinkPolarization——那两项由卫星群供给 linkParams）
-const UP_LINK_DEFAULTS = {
-  antennaDiameter: '6.2', antennaEfficiency: '65', G_Ts: '2',
-  uplinkAvailability: '100', uplinkPowerControl: '否', upcValue: '0',
-  paBackoff: '0', feederLoss: '3.5', uplinkOtherLoss: '0.3'
-}
-
 // 组装单条再生式下行链路的 { satParams, linkParams }：某颗卫星(satForm) + 某份载波信号(carrierForm)
 // + 某收信站(rxStation) + 该站所选地球站配置(esForm，接收链射频参数；缺省用库默认值)。
 // 收信站 G/T 由配置的天线/噪温/馈线走引擎原生 gOverTe（含精确雨致 G/T 劣化）；卫星下行 EIRP(rxEIRP,target:'link') 直发（再生无转发器回退）。
 export function buildRegenDownlinkParams(satForm, carrierForm, rxStation, esForm) {
   if (!esForm) esForm = { ...defaultsFor(ES_COMMON_FIELDS), ...defaultsFor(ES_RX_FIELDS) }
-  const satParams = { frequencyBand: satelliteBand(satForm) }
   const linkParams = { altitudeUnit: 'km' }
-  // 卫星群字段按 target 分流（含上/下行频率极化、轨道）
-  for (const f of SAT_FIELDS) putNum(f.target === 'link' ? linkParams : satParams, f, satForm[f.key])
+  const satParams = groundSatellite(satForm, linkParams, false)
   // 载波
   for (const f of CARRIER_FIELDS) { if (f.target === 'op') continue; putNum(linkParams, f, carrierForm[f.key]) }   // 求解策略(target:'op')不进引擎
   // 地球站配置：公共（天线口径 → 收侧引擎键 rxKey）+ 接收链（效率/噪温/馈线）→ linkParams；下行干扰(target:'sat') → satParams
@@ -352,21 +322,7 @@ export function buildRegenDownlinkParams(satForm, carrierForm, rxStation, esForm
     if (f.target === 'meta' || f.target === 'op') continue
     putNum(f.target === 'sat' ? satParams : linkParams, f, rxStation[f.key])
   }
-  // 上行占位（引擎需完整入参；再生下行只读下行结果，上行相消）。干扰八项已由上方 SAT_FIELDS 循环按卫星写入 satParams。
-  Object.assign(satParams, XPDR_PLACEHOLDER)
-  Object.assign(linkParams, UP_LINK_DEFAULTS)
-  // 上行地理镜像收信站，使弯管引擎上行几何良定（再生不参与；主计算另注入 slantRange 覆盖）
-  linkParams.earthStationLocation = rxStation.rxEarthStationLocation
-  linkParams.longitude = rxStation.rxLongitude
-  linkParams.latitude = rxStation.rxLatitude
-  linkParams.minElevation = rxStation.rxMinElevation
-  linkParams.altitude = rxStation.rxAltitude
-  linkParams.rainRate = rxStation.rxRainRate
   linkParams.rxOrbitAltitude = linkParams.orbitAltitude
-  // 引擎入口换算：有效 sfdRef = sfdRef + sfdGtRef（与 NGSO 一致；此处 sfdGtRef=0 原样）
-  const gtRef = parseFloat(satParams.sfdGtRef)
-  const sfd = parseFloat(satParams.sfdRef)
-  if (gtRef && !isNaN(gtRef) && !isNaN(sfd)) satParams.sfdRef = sfd + gtRef
   return { satParams: JSON.parse(JSON.stringify(satParams)), linkParams: JSON.parse(JSON.stringify(linkParams)) }
 }
 
@@ -374,18 +330,15 @@ export function buildRegenDownlinkParams(satForm, carrierForm, rxStation, esForm
 //    station 参数传该站所选「地球站配置」表单——接收链天线/噪温/馈线字段均已移入地球站库）——
 // 下行接收天线增益（dBi）
 export function rxAntennaGainDbi(diameterM, effPct, freqGHz) {
-  const D = pf(diameterM); const eff = pf(effPct); const f = pf(freqGHz)
-  if (!(D > 0) || !(eff > 0) || !(f > 0)) return NaN
-  const lambda = _C_LIGHT / f
-  return 20 * Math.log10(Math.PI * D / lambda) + 10 * Math.log10(eff / 100)
+  return txAntennaGainDbi(diameterM, effPct, freqGHz)
 }
 // 接收系统等效噪声温度 → dBK（与引擎 systemNoiseTempK 同口径：含馈线损耗噪声贡献）
 export function rxSystemNoiseTempDb(antTempK, rxTempK, feederLossDb) {
-  const at = pf(antTempK); const rt = pf(rxTempK); const fl = pf(feederLossDb) || 0
-  if (isNaN(at) || isNaN(rt)) return NaN
+  const at = numStrict(antTempK); const rt = numStrict(rxTempK); const fl = numStrict(feederLossDb) ?? 0
+  if (![at, rt, fl].every(n => Number.isFinite(n) && n >= 0)) return NaN
   const fLin = Math.pow(10, fl / 10)
   const Tsys = at / fLin + 290 * (1 - 1 / fLin) + rt
-  return Tsys > 0 ? 10 * Math.log10(Tsys) : NaN
+  return Number.isFinite(Tsys) && Tsys > 0 ? 10 * Math.log10(Tsys) : NaN
 }
 // 噪温模式 → 设备 G/T（dB/K）：G/T = 天线增益 − 系统噪温dB − 馈线损耗（严格对齐引擎 gOverTe）。
 // 收信站群「收信站 G/T」只读列的实时预览取值即由此算得。
@@ -394,7 +347,7 @@ export function rxGtFromNoise(station, satForm) {
   const dia = (station.antennaDiameter !== undefined && station.antennaDiameter !== '') ? station.antennaDiameter : station.rxAntennaDiameter
   const g = rxAntennaGainDbi(dia, station.rxAntennaEfficiency, satForm && satForm.rxCenterFrequency)
   const tdb = rxSystemNoiseTempDb(station.rxAntennaNoiseTemp, station.rxReceiverNoiseTemp, station.rxFeederLoss)
-  const fl = pf(station.rxFeederLoss) || 0
+  const fl = numStrict(station.rxFeederLoss) ?? 0
   if (isNaN(g) || isNaN(tdb)) return NaN
   return g - tdb - fl
 }
@@ -403,8 +356,7 @@ export function rxGtFromNoise(station, satForm) {
 // 组装单条星间链路的 { satParams, linkParams }：发射卫星(txSatForm) + 某份载波信号(carrierForm) + 星间链路配置(islLink)。
 // islHopDistance（星间距离）由主计算注入 satParams（此处不含）：几何=自动最差 取几何解出的最差距离，
 // 几何=手动 取本条链路的 islRangeKm。
-// 上/下行为引擎跑通所需占位，ISL 只读 islPerHopCN，数学上不参与。
-// txSatForm 可为空（手动几何不选卫星）：卫星身份与占位频率退回缺省，不影响 ISL 结果。
+// 手动几何可以没有所选卫星。
 export function buildRegenIslParams(txSatForm, carrierForm, islLink) {
   const satParams = {}
   const linkParams = {}
@@ -417,22 +369,6 @@ export function buildRegenIslParams(txSatForm, carrierForm, islLink) {
   // ISL 各项（target:'sat'，含星间干扰 islCI——留空即引擎不计入）；islAtmMargin(target:'geom') 只喂几何，不进引擎
   for (const f of ISL_FIELDS) if (f.target === 'sat') putNum(satParams, f, islLink[f.key])
   satParams.islMode = 'rf'; satParams.islHops = 1
-  // 上下行占位（引擎需完整入参才能良定；ISL 只读 islPerHopCN）。ISL 不依赖地面干扰环境，用干扰占位全集。
-  Object.assign(satParams, XPDR_PLACEHOLDER, INTF_PLACEHOLDER)
-  Object.assign(linkParams, UP_LINK_DEFAULTS, DL_LINK_DEFAULTS)
-  // 占位频率/极化/几何（引擎上下行需斜距；ISL 不读，取固定占位）
-  linkParams.centerFrequency = txSatForm.centerFrequency || '14.25'
-  linkParams.rxCenterFrequency = txSatForm.rxCenterFrequency || '12.5'
-  linkParams.uplinkPolarization = 'V'; linkParams.downlinkPolarization = 'H'
-  linkParams.orbitAltitude = txSatForm.orbitAltitude || '1145'
-  linkParams.rxOrbitAltitude = linkParams.orbitAltitude
-  linkParams.earthStationLocation = '发'; linkParams.longitude = '116.4074'; linkParams.latitude = '39.9042'
-  linkParams.rxEarthStationLocation = '收'; linkParams.rxLongitude = '116.4074'; linkParams.rxLatitude = '39.9042'
-  linkParams.distanceMode = 'slantRange'; linkParams.slantRange = 2000; linkParams.minElevation = 10
-  linkParams.rxDistanceMode = 'slantRange'; linkParams.rxSlantRange = 2000; linkParams.rxMinElevation = 10
-  // 有效 sfdRef 换算（与其余口径一致）
-  const gtRef = parseFloat(satParams.sfdGtRef); const sfd = parseFloat(satParams.sfdRef)
-  if (gtRef && !isNaN(gtRef) && !isNaN(sfd)) satParams.sfdRef = sfd + gtRef
   return { satParams: JSON.parse(JSON.stringify(satParams)), linkParams: JSON.parse(JSON.stringify(linkParams)) }
 }
 

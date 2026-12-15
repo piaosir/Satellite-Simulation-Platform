@@ -9,15 +9,15 @@ const INK = 'FF0000FF', PURPLE = 'FF000080', RULE = 'FF000000'
 // Primary visual reference: the supplied 1.xlsm / Link_result sheet. Keep its
 // compact label-unit-link matrix, blue 22pt title and underlined section labels;
 // external company examples inform content structure, not a replacement theme.
-const MATRIX_WIDTHS = { parameter: 27, unit: 8, link: 8.75 }
+const MATRIX_WIDTHS = { parameter: 27, unit: 13, link: 8.75 }
 const MAX_LINKS = 8
 const MAX_COLUMNS = MAX_LINKS + 2
 const MATRIX_HEADER_END = 7
 
-// 总览和明细使用同一组列宽。跨链路对比只画实际需要的列，容量表可以比链路数宽。
-function matrixColumns(ws, count) {
-  ws.columns = [{ width: MATRIX_WIDTHS.parameter }, { width: MATRIX_WIDTHS.unit },
-    ...Array.from({ length: count - 2 }, () => ({ width: MATRIX_WIDTHS.link }))]
+// A、B 固定为参数和量纲。总览每组最多四条链路，给长读数和站名多留一点空间。
+function matrixColumns(ws, count, { parameter, link } = MATRIX_WIDTHS) {
+  ws.columns = [{ width: parameter }, { width: MATRIX_WIDTHS.unit },
+    ...Array.from({ length: count - 2 }, () => ({ width: link }))]
   ws._referenceLast = count
   ws._referenceFrame = true
 }
@@ -25,6 +25,38 @@ const REF_FONT = '宋体', REF_HEADING = '仿宋_GB2312', REF_ROW_HEIGHT = 12.95
 const THIN = { style: 'thin', color: { argb: RULE } }
 const plain = (v) => v && v.richText ? v.richText.map((r) => r.text).join('') : String(v == null ? '' : v)
 const NUMBER = /^[+-]?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/
+
+const dimensionText = unit => unit && !/^\(.*\)$/.test(unit) ? '(' + unit + ')' : unit
+
+// Word/PDF 的摘要和容量表把量纲附在参数名末尾。Excel 只拆末尾的量纲，
+// 保留 C/(N+I)、（含 ISL）等参数名中的括号，不改动共享快照。
+function metricColumns(label, unit) {
+  const suffix = /(?:\s+\(([^()]+)\)|（([^（）]+)）)\s*$/.exec(label)
+  if (!suffix) return [label, dimensionText(unit)]
+  return [label.slice(0, suffix.index), dimensionText(unit || suffix[1] || suffix[2])]
+}
+
+function capacityMatrixParts(cap, heading) {
+  return splitColumns(cap, MAX_LINKS).map(part => ({
+    head: [part.head[0], heading, ...part.head.slice(1)],
+    rows: part.rows.map(([label, ...values]) => [...metricColumns(label), ...values]),
+    rawRows: part.rawRows?.map(row => [null, null, ...row.slice(1)]),
+    align: ['left', 'center']
+  }))
+}
+
+// 总览、明细沿用同一套 SLA 读数，明细按全篇选档。仅指标矩阵的 B 列是量纲，
+// 日凌窗口等附表的 B 列仍为原始读数。
+function slaMatrixTables(model, links) {
+  if (!model.hasSla) return []
+  const batch = links ? { links, scaleLinks: model.links } : {}
+  const { tables } = buildCompactReport({ ...model, kind: 'sla', ...batch }, { excel: true })
+  for (const table of tables) {
+    if (!table.numberRow) continue
+    for (const row of table.rows) row[1] = dimensionText(row[1])
+  }
+  return tables
+}
 
 // Retain display precision while leaving readings usable for sorting/formulas.
 // Fractions, IDs with leading zeroes, unavailable markers and mixed text stay text.
@@ -165,6 +197,7 @@ function matrixBlocks(links, lang, inputPrefix) {
 
 function addEngineeringMatrices(wb, model, options = {}) {
   const en = model.lang === 'en', doc = model.doc || {}, maxLinks = MAX_LINKS
+  const dimension = model.t?.unit || (en ? 'Dimension' : '量纲')
   const sections = reportSections(model)
   const names = new Set(wb.worksheets.map((ws) => ws.name.toLowerCase()))
   for (const [si, section] of sections.entries()) {
@@ -182,13 +215,13 @@ function addEngineeringMatrices(wb, model, options = {}) {
       ws.properties.tabColor = { argb: INK }
       const capacity = start !== 0 || !model.capacity?.length ? []
         : sections.length > 1 ? [model.capacity[si]] : model.capacity
-      const parts = capacity.flatMap(table => splitColumns(table, MAX_COLUMNS - 1))
+      const parts = capacity.flatMap(table => capacityMatrixParts(table, dimension))
       const end = Math.max(links.length + 2, ...parts.map(t => t.head.length))
       matrixColumns(ws, end)
       const cell = (r, c, value, opts = {}) => {
         const at = ws.getCell(r, c); at.value = value == null || value === '' ? null : value
         at.font = { name: opts.head ? REF_HEADING : REF_FONT, size: opts.size || 10, bold: !!opts.bold, color: { argb: opts.color || RULE } }
-        at.alignment = { horizontal: c > 2 ? 'right' : 'left', vertical: 'middle', wrapText: false }
+        at.alignment = { horizontal: c === 1 ? 'left' : c === 2 ? 'center' : 'right', vertical: 'middle', wrapText: false }
         return at
       }
       const title = options.title || doc.title || (en ? 'Link Budget Results' : '链路预算计算结果')
@@ -225,11 +258,11 @@ function addEngineeringMatrices(wb, model, options = {}) {
         heading.font = { ...heading.font, underline: true }
         // The original repeats units in column B at the opening, not at every
         // group. Later headings can flow naturally over the empty header cells.
-        if (b === blocks[0]) cell(r, 2, en ? 'Unit' : '单位', { head: true, bold: true, size: 12, color: PURPLE }).font.underline = true
+        if (b === blocks[0]) cell(r, 2, dimension, { head: true, bold: true, size: 12, color: PURPLE }).font.underline = true
         for (let c = 1; c <= end; c++) ws.getCell(r, c).border = { bottom: THIN }
         ws.getRow(r++).height = 17.25
         for (const row of b.rows) {
-          cell(r, 1, row.label); cell(r, 2, row.unit && !/^\(.*\)$/.test(row.unit) ? '(' + row.unit + ')' : row.unit)
+          cell(r, 1, row.label); cell(r, 2, dimensionText(row.unit))
           row.values.forEach((v, i) => {
             const at = cell(r, i + 3, '')
             numericReading(at, v && v.display, v && v.raw)
@@ -240,10 +273,7 @@ function addEngineeringMatrices(wb, model, options = {}) {
         for (let c = 1; c <= end; c++) ws.getCell(r - 1, c).border = { ...ws.getCell(r - 1, c).border, bottom: THIN }
         ws._engineeringKeep.push([bandRow, bandRow + Math.min(2, b.rows.length)])
       }
-      if (model.hasSla) {
-        const slim = buildCompactReport({ ...model, kind: 'sla', links, scaleLinks: model.links }, { excel: true })
-        for (const table of slim.tables) r = appendReferenceTable(ws, r, table, end)
-      }
+      for (const table of slaMatrixTables(model, links)) r = appendReferenceTable(ws, r, table, end)
       for (const part of parts) r = appendReferenceTable(ws, r, {
         ...part, title: model.t?.capacity || (en ? 'Capacity' : '容量汇总')
       }, end)
@@ -406,8 +436,9 @@ function fitReferenceRows(ws, first = 3) {
 }
 
 // 总览、Link_result 和独立 SLA 使用同样的表头。编号始终取自对应批次的全局链路编号。
-function writeReferenceHeader(ws, r, head, numberRow) {
+function writeReferenceHeader(ws, r, head, numberRow, style = {}) {
   ws._referenceTableHeads ||= new Set()
+  const rule = style.rule || THIN
   for (const values of numberRow ? [numberRow, head] : [head]) {
     ws._referenceTableHeads.add(r)
     values.forEach((label, i) => {
@@ -415,11 +446,11 @@ function writeReferenceHeader(ws, r, head, numberRow) {
       // 长路径在箭头处折行，避免站名末尾的编号单独占一行。
       const longPath = numberRow && values === head && i >= 2 && referenceLines(label, 10, ws.getColumn(i + 1).width) > 2
       cell.value = longPath ? label.replace(' → ', '\n→\n') : label === '' ? null : label
-      cell.font = { name: REF_FONT, size: 10, bold: true, color: { argb: RULE } }
+      cell.font = { name: REF_FONT, size: 10, bold: true, color: { argb: style.color || RULE } }
       cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }
-      cell.border = { top: THIN, bottom: THIN, ...(i ? { left: THIN } : {}) }
+      cell.border = { top: rule, bottom: rule, ...(i && (i > 1 || values !== numberRow) ? { left: rule } : {}) }
     })
-    ws.getRow(r++).height = REF_ROW_HEIGHT
+    ws.getRow(r++).height = style.height || REF_ROW_HEIGHT
   }
   return r
 }
@@ -431,7 +462,7 @@ function appendReferenceTable(ws, start, table, last) {
     if (value === null || value === undefined || value === '') cell.value = null
     else numericReading(cell, value, raw)
     cell.font = { name: head ? REF_HEADING : REF_FONT, size: head ? 12 : 10, bold: !!head, color: { argb: head ? PURPLE : RULE }, ...(head ? { underline: true } : {}) }
-    cell.alignment = { horizontal: c === 1 || table.align?.[c - 1] === 'left' ? 'left' : 'right', vertical: 'middle', wrapText: false }
+    cell.alignment = { horizontal: c === 1 ? 'left' : table.align?.[c - 1] || 'right', vertical: 'middle', wrapText: false }
     return cell
   }
   let r = start
@@ -504,7 +535,7 @@ function finishEngineeringWorkbook(wb, model) {
     ws.properties.defaultRowHeight = REF_ROW_HEIGHT
     ws.getRow(1).height = REF_ROW_HEIGHT; ws.getRow(2).height = REF_ROW_HEIGHT
     fitReferenceRows(ws)
-    ws.eachRow((row) => row.eachCell((cell) => { if (cell.type !== 1) cell.fill = { type: 'pattern', pattern: 'none' } }))
+    ws.eachRow((row) => row.eachCell((cell) => { if (cell.type !== 1 && !cell.fill) cell.fill = { type: 'pattern', pattern: 'none' } }))
     const logo = require('./reportLogoImage').fitLogo((model.doc || {}).logo, 140, 46)
     if (logo) {
       ws.getRow(1).height = Math.max(REF_ROW_HEIGHT, logo.height * .75 + 4)
@@ -536,5 +567,5 @@ function finishEngineeringWorkbook(wb, model) {
   } catch (_) { /* Explicit reference fonts are already stored on every cell. */ }
 }
 
-module.exports = { numericReading, matrixBlocks, MAX_COLUMNS, matrixColumns, fitReferenceRows, writeReferenceHeader,
+module.exports = { numericReading, matrixBlocks, metricColumns, capacityMatrixParts, slaMatrixTables, MAX_COLUMNS, matrixColumns, fitReferenceRows, writeReferenceHeader,
   addEngineeringMatrices, addSlaEngineeringMatrices, addCompactReferenceSheet, finishEngineeringWorkbook, paginateEngineeringSheet, engineeringPrintGroups }

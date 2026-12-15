@@ -87,17 +87,20 @@ const fixed = detail(data(computeLinkMode(sat, geo, { mode: 'power', powerW: 120
 assert.equal(fixed.seg('performance').solveMode, 'power');
 near(fixed.value('paRecommendation'), 120);
 assert.ok(fixed.value('linkmargin') < 0);
-const compensated = detail(data(computeLinkMode(sat, { ...geo, uplinkPowerControl: '自定义', upcValue: 30 }, { mode: 'margin' })));
+const preset = data(computeLinkMode(sat, { ...geo, uplinkPowerControl: '自定义', upcValue: 30 }, { mode: 'margin' }));
+const compensated = detail(preset);
 near(compensated.value('upcResidual'), 0);
 assert.ok(compensated.row('downlinkTotalAttenuationResult'));
-near(compensated.value('downlinkTotalAttenuationResult'), compensated.value('uplinkTotalAttenuationResult'));
+near(compensated.value('downlinkTotalAttenuationResult'), preset.exact.uplinkTotalAttenuationResult);
+near(compensated.value('uplinkAppliedAttenuationResult'), preset.exact.uplinkAppliedAttenuationResult);
+near(compensated.value('uplinkAppliedAttenuationResult', 'rawDown'), preset.exact.downlinkAppliedAttenuationResult);
 assert.equal(exactNumber({ a: 4, exact: { a: null } }, 'a'), null);
 assert.equal(resultNumber({ a: '0' }, 'a'), 0);
 assert.equal(resultNumber({ a: '' }, 'a'), null);
 assert.equal(resourceMetrics({ powerUsageRatio: '5.00' }).powerCarrierLimit, null);
 assert.equal(resourceMetrics({ powerUsageRatio: 0 }).powerCarrierLimit, null);
 assert.equal(resourceMetrics({ powerUsageRatio: 20.0000000001 }).powerCarrierLimit, 4);
-assert.equal(resourceMetrics({ powerUsageRatio: 100, bandwidthUsageRatio: 1, linkmargin: -35 }).balanceMargin, null);
+assert.equal(resourceMetrics({ powerUsageRatio: 100, bandwidthUsageRatio: 1, linkmargin: -35 }).balanceMargin, -55);
 const partial = detail({ ...g, exact: { ...g.exact, noiseBW: null, powerUsageRatio: null, UPCmarginResult: null, carrierTotalCT: null } });
 for (const id of ['powerCarrierLimit', 'powerBandwidthRatio', 'upcResidual', 'thermalNoisePower', 'carrierTotalCT']) {
   assert.equal(partial.row(id), undefined);

@@ -251,13 +251,18 @@ const ok = (cond, msg, extra) => { console.log((cond ? 'PASS' : 'FAIL') + '  ' +
   // 手改值：指纹没变 → 不改写；刷新（force）也只动本会话自动写过的
   ok(gp.grdFillNeeded(fpLive, fpGone, '52.3', '46', false, '51.0') === false, '手改值（52.3）在星历丢失后不被判为要改写')
   ok(gp.grdFillNeeded(fpLive, fpGone, '52.3', '46', true, '51.0') === false, '刷新也不碰手改值')
-  // 老格式（没有 noEph 段）：不在 pos 的星照旧当非实时（与改前一致）
+  // 老缓存缺 pos 或缓存损坏时，禁止将动态卫星的旧快照用作当前星位。
   mem.set('globe3d/grdLive', JSON.stringify({ t: 3, pos: {} }))
   const t3 = gp.loadSatTree()
   const u2c = t3.sats.find((s) => s.folder === 'U2')
-  ok(u2c.live === false && u2c.noEph === false, '没有 noEph 段的老缓存：行为不变')
+  ok(u2c.live && u2c.noEph && !gp.antennaSampleSpec(u2c,u2c.antennas[0],{}), '旧缓存缺星位：关联星只作显示')
   mem.set('globe3d/grdLive', '{坏 JSON')
-  ok(gp.loadSatTree().sats.every((s) => s.live === false && s.noEph === false), '坏缓存不抛、当作都没有实时位置')
+  const failedNodes = gp.loadSatTree().sats.filter(s=>s.folder==='U1'||s.folder==='U2')
+  ok(failedNodes.length === 2 && failedNodes.every(s=>s.live && s.noEph), '坏缓存不抛、关联星无实时位置')
+  mem.set('globe3d/grdLive', JSON.stringify({ pos:{U2:{lon:0,lat:null,altKm:550}} }))
+  const invalid = gp.loadSatTree().sats.find(s=>s.folder==='U2')
+  const noValues = await gp.sampleAntennaParams(invalid, invalid.antennas[0],{},[{lon:0,lat:0}])
+  ok(invalid.noEph && noValues[0]===null && ipcCalls===c0+1, '实时纬度缺测时不把空值当赤道，禁止沿用存档')
 
   // 旧 grdLive 条目只认【此刻仍是】关联 / 轨道根数星的节点（复现脚本 review2/staleNoEph.mjs）：
   // 唯一一颗关联星 F 解不出 → 3D 页写下 noEph:[F]；用户「取消关联」改成固定星 → 树里再没有实时星，persistGrdLive 早退、grdLive 不再重写。
@@ -281,15 +286,26 @@ const ok = (cond, msg, extra) => { console.log((cond ? 'PASS' : 'FAIL') + '  ' +
   mem.set('globe3d/settings', JSON.stringify({ grd: { sats: [{ ...fixedF, kind: 'linked', noradId: '99999' }], cfgs: {} } }))
   const nL = gp.loadSatTree().sats.find((s) => s.folder === 'F')
   ok(nL.live === true && nL.noEph === true, '仍关联着的星：noEph 照旧生效')
-  // 轨道根数星：pos 照旧覆盖；noEph 只认关联星（轨道根数星不会进 noEph，进了也不认）
+  // 根数星也可能传播失败；生产端必须显式请求严格解算，消费端不得回退到存盘星位。
   const orbF = { ...fixedF, kind: 'orbit', elements: { altKm: 500, ecc: 0, incl: 53 } }
   mem.set('globe3d/settings', JSON.stringify({ grd: { sats: [orbF], cfgs: {} } }))
   mem.set('globe3d/grdLive', JSON.stringify({ t: 7, pos: { F: { lon: 10, lat: 20, altKm: 500 } } }))
   const nO = gp.loadSatTree().sats.find((s) => s.folder === 'F')
   ok(nO.live === true && nO.lon === 10 && nO.antennas[0].satLon === 10 && nO.noEph === false, '轨道根数星：实时 pos 照旧覆盖')
-  mem.set('globe3d/grdLive', JSON.stringify({ t: 8, pos: {}, noEph: ['F'] }))
+  const failed = grdLivePayload([orbF], (node, strict) => strict ? null : node, true)
+  ok(!failed.pos.F && failed.noEph.join() === 'F', '轨道根数星解算失败：不传播存储位置')
+  mem.set('globe3d/grdLive', JSON.stringify({ t: 8, ...failed }))
   const nO2 = gp.loadSatTree().sats.find((s) => s.folder === 'F')
-  ok(nO2.noEph === false && nO2.live === false, '轨道根数星：不认 noEph')
+  ok(nO2.noEph === true && nO2.live === true, '轨道根数星：解算失败按实时无星历处理')
+  const oldCalls = ipcCalls
+  const valsO = await gp.sampleAntennaParams(nO2, nO2.antennas[0], {}, [{ lon: 10, lat: 20 }])
+  ok(!gp.antennaSampleSpec(nO2, nO2.antennas[0], {}) && valsO[0] === null && ipcCalls === oldCalls, '轨道根数星无星历：不采样、不铺图')
+  const liveO = { lon: 10.12345678, lat: -16.98765432, altKm: 579.98765 }
+  mem.set('globe3d/grdLive', JSON.stringify({ t: 9, ...grdLivePayload([orbF], () => liveO, true) }))
+  const nO3 = gp.loadSatTree().sats.find(s => s.folder === 'F')
+  const liveSpec = gp.antennaSampleSpec(nO3, nO3.antennas[0], {})
+  ok(!nO3.noEph && liveSpec?.sat.lon === liveO.lon && liveSpec.sat.lat === liveO.lat && liveSpec.sat.alt === liveO.altKm,
+    '轨道根数星恢复：计算星位不按显示精度取整')
 }
 
 // ---------- ⑪ grdLive 写入节流（createLiveThrottle）----------

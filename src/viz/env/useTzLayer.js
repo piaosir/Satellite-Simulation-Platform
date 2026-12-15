@@ -11,7 +11,7 @@
 // 宿主（3D 页）注入 draw(spec) / drawHover(h) 与几个取值回调；本模块不认识 THREE / canvas。
 //
 // ★ 一次 onTick = 一个时刻的完整画面：宿主在 refreshPositions() 里每拍调 tick(ms)，这里同步算完，不许延后到下一帧。
-// ★ 时区一律走 tzRules（tzdb 2026e），不用 Intl / Date 取任何地方的偏移（Electron 31 的 ICU 是 2024a，近两年的改制全算错）。
+// ★ 时区一律走 tzRules（tzdb 2026f），不用 Intl / Date 取任何地方的偏移（Electron 31 的 ICU 是 2024a，近两年的改制全算错）。
 
 import { ref, watch } from 'vue'
 import { loadRules, rulesVersion, offsetAt } from '../geo/tzRules.js'

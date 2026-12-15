@@ -2,7 +2,7 @@
 import { computed, ref, reactive, watch } from 'vue'
 import Icon from '../components/Icon.vue'
 import { checkNtnBandwidth } from '../shared/ntnLimits.js'
-import { modFactorOf, parseFrac, rateChain, rateDisplays, infoRateFrom, anchorOf } from '../shared/carrierRate.js'
+import { modFactorOf, parseFrac, ratioWarning, rateChain, rateDisplays, infoRateFrom, anchorOf } from '../shared/carrierRate.js'
 // 3GPP NTN：载波按物理层参数描述（PRB 数 / 子载波间隔 / MCS / 重复），占用带宽与信息速率由此算
 import { normalizePhy, occupiedBwKHz, channelBwKHz, infoRateKbps, tbsOf, nrBwSteps, NTN_BANDS, nbSingleToneMcs, nbMaxSfIdx, NB_SF_COUNT, resolve as resolvePhy } from '../shared/ntnPhy.js'
 import { numStrict } from '../shared/num.js'   // 严格数值语法（与链路表校验 / 引擎同一口径）
@@ -12,6 +12,7 @@ import { numStrict } from '../shared/num.js'   // 严格数值语法（与链路
 const props = defineProps({
   form: { type: Object, required: true },   // 共享载波信号参数（含 noiseRatioMode / rsCodeMode / dvbStandard / modcodIndex）
   options: { type: Object, default: () => ({}) },
+  balanceWarning: { type: String, default: '' },
   // 本窗支持的计算方式 [{ key, label }]（各窗按自身引擎能力给：弯管四种、再生式两种）；空数组＝不出该栏
   calcModes: { type: Array, default: () => [] }
 })
@@ -74,14 +75,8 @@ function toggleEbno() {
 //   ① 反解不能跟着每一次按键做。η 的显示值是定长 toFixed(4)，边打边反解、边把算回来的值写回输入框，
 //      「1.38」在打完「1」的一瞬就被回写成「1.0000」，后面的「.38」全被吞掉（实测落到 1.0001），
 //      码片速率/符号率/载波带宽整条链跟着算错。故输入期间只记原文，失焦或回车（change）才提交。
-//   ② η 不设上限。理论上帧效率 ≤ 1，于是 η ≤ η_max = 调制因子·fec /(滚降·扩频)（rs = 1，无外码开销）；
-//      但「不想逐项去配调制/FEC/外码，直接把总的频谱效率填进来」是常用的省事口径，此时反解出的
-//      rs > 1 只是个等效开销因子。故越过 η_max 只灰字提醒（并点明报告照此输出），不夹紧、不阻断。
+//   ② 由频谱效率反推的帧效率可以超过 1，和手填值一样只标红，计算使用原值。
 const rsEditing = ref(null)     // 频谱效率模式下正在输入的原文；null = 不在编辑
-const spectralEffMax = computed(() => modFactor.value * fecV.value / (bwV.value * mV.value))
-// 人读文案：滚降系数或扩频增益填 0 时 η 与上限都发散，不印 Infinity
-const qty = (v) => (isFinite(v) ? v.toFixed(4) + ' bit/s/Hz' : '带宽系数或扩频因子无效')
-const capText = computed(() => qty(spectralEffMax.value))
 
 function toggleRsCode() {
   props.form.rsCodeMode = props.form.rsCodeMode === 'spectral' ? 'fraction' : 'spectral'
@@ -104,23 +99,10 @@ function onRsChange(e) {
   if (!isFinite(se) || se <= 0 || !modFactor.value || !fecV.value) return  // 非法输入：丢弃，显示回落到实时 η
   props.form.rsCode = String(parseFloat((se * bwV.value * mV.value / (modFactor.value * fecV.value)).toFixed(6)))
 }
-// 提示行：值无效才拦（红字），越过理论上限只说明（灰字）。
-// 覆盖三条来路：频谱效率模式下的直接指定、帧效率模式下的手输、历史配置里已经存下的值
-const rsAlert = computed(() => {
-  const rs = rsV.value
-  if (!isFinite(rs) || rs <= 0) return { level: 'over', text: '帧效率须为正数，当前值无效——带宽与容量结果不可用' }
-  if (rs > 1) {
-    const rsTxt = parseFloat(rs.toFixed(6))
-    return {
-      level: 'note',
-      // 措辞跟着当前口径走：在频谱效率格里填的，说频谱效率；在帧效率格里填的，说帧效率
-      text: props.form.rsCodeMode === 'spectral'
-        ? `已按直接指定的频谱效率计算：${qty(spectralEff.value)} 超过当前调制/FEC/滚降的理论上限 ${capText.value}，等效帧效率 ${rsTxt} > 1，报告照此输出`
-        : `帧效率 ${rsTxt} > 1 超出理论上限（等效频谱效率 ${qty(spectralEff.value)}），按此口径计算并输出`
-    }
-  }
-  return null
-})
+const fecAlert = computed(() => ratioWarning('FEC 码率', fecV.value))
+const rsAlert = computed(() => phyOn.value ? '' : ratioWarning(
+  props.form.rsCodeMode === 'spectral' ? '等效帧效率' : '帧效率', rsV.value
+))
 
 // —— DVB / MODCOD ——
 // MODCOD 表如今是用户可编辑的库（文件管理 · MODCOD 表：可增删条目、可新建整个标准），下标不再稳定：
@@ -464,7 +446,7 @@ function onBwInput(e) { setAnchor('bw', e.target.value) }
         </select>
       </label>
       <label class="bb-f"><span class="bb-l">FEC 码率</span>
-        <input v-model="form.fec" class="bb-i mono" placeholder="3/4" />
+        <input v-model="form.fec" class="bb-i mono" :class="{ 'bb-over': fecAlert }" placeholder="3/4" />
       </label>
       <!-- 带口径钮的行用 div 而非 label：label 会把行内任意位置的点击转发给它的第一个可关联控件，
            而那正是这枚 button（button 也是 labelable）——点标签文字、单位括注甚至行内空白都会误切口径。 -->
@@ -485,7 +467,7 @@ function onBwInput(e) { setAnchor('bw', e.target.value) }
           <button type="button" class="bb-tg" :title="`当前按${form.rsCodeMode === 'spectral' ? '频谱效率' : '帧效率'}填，点击切换为${form.rsCodeMode === 'spectral' ? '帧效率' : '频谱效率'}`"
                   @click.prevent="toggleRsCode">{{ form.rsCodeMode === 'spectral' ? '频谱效率' : '帧效率' }}<Icon name="arrow-left-right" :size="12" /></button><i v-if="form.rsCodeMode === 'spectral'">(bit/s/Hz)</i>
         </span>
-        <input :value="rsCodeDisplay" class="bb-i mono" :class="{ 'bb-over': rsAlert && rsAlert.level === 'over' }"
+        <input :value="rsCodeDisplay" class="bb-i mono" :class="{ 'bb-over': rsAlert }"
                :placeholder="form.rsCodeMode === 'spectral' ? '1.1520' : '188/204'" @input="onRsInput" @change="onRsChange" />
       </div>
       <label v-if="!phyOn" class="bb-f" title="码片速率与编码后比特率之比"><span class="bb-l">扩频因子</span>
@@ -493,10 +475,10 @@ function onBwInput(e) { setAnchor('bw', e.target.value) }
       </label>
     </div>
 
-    <!-- 帧效率越界告警 / 频谱效率夹到上限的说明（频谱效率只是帧效率的一个视角，见 script） -->
-    <p v-if="rsAlert && !phyOn" class="bb-ntn bb-rs" :class="{ over: rsAlert.level === 'over' }">
-      <Icon v-if="rsAlert.level === 'over'" name="alert-triangle" :size="12" />
-      <span>{{ rsAlert.text }}</span>
+    <p v-if="fecAlert || rsAlert" class="bb-ntn bb-rs over">
+      <Icon name="alert-triangle" :size="12" />
+      <span v-if="fecAlert">{{ fecAlert }}</span>
+      <span v-if="rsAlert">{{ rsAlert }}</span>
     </p>
 
 
@@ -647,6 +629,7 @@ function onBwInput(e) { setAnchor('bw', e.target.value) }
       <label v-else-if="form.calcMode === 'overbalance'" class="bb-f"><span class="bb-l">超发量 <i>(dB)</i></span>
         <input v-model="form.overDb" class="bb-i mono" placeholder="0.00" />
       </label>
+      <span v-if="balanceWarning && (form.calcMode === 'balance' || form.calcMode === 'overbalance')" class="bb-balance-warning">{{ balanceWarning }}</span>
     </div>
   </div>
 </template>
@@ -673,7 +656,8 @@ function onBwInput(e) { setAnchor('bw', e.target.value) }
 /* 3GPP NTN 信道带宽提示 / 帧效率越界：正常灰字说明，超限转红并给输入框描红边 */
 .bb-rt .bb-i.bb-over, .bb-grid .bb-i.bb-over, .bb-grid .bb-i.bb-bad { color: var(--danger); border-color: var(--danger); }
 .bb-ntn { display: flex; align-items: flex-start; gap: 5px; margin: -4px 0 0; font-size: var(--fs-2); line-height: 1.55; color: var(--text-faint); }
-.bb-ntn.bb-rs { margin: -6px 0 10px; }   /* 帧效率提示夹在两组之间，上下都要留白 */
+.bb-ntn.bb-rs { margin: -4px 0 8px; flex-wrap: wrap; }
+.bb-balance-warning { align-self: center; color: var(--danger); font-size: var(--fs-2); }
 .bb-ntn.over { color: var(--danger); }
 .bb-ntn :deep(svg) { flex: none; margin-top: 2px; }
 /* 口径切换：当前口径名 + 互换图标合成一枚有边框的标签钮（Eb/N₀ ⇄ Es/N₀、频谱效率 ⇄ 帧效率）——

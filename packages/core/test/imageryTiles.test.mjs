@@ -3,6 +3,7 @@
 // 改动本文件里任何一个期望值之前，先去核对官方 capabilities，不要顺着代码改测试。
 import assert from 'node:assert/strict'
 import { PerspectiveCamera, Raycaster, Sphere, Vector3 } from 'three'
+import { DEFAULT_IMAGERY, IMAGERY_BRIGHTNESS, imagerySource, savedImageryBrightness } from '../../../src/viz/imagery.js'
 import { createImageryPlanner, IMAGE_RADIUS } from '../../../src/viz/globe3d/imageryPlan.js'
 import { TILE, MAXZ, res, span, cols, rows, tileBox, pickZoom, tileRange, getTile, clearTiles } from '../../../src/viz/imageryTiles.js'
 
@@ -10,6 +11,26 @@ let n = 0
 const ok = (name, fn) => { fn(); n++; console.log('  ✓ ' + name) }
 
 console.log('imageryTiles')
+
+ok('卫星图默认使用高精度地图，保留已选的整幅档', () => {
+  const source = imagerySource(DEFAULT_IMAGERY)
+  assert.equal(source.zh, '高精度地图')
+  assert.equal(source.tiles, 'bmng')
+  assert.equal(imagerySource(), source)
+  assert.equal(imagerySource('unknown'), source)
+  for (const k of ['bm16k', 'bm8k']) assert.equal(imagerySource(k).k, k)
+})
+
+ok('亮度范围 30%–200%，旧默认值只升级一次', () => {
+  assert.deepEqual(IMAGERY_BRIGHTNESS, { min: 0.3, max: 2, default: 1.2 })
+  assert.equal(savedImageryBrightness(), 1.2)
+  assert.equal(savedImageryBrightness({ bright: 1 }), 1.2)
+  assert.equal(savedImageryBrightness({ bright: 0.85 }), 0.85)
+  assert.equal(savedImageryBrightness({ rev: 1, bright: 1 }), 1)
+  assert.equal(savedImageryBrightness({ rev: 1, bright: 2 }), 2)
+  assert.equal(savedImageryBrightness({ bright: 3 }), 2)
+  assert.equal(savedImageryBrightness({ bright: 0.2 }), 0.3)
+})
 
 ok('瓦片是 512×512，不是 256', () => assert.equal(TILE, 512))
 

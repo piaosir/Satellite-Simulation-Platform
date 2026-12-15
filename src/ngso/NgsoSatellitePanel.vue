@@ -4,6 +4,7 @@ import Icon from '../components/Icon.vue'
 import { ensureSearchPool } from './satSearchPool.js'
 import { classifyOrbit, orbitRegimeLabel } from '../shared/orbitClass.js'
 import { fmtGeoSlot, geoSlotOfOmm } from '../shared/geoSlot.js'
+import { limitWarning } from '../shared/lbValidate.js'
 
 // NGSO 卫星模块：两种取星模式（互斥）——
 //  ① 卫星/天线树选择：从主窗口「星座3D」页那棵卫星/天线树选星，取其真实轨道根数（NORAD / OMM / 经典六根数）。
@@ -222,7 +223,8 @@ const rows = computed(() => {
           <select v-if="f.type === 'select'" v-model="form[f.key]" class="sp-i">
             <option v-for="o in f.options" :key="o" :value="o">{{ o }}</option>
           </select>
-          <input v-else v-model="form[f.key]" class="sp-i mono" :class="{ auto: isAutoField(f.key) }" :readonly="isAutoField(f.key)" :placeholder="f.ph || ''" />
+          <input v-else v-model="form[f.key]" class="sp-i mono" :class="{ auto: isAutoField(f.key) }" :readonly="isAutoField(f.key)" :placeholder="f.ph || ''" :title="limitWarning(f, form[f.key]) || null" />
+          <small v-if="limitWarning(f, form[f.key])" class="lb-limit">{{ limitWarning(f, form[f.key]) }}</small>
         </label>
       </template>
     </div>

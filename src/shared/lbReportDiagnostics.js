@@ -6,6 +6,7 @@ const SLOT = /\$\{[^}]*\}|\{\{[^}]*\}\}/g
 const EXACT = {
   '失败': 'Failed', '未计算': 'Not calculated', '求解失败': 'Solver failed',
   '再生式工作点反算失败': 'Regenerative operating point could not be determined',
+  '功带平衡无解': 'No power-bandwidth balance solution',
   '功放工作点无效': 'Invalid amplifier operating point',
   '收信站 G/T 工作点无效': 'Invalid receiving station G/T operating point',
   '两站不互视': 'The two stations have no simultaneous satellite visibility',

@@ -8,7 +8,8 @@ import { reportInputParams } from '../shared/lbReport.js'
 import { FIELD_GROUPS, SAT_FIELDS, CARRIER_FIELDS, TX_FIELDS, RX_FIELDS, ES_FIELDS, ES_COMMON_FIELDS, ES_TX_FIELDS, ES_RX_FIELDS, defaultsFor, buildParams } from './params.js'
 import * as GEO_PARAMS from './params.js'   // 整份 schema 传给 lbMiniExport 的 target 分流（与 buildParams 同源，但不做 sfdRef 的引擎入口换算）
 import { buildMiniConfig, miniConfigItem, miniConfigName } from '../shared/lbMiniExport.js'
-import { loadSatTree, sampleAntennaParams, antennaSampleSpec, grdFillBase, grdFillNeeded } from './grdParam.js'
+import { createGrdBinding } from './grdBinding.js'
+import { loadSatTree, sampleAntennaParams } from './grdParam.js'
 import { importGrdAntennas, removeLocalAntenna, localFolderFor, isLocalFolder, syncLocalNode, antKeyOf, folderOfKey, antNameOfKey, localAntennaCount, removeLocalNode } from '../shared/lbGrdImport.js'
 import { resolveRefId, LIB_WINDOWS, libCopyTargets, copyLibEntry, externalLibEntries } from '../shared/lbShare.js'
 import { stableStringify } from '../shared/configDirty.js'
@@ -60,7 +61,7 @@ import { resultRowIndices } from '../shared/lbResultSelection.js'
 import LbCustomColsDialog from '../components/LbCustomColsDialog.vue'
 import { buildPool, makeResolver, evalRows, customFieldDefs, loadDefs, saveDefs, unitOf, schemaInputPool } from '../shared/lbCustomCols.js'   // 自定义列：公式合成新列
 import { createPreviewJob } from '../shared/lbPreview.js'   // 链路表实时预览作业（分块批量 IPC + 代际取消 + 「计算」优先）
-import { fillStationGeo, loadDefaultSiteGeo, withDefaultSite, defaultSiteValue, seedDefaultSite, isDefaultSiteSeed } from '../shared/lbDefaultSite.js'   // 站址留空 → R0.01% / 海拔按默认站址取
+import { importSiteHeight, fillStationGeo, waitForStationGeo, loadDefaultSiteGeo, withDefaultSite, defaultSiteValue, seedDefaultSite, isDefaultSiteSeed } from '../shared/lbDefaultSite.js'   // 站址留空 → R0.01% / 海拔按默认站址取
 import { loadOrder, saveOrder, makeDragOrder } from '../shared/lbResultOrder.js'   // 结果列的显示顺序 + 拖动排序
 import { labeledResultPool, RESULT_LABELS, migrateLegacyFieldRefs } from '../shared/lbResultLabels.js'   // 引擎出参中文名与单位（全量词表）
 import LbShareDialog from '../components/LbShareDialog.vue'
@@ -69,7 +70,7 @@ import LbAdvBalanceDialog from '../components/LbAdvBalanceDialog.vue'
 import { useLbReport } from '../shared/useLbReport.js'
 import { planAdvWriteback, advBaseMargin } from '../shared/advBalance.js'   // 高级计算配平结果的写回落点（新建副本 / 就地改）
 import { buildGeoScene } from '../shared/lbLinkScene.js'
-import { validateRows } from '../shared/lbValidate.js'   // D6：计算前数值预校验（不是数 / 越出字段范围）
+import { validateRows, balanceWarning } from '../shared/lbValidate.js'
 import { useNotice } from '../shared/useNotice.js'
 import { reportError, reportPartial } from '../shared/reportError.js'
 
@@ -384,7 +385,11 @@ let _sid = 1
 // 默认站址（经纬度留空时引擎所用的那一组）的 ITU 降雨率 / 海拔：onMounted 在载入配置前取一次（见 shared/lbDefaultSite.js）。
 // 用途三处：出厂行的 R0.01% / 海拔按它写；站址留空的行组参时补它；表内灰字照显它。取不到为 null，一切照旧。
 const defSite = shallowRef(null)
-const ghostOf = (row, f) => defaultSiteValue(row, f.key, defSite.value)
+const ghostOf = (row, f) => {
+  // 采样期间不显示旧值。无图或波束外时，按正常空格显示引擎的默认值。
+  if (grdBinding.pattern(row, f.key) && !grdBinding.warning(row, f.key)) return '—'
+  return defaultSiteValue(row, f.key, defSite.value)
+}
 // 站址名留空的行：链路名取表内灰字那个名字（字段缺省站址名，与 StationGrid 的 ghost 同源），不再回落成「发 n / 收 n」
 const siteNameOf = (row, key, fields, i, pre) => {
   if (row[key]) return row[key]
@@ -589,6 +594,15 @@ const gridFields = computed(() => {
 })
 // 计算列取值映射 { 行_id: { _键: 值 } }：结果不写行数据 → 写回不惊动存档/脏检/过期 watcher
 const computedVals = ref({})
+function cellWarning(f, row) {
+  if (f.key === 'basebandId') return computedVals.value[row._id]?._balanceWarning
+  if (f.key === 'rxEIRP' || f.key === 'G_Ts') return grdBinding.warning(row, f.key)
+  return ''
+}
+function carrierWarning(id) {
+  const row = linkRows.find(r => computedVals.value[r._id]?._balanceWarning && resolveBaseband(r.basebandId)?.id === id)
+  return row ? computedVals.value[row._id]._balanceWarning : ''
+}
 // 结果列显示单位自适应：每次计算按整列最大|值|共选档位（W→mW、kHz→MHz、全列<0dBW→dBm），
 // 列头单位跟随；写入 computedVals 的值已按所选档位换算（复制出去的数与列头一致）
 const resColUnits = ref({})
@@ -759,6 +773,10 @@ const preview = createPreviewJob({
   count: () => (api ? linkRows.length : 0),
   build: (i) => {
     const row = linkRows[i]
+    if (grdBinding.problem(row)) {
+      patchVals({ [row._id]: { _eirp: '', _gt: '', _paW: '', _balanceWarning: '' } })
+      return null
+    }
     try {
       const txEs = resolveEs(row.stationId).form
       const bbForm = resolveBaseband(row.basebandId).form
@@ -776,8 +794,8 @@ const preview = createPreviewJob({
     const m = {}
     // _paW＝实时功放功率（原值不 toFixed：小功率靠 fmtQty 换 mW 档显示，见 cellTagFn）
     for (const { id, r } of list) {
-      if (r && r.success) m[id] = { _eirp: fix2(r.data.stationEIRPResult), _gt: fix2(r.data.gOverTeResult), _paW: r.data.paRecommendation }
-      else m[id] = { _eirp: '', _gt: '', _paW: '' }
+      if (r && r.success) m[id] = { _eirp: fix2(r.data.stationEIRPResult), _gt: fix2(r.data.gOverTeResult), _paW: r.data.paRecommendation, _balanceWarning: balanceWarning(r) }
+      else m[id] = { _eirp: '', _gt: '', _paW: '', _balanceWarning: '' }
     }
     patchVals(m)
   }
@@ -799,8 +817,7 @@ const satTreeState = loadSatTree()
 const satTree = ref(satTreeState.sats)
 let grdCfgs = satTreeState.cfgs
 // 匹配选择随卫星库条目走（cfg.grd，见上方卫星库）：一行链路用哪颗星，就用那颗星自己的方向图——
-// 配置级全表同一颗（curGrd），链路级逐行按「卫星」列取（grdOfRow）。
-const curGrd = computed(() => (curSat.value && curSat.value.grd) || null)
+// 配置级全表同一颗，链路级逐行按「卫星」列取。
 const grdOfRow = (r) => { const s = satOfRow(r); return (s && s.grd) || null }
 const grdNodeOf = (g) => (g && g.satFolder ? satTree.value.find((s) => s.folder === g.satFolder) : null) || null
 // 天线按键里自带的 folder 解析，不再钉在 satFolder 那一个节点上——树选星与本条目导入的方向图
@@ -840,61 +857,24 @@ function grdFactsOf(sat) {
 }
 const grdFacts = computed(() => grdFactsOf(bandSat.value))
 let _grdT = null
-// —— 回填＝派生量：某行的卫星 EIRP / G·T 由【匹配的天线 + 采样吃的天线设置 + 卫星几何 + 本行取值站址】唯一决定 ——
-// 这几项只要有一项变，本行该格立刻重算写回——不问那格是不是用户改过的：输入都变了，旧值必然对不上
-// （口径同 NGSO/再生式的斜距 refreshSlant、端到端的 scanGeoSeeds）。格子空着也直接补上，故「清空该格」
-// ＝恢复自动取值；等于字段缺省值（46 dBW / 2 dB/K）视同没填过，新建/重置场景选上带方向图的卫星即回填。
-// grdMemo 逐行记两样东西，只活在本次会话（不入场景）：
-//   fp   上次算过的那组输入（指纹，基底见 grdParam.grdFillBase）——载入场景时各行是新 _id、指纹尚未记过
-//        ⇒ 只登记不改写，绝不覆盖存档里用户手改过的 EIRP / G·T（此前每次开窗都被自动取值冲掉）；
-//   auto 本会话上次自动写进那格的值——顶栏「刷新」(force) 只重取【现在还是这个值】的格子：肯定没被用户碰过，
-//        才按最新星位 / 天线重取。实时星位与 3D 页的绘制项刻意不进指纹（grdFillBase）：否则星位一漂、
-//        改个等值线颜色，下次任何触发（加行 / 改站址）就把整列手改值冲掉。
-const grdMemo = {}                     // { 行_id: { fp: { 字段key: 指纹 }, auto: { 字段key: 上次自动值 } } }
-const memoOf = (r) => grdMemo[r._id] || (grdMemo[r._id] = { fp: {}, auto: {} })
-const ROW_DEF = { ...defaultsFor(TX_FIELDS), ...defaultsFor(RX_FIELDS) }
-// 一路天线 → 一列格子：antKeyOf 给该行这一路的天线键（配置级全表同一副，链路级按该行所用卫星各取各的），
-// ptOf 给该列的取值站址（EIRP 取收端、G·T 取发端）。同一副天线的行并成一批采样，只对真正需要回填的行发 IPC。
-// ★ 没匹配到天线时也照样登记指纹（base 为空串）：这样「本来没接天线、后来接上了」也算指纹变了，
-//   照常回填——否则载入场景后再去卫星条目里选天线，那一列会一动不动。换星＝换天线＝指纹变，同理重取。
-async function fillFromAnt(key, antKeyOf, ptOf, force) {
-  const groups = new Map()   // 天线键 → { a, base, todo }
-  for (const r of linkRows) {
-    const antKey = antKeyOf(r) || ''
-    let g = groups.get(antKey)
-    if (!g) { const a = antByKey(antKey); g = { a, base: a ? grdFillBase(a.node, a.ant, a.cfg) : '', todo: [] }; groups.set(antKey, g) }
-    const pt = ptOf(r)
-    const fp = `${g.base}|${pt.lon},${pt.lat}`
-    const m = memoOf(r)
-    const prev = m.fp[key]
-    m.fp[key] = fp
-    if (g.a && grdFillNeeded(prev, fp, r[key], ROW_DEF[key], force, m.auto[key])) g.todo.push({ r, pt, prev })
-  }
-  for (const g of groups.values()) {
-    if (!g.a || !g.todo.length) continue
-    const vals = await sampleAntennaParams(g.a.node, g.a.ant, g.a.cfg, g.todo.map((t) => t.pt))
-    g.todo.forEach((t, i) => {
-      const v = vals && vals[i]
-      const m = memoOf(t.r)
-      // 没取到值（越地平 / IPC 失败）：指纹退回原样，当这次没发生过，下次输入再变还会重试
-      if (v == null) { if (t.prev === undefined) delete m.fp[key]; else m.fp[key] = t.prev }
-      else { t.r[key] = String(v); m.auto[key] = String(v) }
-    })
-  }
+const grdBinding = createGrdBinding({
+  rows: linkRows, satellite: satOfRow, resolve: antByKey, defaultSite: () => defSite.value,
+  defaults: { ...defaultsFor(TX_FIELDS), ...defaultsFor(RX_FIELDS) },
+  sample: (node, ant, cfg, pts) => sampleAntennaParams(node, ant, cfg, pts, true)
+})
+async function refreshGrdFill(force = false) {
+  clearTimeout(_grdT)
+  const sampled = await grdBinding.refresh(force)
+  // 空格在采样后仍为空时，行内容不变，预览也要由待采样切到默认值。
+  if (sampled && !computing.value) preview.schedule()
 }
-// 回填写进场景的值与手改一样随自动保存落盘（屏幕上是什么，盘上就是什么）；
-// ★ 不许再在这里「推进基线」：自动保存下那等于把回填值标成已落盘，它就永远写不进去。
-// force：顶栏「刷新」——本会话自动写过、现在还没被改的格子按最新星位 / 天线重取（见 grdFillNeeded）。
-async function refreshGrdFill(force) {
-  const f = force === true
-  // 卫星EIRP 天线 → 各行收端经纬度取最大 Parameter，回填 rxEIRP；卫星G/T 天线 → 各行发端经纬度回填 G_Ts。
-  // 天线按该行所用卫星取（配置级全表同一颗）。
-  await fillFromAnt('rxEIRP', (r) => { const g = grdOfRow(r); return g && g.eirpKey }, (r) => ({ lon: parseFloat(r.rxLongitude), lat: parseFloat(r.rxLatitude) }), f)
-  await fillFromAnt('G_Ts', (r) => { const g = grdOfRow(r); return g && g.gtKey }, (r) => ({ lon: parseFloat(r.longitude), lat: parseFloat(r.latitude) }), f)
-  const ids = new Set(linkRows.map((r) => r._id))
-  for (const k of Object.keys(grdMemo)) if (!ids.has(k)) delete grdMemo[k]   // 删掉的行不留底
+// 同步作废旧值，仅将读盘和批量 IPC 防抖。计算按钮会在组参前直接重采。
+function scheduleGrdFill() {
+  clearTimeout(_grdT)
+  grdBinding.invalidate()
+  if (!computing.value) _grdT = setTimeout(() => refreshGrdFill(), 300)
 }
-function scheduleGrdFill() { clearTimeout(_grdT); _grdT = setTimeout(() => refreshGrdFill(false), 300) }
+onBeforeUnmount(() => clearTimeout(_grdT))
 
 // —— 直接导入方向图（卫星库条目编辑器里的「导入方向图」）——
 // 免去「先去星座3D页导入一趟」：选中的 GRD/PAT 由主进程按字节拷进 userData，挂在本卫星条目名下
@@ -950,15 +930,9 @@ async function removeImportedGrd(cfg) {
 const geoLink = computed(() => {
   // 铺的是当前查看的那条链路：方向图取该行所用卫星的（配置级即场景单选那颗）
   const row = sel.value ? linkRows.find((r) => r._id === sel.value.rowId) : null
-  const g = row ? grdOfRow(row) : curGrd.value
-  const pat = (key, field) => {
-    const a = antByKey(key)
-    const spec = a ? antennaSampleSpec(a.node, a.ant, a.cfg) : null
-    return spec ? { key: field, ...spec } : null
-  }
   return {
     minElev: { tx: 0, rx: 0 },
-    pattern: { tx: pat(g && g.gtKey, 'G_Ts'), rx: pat(g && g.eirpKey, 'rxEIRP') }
+    pattern: { tx: grdBinding.pattern(row, 'G_Ts'), rx: grdBinding.pattern(row, 'rxEIRP') }
   }
 })
 // 链路窗口为单例复用：窗口重新获得焦点时刷新卫星树（见 onMounted 的 focus 监听），纳入此后在
@@ -1063,8 +1037,8 @@ const blankSig = (r, k) => (String(r[k] == null ? '' : r[k]).trim() === '' ? '1'
 // 天线来源签名逐行拼：配置级各行同一颗星（随 satId / 该星的两路天线键变），链路级随各行「卫星」列与各自那颗星的天线键变
 watch(() => [satScope.value, satId.value,
   linkRows.map((r) => { const g = grdOfRow(r); return (satLink.value ? (r.satelliteId || '') : '') + ':' + (g ? g.eirpKey + ':' + g.gtKey : '') }).join(';'),
-  linkRows.map((r) => r.longitude + ',' + r.latitude).join(';'),
-  linkRows.map((r) => r.rxLongitude + ',' + r.rxLatitude).join(';'),
+  linkRows.map((r) => [r._id, r.longitude, r.latitude, r.altitude, satOfRow(r)?.form?.orbitPosition].join(',')).join(';'),
+  linkRows.map((r) => [r.rxLongitude, r.rxLatitude, r.rxAltitude].join(',')).join(';'),
   linkRows.map((r) => blankSig(r, 'rxEIRP') + blankSig(r, 'G_Ts')).join('')],
   scheduleGrdFill)
 const sel = computed(() => links.value[selected.value] || null)
@@ -1355,13 +1329,24 @@ async function compute() {
   if (!linkRows.length) { error.value = '暂无链路。'; return }
   computing.value = true; error.value = ''
   try {
+    await waitForStationGeo(linkRows)
     // 开算前先让已排队的「输入已变」监听跑完（点「计算」之前那一笔改动不算「期间」），再记输入代次
     await nextTick()
+    if (linkRows.some(r => grdOfRow(r)?.eirpKey || grdOfRow(r)?.gtKey)) {
+      reloadSatTree()
+      await nextTick()
+      await refreshGrdFill(true)
+      await nextTick()
+    } else grdBinding.invalidate()
     const gen0 = _inGen
     // 行快照：批量 IPC 回来时按开算那一刻的行序对号（期间增删 / 挪行，结果也不会套到别的行上）
     const rows = linkRows.slice()
     // D6：数值格预校验——坏行不送引擎，该行结果清空并写明是哪一格；其余行照算
     const badRows = preValidate(gridFields.value, rows)
+    rows.forEach((row, i) => {
+      const issue = grdBinding.problem(row)
+      if (issue && !badRows.has(i)) badRows.set(i, issue)
+    })
     const out = []
     const sweepStore = {}
     // 先把整表各行的入参组齐，再一次 IPC 连算完：逐行口径与单条调用完全一致，
@@ -1387,6 +1372,7 @@ async function compute() {
       ? await api.linkBudget.computeModeBatch(specs)
       : await Promise.all(specs.map((s) => api.linkBudget.computeMode(s.sat, s.link, s.opt)))
     // 批量结果按 specs 的次序回来，摊回行下标（坏行那几格留空）
+    if (_inGen !== gen0) { clearResults(); error.value = '计算期间输入已变更'; return }
     const results = []
     { let k = 0; for (let i = 0; i < rows.length; i++) if (specAt[i]) results[i] = res && res[k++] }
     for (let i = 0; i < rows.length; i++) {
@@ -1439,9 +1425,11 @@ async function compute() {
     invalidateSlaScan()
     if (slaWanted()) ensureSlaScan()
   } catch (e) {
+    clearResults()
     error.value = String(e)
   } finally {
     computing.value = false
+    scheduleGrdFill()
   }
 }
 
@@ -1520,7 +1508,7 @@ function writeResultVals(out) {
   const batch = {}
   for (const l of out) {
     const d = l.data
-    const patch = {}
+    const patch = { _balanceWarning: balanceWarning(l) }
     for (const def of RESULT_DEFS) {
       if (!d) { patch['_' + def.key] = '—'; continue }
       const ad = colAd[def.key]
@@ -1741,11 +1729,11 @@ function placeSites(sites, entry, fresh) {
     if (row) { row[g.name] = s.name || ''; row[g.lon] = String(s.lon); row[g.lat] = String(s.lat) }
     else { linkRows.push(rowFromSite(s, entry)); row = linkRows[linkRows.length - 1] }   // 取回响应式代理：autoGeo 异步回填才触发重绘
     if (Number.isFinite(s.altM)) {
-      if (s.role !== 'rx') row.altitude = String(s.altM / 1000)
-      if (s.role === 'rx' || s.role === 'both') row.rxAltitude = String(s.altM / 1000)
+      if (s.role !== 'rx') importSiteHeight(row, 'altitude', s.altM)
+      if (s.role === 'rx' || s.role === 'both') importSiteHeight(row, 'rxAltitude', s.altM)
     }
-    if (s.role !== 'rx') autoGeoRow(row, undefined, 'tx')
-    if (s.role === 'rx' || s.role === 'both') autoGeoRow(row, undefined, 'rx')
+    if (s.role !== 'rx') autoGeoRow(row, Number.isFinite(s.altM) ? new Set(['altitude']) : undefined, 'tx')
+    if (s.role === 'rx' || s.role === 'both') autoGeoRow(row, Number.isFinite(s.altM) ? new Set(['rxAltitude']) : undefined, 'rx')
   }
 }
 async function applyToolContext(c) {
@@ -1914,14 +1902,14 @@ const ctxSatOf = (n) => ({
 // R0.01% / 海拔等于出厂时按默认站址写进去的值（seedDefaultSite）也算
 function isFactoryRow(r) {
   if (!r || r.sla) return false
-  const m = grdMemo[r._id]
+  const m = r._grdOrigin
   return [...TX_FIELDS, ...RX_FIELDS].every((f) => {
     const v = r[f.key] == null ? '' : String(r[f.key]).trim()
     if (v === '' || v === String(f.def) || isDefaultSiteSeed(f.key, v, defSite.value)) return true
     if (f.key === 'stationId') return v === esConfigs[0]?.id
     if (f.key === 'rxStationId') return v === (esConfigs[1] || esConfigs[0])?.id
     if (f.key === 'satelliteId') return satLink.value && !!curSat.value && v === curSat.value.id
-    return !!m && m.auto[f.key] !== undefined && v === String(m.auto[f.key])
+    return !!m && m[f.key] != null && v === m[f.key]
   })
 }
 async function importChains(chains, newConfig) {
@@ -1950,7 +1938,7 @@ async function importChains(chains, newConfig) {
     const [tx, , rx] = c.nodes
     const r = rowFromSite(null, e)   // 整行留白 + 新 _id；逐链路指定时写「卫星」列
     // 航迹代表点带实际高度（altM）：「海拔」列写它，autoGeo 只补降雨率、不再按地形改写海拔
-    for (const [g, s] of [[TX_SITE, tx], [RX_SITE, rx]]) { r[g.name] = s.name || ''; r[g.lon] = String(s.lon); r[g.lat] = String(s.lat); if (Number.isFinite(s.altM)) r[g.alt] = String(s.altM / 1000) }
+    for (const [g, s] of [[TX_SITE, tx], [RX_SITE, rx]]) { r[g.name] = s.name || ''; r[g.lon] = String(s.lon); r[g.lat] = String(s.lat); importSiteHeight(r, g.alt, s.altM) }
     const tRef = esRefForSite(tx, esConfigs[0], e, true)
     const xRef = esRefForSite(rx, esConfigs[1] || esConfigs[0], e)
     r.stationId = (tRef || esConfigs[0])?.id || ''
@@ -1985,7 +1973,7 @@ function serializeState() {
     // ★ row.sla 是嵌套对象：从响应式行上浅拷出来的是 Vue 的 Proxy，结构化克隆过不了 ——
     //   saveConfig 走 IPC 当场抛「保存失败」。applyRowSla 内部 normRowSla 现造纯对象，顺手落平。
     // row.cap（容量汇总的列入 / 载波数）同理：applyRowCap 现造纯对象
-    rows: linkRows.map((r) => { const o = {}; for (const k of Object.keys(r)) if (k === '_geoAuto' || !k.startsWith('_')) o[k] = r[k]; if (o.sla) applyRowSla(o, o.sla); if (o.cap) applyRowCap(o, o.cap); return o }),
+    rows: linkRows.map((r) => { const o = {}; for (const k of Object.keys(r)) if (['_geoAuto', '_siteAltitude', '_rxSiteAltitude', '_grdOrigin'].includes(k) || !k.startsWith('_')) o[k] = r[k]; if (o.sla) applyRowSla(o, o.sla); if (o.cap) applyRowCap(o, o.cap); return o }),
     satScope: satScope.value,   // 卫星参数归属：'config' 配置级（satId）/ 'link' 链路级（各行 satelliteId）
     satId: satId.value,
     slaParams: { ...slaParams },
@@ -2256,7 +2244,7 @@ function toMiniItems(picked) {
   // 草稿会在手机上互相顶掉）→ 留空，按 lbMiniExport 的规矩退化为内容哈希：宁可多一份，不错覆盖。
   const srcIdOf = (p, i) => (p.id && p.id !== '__draft__' ? `GEO:${p.id}:${i}` : '')
   for (const p of picked || []) {
-    const st = p && p.state
+    const st = stateInKm(p?.state)
     if (!st || !Array.isArray(st.rows) || !st.rows.length) continue
     // 已存配置的 st 是 configs.json 里的旧快照，fresh 却是按工作区当前参数算的：工作区一脏两者就不是
     // 一回事（行数相同不代表内容相同），结果不能贴上去，让小程序自己算
@@ -2537,7 +2525,7 @@ onMounted(async () => {
               <button class="lb-mini" title="创建此配置的副本" @click="duplicateBasebandConfig(cfg)"><Icon name="copy" :size="12" /> 创建副本</button>
               <button class="lb-mini" title="删除此配置（被引用时提示引用数）" :disabled="basebandConfigs.length <= 1" @click="removeBasebandConfig(cfg)">删除</button>
             </template>
-            <template #default="{ cfg }"><BasebandPanel :form="cfg.form" :options="basebandOpts" :calc-modes="CALC_MODES" /></template>
+            <template #default="{ cfg }"><BasebandPanel :form="cfg.form" :options="basebandOpts" :calc-modes="CALC_MODES" :balance-warning="carrierWarning(cfg.id)" /></template>
           </LbLibrary>
         </div>
         <div class="lb-cfg-resizer" title="拖动调整资源库栏宽度" @mousedown.prevent="startResizeSide($event, 'library')"></div>
@@ -2690,7 +2678,7 @@ onMounted(async () => {
             </template>
             <div class="lbx-grid">
               <StationGrid ref="linkGridRef" grid-id="lb.links" bar-to="[data-gridbar='lb.links']" :focus-id="rowReadout ? rowReadout.rowId : ''" :stations="linkRows" :fields="gridFields" :ghost-of="ghostOf" :groups="gridGroups" :extra-values="gridVals" :cell-class="cellClassFn"
-                :cell-sub="cellSubFn" :cell-tag="cellTagFn" :cell-fill="cellFillFn" :freeze-keys="false"
+                :cell-sub="cellSubFn" :cell-tag="cellTagFn" :cell-fill="cellFillFn" :cell-warning="cellWarning" :freeze-keys="false"
                 :cities="cities" :city-search="citySearch" label="链路" :auto-geo="autoGeoRow" :site-type="applySiteType"
                 :select-options="{ basebandId: basebandSelectOptions, stationId: esSelectOptions, rxStationId: esSelectOptions, satelliteId: satSelectOptions }"
                 :lib-fields="{ basebandId: 'carrier', stationId: 'station', rxStationId: 'station', satelliteId: 'sat' }" :add-lib-config="addLibConfig" @edit-lib="editInLibrary"

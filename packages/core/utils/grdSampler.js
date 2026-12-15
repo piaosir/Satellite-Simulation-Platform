@@ -11,6 +11,7 @@
 // 解析高斯天线（*.gauss.json，STK Gaussian 参数记录，见 ./gaussStk.js）：buildBin 按记录现铺网格写进 .grdbin（数组消费者
 // 照旧吃网格），表头逐 set 带 an 参数；loadBin 还原 beam.an，sampleBeamAt / peakDb 走闭式精确式，不插值、不取节点。
 const gaussStk = require('./gaussStk.js');
+const { strictNum } = require('./strictNum.js');
 const polKernel = require('./polKernel.js');   // 极化内核（E-03）：共极化判定与渲染端同一份逻辑（src/viz/grd/polKernel.js 镜像）
 const _ev = new Float64Array(4);               // 解析波束四分量求值的暂存
 
@@ -126,24 +127,39 @@ function bilinearAt(arr, NX, NY, fc, fr) {
   return arr[r0 * NX + c0] * (1 - tx) * (1 - ty) + arr[r0 * NX + c1] * tx * (1 - ty) + arr[r1 * NX + c0] * (1 - tx) * ty + arr[r1 * NX + c1] * tx * ty;
 }
 
+// 对地航点按 WGS84 椭球判遮挡，端点不计，和渲染端 coverage.segHitsEarth 一致。
+function segHitsEarth(S, P) {
+  const ox = S[0] / A, oy = S[1] / A, oz = S[2] / B;
+  const dx = (P[0] - S[0]) / A, dy = (P[1] - S[1]) / A, dz = (P[2] - S[2]) / B;
+  const qa = dx * dx + dy * dy + dz * dz;
+  if (!(qa > 0)) return false;
+  const qb = 2 * (ox * dx + oy * dy + oz * dz), qc = ox * ox + oy * oy + oz * oz - 1;
+  const disc = qb * qb - 4 * qa * qc;
+  if (disc < 0) return false;
+  const sd = Math.sqrt(disc), t1 = (-qb - sd) / (2 * qa), t2 = (-qb + sd) / (2 * qa);
+  return (t1 > 1e-9 && t1 < 1 - 1e-9) || (t2 > 1e-9 && t2 < 1 - 1e-9);
+}
+
 // 在 (lon,lat) 上对单波束采 Parameter（dB）。口径同 coverage.sampleBeamAt（复场域 bicubic）。
 //
-// tgtAltKm > 0 = 目标点在【空间】而非地表（星间链路：另一颗星的位置）。此时不走地平线闸——
+// groundTarget=false 且 tgtAltKm > 0 表示星间链路目标。此时不走地平线闸——
 // 那一闸判的是「卫星在地面测站的地平线之下」，对空间目标没有意义（互视与否由星间几何求解器
 // 的地球临边遮挡判定，见 ngsoGeometry.solveIslWorstCase，取值只在它判定互视的那一刻发生）。
-function sampleBeamAt(beam, igrid, basis, lon, lat, opt, tgtAltKm) {
+function sampleBeamAt(beam, igrid, basis, lon, lat, opt, tgtAltKm, groundTarget = false) {
   const pol = (opt && opt.pol) || 'RSS', gainOffset = (opt && opt.gainOffset) || 0, pathLoss = (opt && opt.pathLoss) || 'none';
-  const hNadir = (opt && opt.hNadir) || H;
-  const hT = Number(tgtAltKm) > 0 ? Number(tgtAltKm) : 0;
+  const hNadir = opt && opt.hNadir;
+  if (pathLoss === 'relative' && !(Number.isFinite(hNadir) && hNadir > 0)) return null;
+  const hT = tgtAltKm === undefined ? 0 : strictNum(tgtAltKm);
+  if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(hT)) return null;
   const { S, x, y, z } = basis;
   const P = geodeticToEcef(lon, lat, hT);
   const ex = P[0] - S[0], ey = P[1] - S[1], ez = P[2] - S[2];
   const rs = Math.hypot(ex, ey, ez); if (!(rs > 0)) return null;
   const e = [ex / rs, ey / rs, ez / rs];
-  if (!hT) {
+  if (hT <= 0) {
     const clat = Math.cos(lat * D2R), up = [clat * Math.cos(lon * D2R), clat * Math.sin(lon * D2R), Math.sin(lat * D2R)];
     if (dt(e, up) > 0) return null;                                // 卫星在测站地平线下 → 不可见
-  }
+  } else if (groundTarget && segHitsEarth(S, P)) return null;
   const a = dt(e, x), b = dt(e, y), c = dt(e, z);
   const xy = invGridDir(igrid, a, b, c); if (!xy) return null;
   const g = beam.grid, NX = g.NX, NY = g.NY;
@@ -179,7 +195,7 @@ function sampleBeamAt(beam, igrid, basis, lon, lat, opt, tgtAltKm) {
   if (!(Pw > 0)) return null;
   let v = 10 * Math.log10(Pw) + gainOffset;
   if (pathLoss !== 'none') v += pathLoss === 'relative' ? 20 * Math.log10(hNadir / rs) : -10 * Math.log10(4 * Math.PI * rs * rs);
-  return v;
+  return Number.isFinite(v) ? v : null;
 }
 
 // ===== GRASP .grd 文本解析（src/viz/grd/parse.js 同源，改动请两处对照）=====
@@ -187,12 +203,12 @@ function sampleBeamAt(beam, igrid, basis, lon, lat, opt, tgtAltKm) {
 // '++++NNNN'（SATSOFT 文件 ID）与文本头里的装饰行同样满足官方 TEXT(1:4) 判据，故按候选逐个试读头部。
 function readHead(L, at) {
   if (at + 1 >= L.length) return null;
-  const ktype = parseInt(L[at].trim());
-  if (!Number.isFinite(ktype)) return null;
+  const ktype = Number(L[at].trim().split(/\s+/)[0]);
+  if (!L[at].trim() || !Number.isInteger(ktype)) return null;
   const head = L[at + 1].trim().split(/\s+/).map(Number);
   if (head.length < 4 || !head.slice(0, 4).every(Number.isFinite)) return null;
   const nset = head[0], ncomp = head[2];
-  if (!(nset >= 1) || !(ncomp >= 1)) return null;
+  if (!Number.isInteger(nset) || !Number.isInteger(ncomp) || nset < 1 || ncomp < 1) return null;
   if (at + 2 + nset + 1 >= L.length) return null;
   const b = L[at + 2 + nset].trim().split(/\s+/).map(Number);
   const g = L[at + 3 + nset].trim().split(/\s+/).map(Number);
@@ -220,15 +236,23 @@ function parseGrd(text) {
     const XS = xline[0], YS = xline[1], XE = xline[2], YE = xline[3];
     const dline = line(i++).trim().split(/\s+/).map(Number);
     const NX = dline[0], NY = dline[1], KLIMIT = dline[2];
-    if (!(NX >= 2) || !(NY >= 2)) throw new Error('波束 ' + (s + 1) + ' 的网格点数无效（NX=' + NX + ', NY=' + NY + '）');
+    if (![XS, YS, XE, YE].every(Number.isFinite) || XS === XE || YS === YE) throw new Error('波束 ' + (s + 1) + ' 的网格边界无效');
+    if (!Number.isInteger(NX) || !Number.isInteger(NY) || NX < 2 || NY < 2) throw new Error('波束 ' + (s + 1) + ' 的网格点数无效（NX=' + NX + ', NY=' + NY + '）');
     const N = NX * NY;
+    if (!Number.isSafeInteger(N)) throw new Error('方向图网格尺寸无效');
+    if ((KLIMIT === 1 ? NY : N) > L.length - i) throw new Error('文件提前结束，网格数据不完整');
     const c1re = new Float32Array(N), c1im = new Float32Array(N), c2re = new Float32Array(N), c2im = new Float32Array(N);
     for (let row = 0; row < NY; row++) {
       let cs = 0, ce = NX;
-      if (KLIMIT === 1) { const p = line(i++).trim().split(/\s+/).map(Number); cs = p[0] - 1; ce = cs + p[1]; }
+      if (KLIMIT === 1) {
+        const p = line(i++).trim().split(/\s+/).map(Number);
+        cs = p[0] - 1; ce = cs + p[1];
+        if (!Number.isInteger(cs) || !Number.isInteger(ce) || ce < cs || (ce > cs && (cs < 0 || ce > NX))) throw new Error('网格行范围无效 · ' + i);
+      }
       for (let col = cs; col < ce; col++) {
         const r = line(i++).trim().split(/\s+/);
         const a = +r[0], b = +r[1], c = ncomp >= 2 ? +r[2] : 0, d = ncomp >= 2 ? +r[3] : 0;
+        if (!Number.isFinite(Math.fround(a*a + b*b)) || !Number.isFinite(Math.fround(c*c + d*d))) throw new Error('方向图复场无效 · ' + i);
         const idx = row * NX + col;
         c1re[idx] = a; c1im[idx] = b; c2re[idx] = c; c2im[idx] = d;
       }
@@ -251,10 +275,10 @@ function synthMetaFc(text) {
   if (!m) return null;
   try { const meta = JSON.parse(m[1]); return Array.isArray(meta.fc) ? meta.fc : null; } catch (e) { return null; }
 }
-function buildBin(text) {
+function buildBin(text, source) {
   const analytic = gaussStk.isAnalyticText(text);
   const g = analytic ? gaussStk.materializeText(text) : parseGrd(text);
-  const header = { v: 1, igrid: g.igrid, icomp: g.icomp, ncomp: g.ncomp, sets: [] };
+  const header = { v: 1, source, igrid: g.igrid, icomp: g.icomp, ncomp: g.ncomp, sets: [] };
   if (analytic) header.anWin = g.sets[0].an.win;
   // 逐波束频率复用色号 fc（波束合成「自动分配」的 b.fc，0 起）：解析记录取 beams[i].fc，合成 GRD 取表头 SYNTHMETA.fc[i]；
   // 落进表头 sets[i].fc → loadBin 挂到 beam.fc（C/CCI 着色读它；没分配的波束不带）
@@ -293,11 +317,13 @@ function loadBin(buf) {
   const headEnd = 12 + headerLen, pad = (4 - (headEnd % 4)) % 4, dataStart = headEnd + pad;
   const ab = buf.buffer, abOff = buf.byteOffset;
   const view = (off, n) => {
+    if (!Number.isSafeInteger(off) || off < 0 || dataStart + off + n * 4 > buf.length) throw new Error('方向图缓存不完整');
     const base = abOff + dataStart + off;
     if (base % 4 === 0) return new Float32Array(ab, base, n);
     return new Float32Array(ab.slice(base, base + n * 4));   // 对齐兜底（极少触发）
   };
   const beams = header.sets.map((s) => {
+    if (!Number.isSafeInteger(s.n) || s.NX*s.NY !== s.n || s.NX < 2 || s.NY < 2 || s.XS === s.XE || s.YS === s.YE) throw new Error('方向图缓存网格无效');
     const bm = {
       grid: { XS: s.XS, YS: s.YS, XE: s.XE, YE: s.YE, NX: s.NX, NY: s.NY },
       c1re: view(s.off, s.n), c1im: view(s.off + s.n * 4, s.n), c2re: view(s.off + 2 * s.n * 4, s.n), c2im: view(s.off + 3 * s.n * 4, s.n)
@@ -306,7 +332,7 @@ function loadBin(buf) {
     if (Number.isInteger(s.fc)) bm.fc = s.fc;                     // 频率复用色号（见 buildBin）
     return bm;
   });
-  return { igrid: header.igrid, icomp: header.icomp, ncomp: header.ncomp, beams };
+  return { igrid: header.igrid, icomp: header.icomp, ncomp: header.ncomp, beams, source: header.source };
 }
 
 // 采样上下文：把「天线基底 + 取值口径 + 存活波束集」这三件一次算好，供 sampleMax / sampleAll 共用。
@@ -317,8 +343,12 @@ function loadBin(buf) {
 function makeSampleCtx(loaded, sat, cfg) {
   if (!loaded) return null;
   const c = cfg || {}, s = sat || {};
-  const satLon = Number(s.lon), satLat = Number(s.lat) || 0, satAlt = Number.isFinite(s.alt) ? Number(s.alt) : H;
-  if (!Number.isFinite(satLon)) return null;
+  const satLon = strictNum(s.lon), satLat = s.lat === undefined ? 0 : strictNum(s.lat);
+  // 老式 GEO 天线可省略高度。相对路径损耗需要实际星下高度（km），不能把缺测当作 GEO。
+  const alt = s.alt === undefined ? s.altKm : s.alt;
+  const satAlt = alt === undefined && c.pathLoss !== 'relative' ? H : strictNum(alt);
+  if (!Number.isFinite(satLon) || !Number.isFinite(satLat) || Math.abs(satLat) > 90 ||
+      !Number.isFinite(satAlt) || (c.pathLoss === 'relative' && satAlt <= 0)) return null;
   // 姿态 + 挂点（'att'，DESIGN2 D9）：主进程拿不到姿态律与星历，吃 3D 页按仿真时刻写回 cfg 的等效手动指向
   // attEquiv {boreAz, boreEl, yaw}（yaw 已含「旋转 Rot」偏置，不再叠 c.yaw），照 azel 档建基底；没写过（老存档 /
   // 3D 页还没跑到那一拍）退回天底 + 偏置，与渲染端 beamBasisFrom 的 att 缺轴口径一致。
@@ -339,7 +369,7 @@ function makeSampleCtx(loaded, sat, cfg) {
       : bt === 'point'
         ? antennaBasisEcef(geodeticToEcef(satLon, satLat, satAlt), geocentricToEcef(c.borePtLon == null ? satLon : c.borePtLon, c.borePtLat || 0, c.borePtAlt || 0), c.yaw || 0)
         : antennaBasis(satLon, c.boreLon == null ? satLon : c.boreLon, c.boreLat || 0, c.yaw || 0, satLat, satAlt);
-  const par = { pol: c.pol || 'RSS', gainOffset: Number(c.gainOffset) || 0, pathLoss: c.pathLoss || 'none' };
+  const par = { pol: c.pol || 'RSS', gainOffset: Number(c.gainOffset) || 0, pathLoss: c.pathLoss || 'none', hNadir: satAlt };
   const all = loaded.beams;
   const keep = Array.isArray(c.keptSets) ? c.keptSets : null;
   const useIdx = (keep && keep.length < all.length) ? keep.filter((i) => all[i]) : all.map((_, i) => i);
@@ -399,10 +429,10 @@ function peakDb(loaded, cfg) {
   return gridDb === null ? null : gridDb + gainOffset;
 }
 
-function sampleMaxCtx(ctx, lon, lat, tgtAltKm) {
+function sampleMaxCtx(ctx, lon, lat, tgtAltKm, groundTarget = false) {
   let best = null;
   for (const bm of ctx.beams) {
-    const db = sampleBeamAt(bm, ctx.igrid, ctx.basis, lon, lat, ctx.par, tgtAltKm);
+    const db = sampleBeamAt(bm, ctx.igrid, ctx.basis, lon, lat, ctx.par, tgtAltKm, groundTarget);
     if (db == null) continue;
     if (best == null || db > best) best = db;
   }
@@ -426,10 +456,10 @@ function sampleAll(loaded, sat, cfg, lon, lat) {
   return { values: sampleAllCtx(ctx, lon, lat), beamIdx: ctx.beamIdx.slice() };
 }
 
-function sampleAllCtx(ctx, lon, lat) {
+function sampleAllCtx(ctx, lon, lat, hKm) {
   const out = new Array(ctx.beams.length);
   for (let i = 0; i < ctx.beams.length; i++) {
-    const db = sampleBeamAt(ctx.beams[i], ctx.igrid, ctx.basis, lon, lat, ctx.par);
+    const db = sampleBeamAt(ctx.beams[i], ctx.igrid, ctx.basis, lon, lat, ctx.par, hKm, true);
     out[i] = db == null ? null : +db.toFixed(2);
   }
   return out;
@@ -469,15 +499,15 @@ function sampleXpd(loaded, sat, cfg, lon, lat) {
   return sampleXpdCtx(ctx, lon, lat);
 }
 
-function sampleXpdCtx(ctx, lon, lat) {
+function sampleXpdCtx(ctx, lon, lat, hKm) {
   let best = null;
   for (let i = 0; i < ctx.beams.length; i++) {
     const bm = ctx.beams[i];
     const ci = coPolIndexOf(bm);
-    const co = sampleBeamAt(bm, ctx.igrid, ctx.basis, lon, lat, { ...ctx.par, pol: ci === 2 ? 'P2' : 'P1' });
+    const co = sampleBeamAt(bm, ctx.igrid, ctx.basis, lon, lat, { ...ctx.par, pol: ci === 2 ? 'P2' : 'P1' }, hKm, true);
     if (co == null) continue;
     if (!best || co > best.coPolDb) {
-      const cx = sampleBeamAt(bm, ctx.igrid, ctx.basis, lon, lat, { ...ctx.par, pol: ci === 2 ? 'P1' : 'P2' });
+      const cx = sampleBeamAt(bm, ctx.igrid, ctx.basis, lon, lat, { ...ctx.par, pol: ci === 2 ? 'P1' : 'P2' }, hKm, true);
       best = { servingIdx: ctx.beamIdx[i], coPolIndex: ci, coPolDb: co, xPolDb: cx };
     }
   }

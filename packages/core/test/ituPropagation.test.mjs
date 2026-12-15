@@ -80,7 +80,7 @@ const dn = regen.computeRegenDownlinkMode(sat, fixed, { mode: 'power' }).data
 // 已保存的卫星即使选过「仅设备」，星地段也必须合成 P.618 雨致去极化。
 const legacySat = { ...sat, rainXpdMode: '仅设备' }
 const wetXpi = -10 * Math.log10(10 ** (-26 / 10) + 10 ** (-standalone.rainXPD / 10))
-const bothSides = ['effectiveXpolUplinkFactorResult', 'wetXpolDownlinkFactorResult']
+const bothSides = ['wetXpolUplinkFactorResult', 'wetXpolDownlinkFactorResult']
 for (const [engine, keys] of [
   [core.computeLinkMode, bothSides],
   [core.computeLinkModeNGSO, bothSides],
@@ -90,6 +90,11 @@ for (const [engine, keys] of [
   const r = engine(legacySat, fixed, { mode: 'power', powerW: 120 })
   assert.ok(r.success, r.message)
   for (const key of keys) close(r.data.exact[key], wetXpi)
+  if (keys === bothSides) {
+    const x = r.data.exact
+    close(x.effectiveXpolUplinkFactorResult, x.appliedUplinkRainXpd == null ? 26 : wetXpi)
+    close(x.effectiveXpolDownlinkFactorResult, x.appliedDownlinkRainXpd == null ? 26 : wetXpi)
+  }
 }
 // Budget rows report the AS used in AT, including extrapolation and the rain-tail boundary.
 for (const [engine, orbitType] of [[core.computeLinkMode, 'GEO'], [core.computeLinkModeNGSO, 'NGSO']]) {
@@ -121,7 +126,7 @@ for (const [key, term] of Object.entries({ AtmosphericAttenuationResult: 'AG', C
 }
 for (const d of [g, n]) {
   const x = d.exact
-  close(x.uplinkCarrierLevel, x.stationEIRPResult - x.uplinkTotalPathLossResult)
+  close(x.uplinkCarrierLevel, x.stationEIRPResult - x.uplinkAppliedPathLossResult)
   close(x.downlinkCarrierLevel, x.transponderOutputEIRP - x.downlinkFSLResult - x.downlinkAppliedAttenuationResult - x.downlinkMiscLossResult)
   close(10 ** (-x.carrierTotalCN / 10), 10 ** (-x.uplinkCN / 10) + 10 ** (-x.downlinkCN / 10), 1e-10)
 }
@@ -151,8 +156,8 @@ for (const item of chain.data.hops) {
   close(item.propagation.AO + item.propagation.AW, item.propagation.AG)
 }
 
-// Only the failing gas prediction is zeroed. Preserve the other site, cloud,
-// scintillation, sky noise, and the normal errors outside the budget policy.
+// High platforms use a P.835 reference profile from their actual altitude.
+// Check separate engines, §8, §4.3–4.5 P.2041 gates and the space boundary.
 const high = { ...fixed, altitude: 50000, rxAltitude: 60000, uplinkAvailability: 99.999, rxDownlinkAvailability: 99.99999 }
 const stats = { ...high, s8Mode: true, s8OrbitAltKm: 550, s8InclDeg: 53, s8MinElevUp: 10, s8MinElevDn: 10 }
 for (const [engine, params, orbitType, sides] of [
@@ -169,26 +174,42 @@ for (const [engine, params, orbitType, sides] of [
   const row = rows.find(v => v.id === sides[0] + 'ScintillationResult')
   for (const [i, side] of sides.entries()) {
     for (const term of ['OxygenAttenuation', 'WaterVapourAttenuation', 'AtmosphericAttenuation'])
-      assert.equal(x[side + term + 'Result'], 0)
+      assert.ok(x[side + term + 'Result'] > 0)
+    const ag = x[side+'AtmosphericAttenuationResult']
+    close(ag, x[side+'OxygenAttenuationResult'] + x[side+'WaterVapourAttenuationResult'])
     if (params.s8Mode) assert.ok(r.data[side + 'S8'].applied)
     const as = x[side + 'ScintillationResult']
-    assert.ok(as > 0 && x[side + 'CloudAttenuation'] > 0)
+    assert.equal(as,0)
+    assert.equal(x[side+'CloudAttenuation'],0)
     close(i ? row.numDown : row.num, as, 0.000051)
-    close(x[side + 'TotalAttenuationResult'], Math.hypot(x[side + 'CloudAttenuation'], as), 1e-8)
-    close(x[side + 'ClearSkyTemperatureResult'], 2.7)
+    close(x[side + 'TotalAttenuationResult'], ag, 1e-8)
+    close(x[side + 'ClearSkyTemperatureResult'], itu.skyNoise({A_G:ag,Ts:x[side+'MeanTemperatureResult']}).clear)
   }
 }
 const mixed = core.computeLinkMode(sat, { ...input, rxAltitude: 60000, rxDownlinkAvailability: 100 }, { mode: 'margin' })
 assert.ok(mixed.success, mixed.message)
 close(mixed.data.exact.uplinkAtmosphericAttenuationResult, g.exact.uplinkAtmosphericAttenuationResult)
-assert.equal(mixed.data.exact.downlinkTotalAttenuationResult, 0)
+assert.ok(mixed.data.exact.downlinkTotalAttenuationResult > 0)
 assert.equal(mixed.data.exact.downlinkScintillationResult, 0)
 const highPath = { ...base, hsKm: 60 }
-assert.equal(itu.budgetPropagation(highPath).rawGas.A, 0)
+close(itu.budgetPropagation(highPath).rawGas.A,itu.slantPathLayered(highPath.f,highPath.el,60,100).A)
 assert.ok(itu.budgetPropagation({ ...highPath, el: 3, p: 0 }).AG > 0)
-assert.throws(() => itu.propagation(highPath), /P\.676/)
-assert.throws(() => itu.budgetPropagation({ ...highPath, el: 3, hsKm: -0.4, p: 0 }), /P\.676/)
-assert.throws(() => itu.budgetPropagation({ ...highPath, f: 351 }), /频率/)
+close(itu.propagation(highPath).AG,itu.budgetPropagation(highPath).AG)
+assert.ok(itu.budgetPropagation({ ...highPath, el: 3, hsKm: -0.4, p: 0 }).AG > 0)
+const highBand = itu.budgetPropagation({ ...highPath, f: 351 })
+assert.equal(highBand.highFrequencyEstimate, true)
+close(highBand.AG, itu.slantPathLayered(351, highBand.gas.apparent, 60, 100).A)
+const extendedBand = itu.budgetPropagation({ ...highPath, f: 1001 })
+assert.equal(extendedBand.highFrequencyEstimate, true)
+assert.ok(extendedBand.AG > 0)
+assert.throws(() => itu.slantPathLayered(1001, highBand.gas.apparent, 60, 100), /范围/)
+const highBandChain = core.computeLinkChain({
+  nodes: [ground, { kind: 'regen', gt: 2, eirp: 42 }, { ...ground }],
+  hops: [{ ...hop, frequency: 120 }, hop], carrier: { infoRate: 2048, modulation: 'QPSK', fec: '3/4', ebno: 5.5 }
+})
+assert.ok(highBandChain.success, highBandChain.message)
+assert.equal(highBandChain.data.hops[0].propagation.highFrequencyEstimate, true)
+assert.equal(highBandChain.data.hops[1].propagation.highFrequencyEstimate, undefined)
 const highStation = { ...ground, altitude: 60000, availability: 99.99999 }
 const highChain = core.computeLinkChain({
   nodes: [highStation, { kind: 'regen', gt: 2, eirp: 42 }, { ...highStation }],
@@ -196,10 +217,11 @@ const highChain = core.computeLinkChain({
 })
 assert.ok(highChain.success, highChain.message)
 for (const { propagation: path, scintResult } of highChain.data.hops) {
-  assert.deepEqual([path.AO, path.AW, path.AG], [0, 0, 0])
-  assert.ok(path.AS > 0)
+  assert.ok(path.AO>0 && path.AW>0)
+  close(path.AG, path.AO+path.AW)
+  assert.equal(path.AS,0)
   close(+scintResult, path.AS, 0.00051)
-  close(path.AT, Math.hypot(path.AC, path.AS))
+  close(path.AT, path.AG + Math.hypot(path.AC, path.AS))
 }
 const keys = ['uplinkTotalAttenuationResult','downlinkTotalAttenuationResult','uplinkScintillationResult','uplinkCloudAttenuation']
 const sweep = require('../utils/linkSweep.js').sweepLink({ engine: 'geo', satParams: sat, linkParams: input,
@@ -211,7 +233,7 @@ for (const [d, orbitType] of [[g, 'GEO'], [n, 'NGSO']]) {
   const rows = core.buildWaterfallSegments({ results, orbitType }).find(s => s.id === 'cascade').rows
   const losses = rows.filter(r => r.kind === 'loss' && r.label === '总大气衰减')
   assert.equal(losses.length, 2)
-  close(+losses[0]._raw, d.exact.uplinkTotalAttenuationResult)
+  close(+losses[0]._raw, d.exact.uplinkAppliedAttenuationResult)
   close(+losses[1]._raw, d.exact.downlinkAppliedAttenuationResult)
   assert.ok(!rows.some(r => r.kind === 'loss' && /气体吸收|云雾|降雨衰减|闪烁/.test(r.label)))
 }

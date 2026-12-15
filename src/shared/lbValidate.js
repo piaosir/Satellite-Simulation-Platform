@@ -18,6 +18,36 @@
 //   validateForm(fields, form)       → [{ key, label, value, msg }]            资源库表单（卫星 / 载波 / 地球站配置）
 //   rangeText(field) / rangeTitle(field) → '0.1–100' / '0.1–100 GHz'（悬停 title 用）
 import { numStrict } from './num.js'
+import metrics from '../../packages/core/utils/budgetMetrics.js'
+import geometry from '../../packages/core/utils/stationGeometry.js'
+import probability from '../../packages/core/utils/itu/probability.js'
+
+// 只用于输入区提示，不改变送算值。地面年可用度仍由传播模型校验，100% 代表晴空。
+export function limitWarning(field, raw, row) {
+  if (field?.availabilityAltitude) {
+    const n = numStrict(raw)
+    if (!Number.isFinite(n)) return ''
+    if (n < 0 || n > 100) return '超出 0–100%'
+    if (geometry.isSpaceTerminal(numStrict(row?.[field.availabilityAltitude]))) return ''
+    const p = probability.exceedance(n)
+    if (p > 50) return '低于 50%'
+    if (p > 0 && p < probability.MIN_RAIN_P) return `超过 ${100 - probability.MIN_RAIN_P}%`
+    return ''
+  }
+  if (!Number.isFinite(field?.softMax)) return ''
+  const n = numStrict(raw)
+  if (!Number.isFinite(n) || n <= field.softMax) return ''
+  const suffix = field.unit === '%' ? '%' : field.unit ? ' ' + field.unit : ''
+  return `超过 ${field.softMax}${suffix}`
+}
+
+// 超发量不改变平衡点。预览和正式预算均按未舍入的求解值提示。
+export function balanceWarning(result) {
+  const { solveMode, exact } = result?.data || {}
+  if (solveMode !== 'balance' && solveMode !== 'overbalance') return ''
+  const margin = result.resolvedMargin - (solveMode === 'overbalance' ? exact?.overDb : 0)
+  return metrics.isBalanceExtreme(margin) ? `平衡余量超出 ±${metrics.BALANCE_WARNING_DB} dB` : ''
+}
 
 const isNumField = (f) => !!f && f.type === 'num' && !f.ro
 const hasMin = (f) => typeof f.min === 'number' && Number.isFinite(f.min)

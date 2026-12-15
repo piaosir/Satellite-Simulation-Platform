@@ -178,15 +178,17 @@ function refractiveIndex(Pd, e, T) {
  * 分层射线斜路径气体衰减 —— 式 (13)~(17)(19b)
  * @param {number} f       频率 GHz
  * @param {number} elDeg   起点视仰角（≥ 0）
- * @param {number} hLower  起点高度 km（≥ 0）
+ * @param {number} hLower  起点高度 km，负站高用近地层向下延伸
  * @param {number} hUpper  终点高度 km（≤ 100）
  * @param {function} [profile] h → {P 总气压 hPa, T K, rho g/m³}，缺省为 P.835 参考大气
+ * @param {boolean} [extrapolate] 仅链路预算启用，超过谱线模型频域时仍按输入频率外推
  * @returns {{A:number, Ao:number, Aw:number, layers:number}}
  */
-function slantPathLayered(f, elDeg, hLower, hUpper, profile) {
+function slantPathLayered(f, elDeg, hLower, hUpper, profile, extrapolate = false) {
   const prof = profile || anchoredProfile();
   const h1 = hLower ?? 0, h2 = hUpper ?? 100;
-  if (!(h1 >= 0 && h2 <= 100 && h1 <= h2 && elDeg >= 0 && elDeg <= 90 && f > 0 && f <= 1000)) {
+  if (![h1,h2,elDeg,f].every(Number.isFinite) ||
+      !(h1 >= -0.5 && h2 <= 100 && h1 <= h2 && elDeg >= 0 && elDeg <= 90 && f > 0 && (extrapolate || f <= 1000))) {
     throw new RangeError('P.676 Annex 1 分层射线路径超出范围');
   }
   if (!(h2 > h1)) return { A: 0, Ao: 0, Aw: 0, layers: 0 };
@@ -195,8 +197,11 @@ function slantPathLayered(f, elDeg, hLower, hUpper, profile) {
   if (h1 === 0 && h2 >= 100) {
     iLo = 1; iHi = 923; m = 1e-4; base = 0;                              // 式 (14)(15)，i_max = 922
   } else {
-    iLo = Math.floor(100 * Math.log(1e4 * h1 * E1 + 1) + 1);              // (16a)
-    iHi = Math.ceil(100 * Math.log(1e4 * h2 * E1 + 1) + 1);               // (16b)
+    // 负高程时式(16a)的对数自变量可为负。仅平移分层编号的原点，
+    // 实际半径和 P.835 首段的 P/T/ρ 保留负海拔，积分仍覆盖完整的 h2−h1。
+    const origin = Math.min(h1, 0);
+    iLo = Math.floor(100 * Math.log(1e4 * (h1-origin) * E1 + 1) + 1);      // (16a)
+    iHi = Math.ceil(100 * Math.log(1e4 * (h2-origin) * E1 + 1) + 1);       // (16b)
     m = ((Math.exp(2 / 100) - Math.exp(1 / 100)) / (Math.exp(iHi / 100) - Math.exp(iLo / 100))) * (h2 - h1);   // (16c)
     base = h1;
   }
@@ -233,7 +238,7 @@ function heightFromPressure(Ps) {
 
 /**
  * 瞬时气体衰减（给定站址地面 P / T / ρ）：θ ≥ 5° 走 Annex 2 §1.1 + §2.1；θ < 5° 走 Annex 1 §2.2.1 分层射线
- * （廓线按地面实况锚定的 P.835 参考大气）；仰角缺省 / ≥ 90° 返回天顶值。实时气象分支与雨衰页对照项用。
+ * （廓线按地面实况锚定的 P.835 参考大气）；仰角省略时返回天顶值，非法输入返回 NaN。
  * @param {number} frequencyGHz 频率 GHz（1~350）
  * @param {number} [elevationDeg] 视仰角
  * @param {number} [Ps=1013.25] 地面总气压 hPa
@@ -242,16 +247,17 @@ function heightFromPressure(Ps) {
  * @param {object} [opt] { hsKm 站高（分层射线起点；缺省由 Ps 反推）, H 水汽标高 km }
  * @returns {number} dB
  */
-function calculateAtmosphericAttenuation(frequencyGHz, elevationDeg, Ps, Ts, rhoWs, opt) {
-  if (!isFinite(frequencyGHz) || frequencyGHz <= 0) return 0;
-  if (elevationDeg !== undefined && elevationDeg !== null && !isFinite(elevationDeg)) elevationDeg = undefined;
-  if (!Ps || !isFinite(Ps)) Ps = 1013.25;
-  if (!Ts || !isFinite(Ts)) Ts = 288.15;
-  if (rhoWs == null || !isFinite(rhoWs)) rhoWs = 20.0;
-  const el = (elevationDeg === undefined || elevationDeg === null) ? 90 : Math.min(90, Math.max(0, elevationDeg));
-  if (el >= 5) return slantPathInstant(frequencyGHz, el, Ps, Ts, rhoWs).A;
+function calculateAtmosphericAttenuation(frequencyGHz, el = 90, Ps = 1013.25, Ts = 288.15, rhoWs = 20, opt) {
+  if (![frequencyGHz,el,Ps,Ts,rhoWs].every(Number.isFinite) || frequencyGHz <= 0 ||
+      frequencyGHz > 1000 || el < 0 || el > 90 || Ps <= 0 || Ts <= 0 || rhoWs < 0 ||
+      rhoWs * Ts / 216.7 >= Ps) return NaN;
   const o = opt || {};
-  const hs = Number.isFinite(o.hsKm) ? Math.max(0, o.hsKm) : heightFromPressure(Ps);
+  const hs = o.hsKm ?? heightFromPressure(Ps);
+  if (!Number.isFinite(hs) || hs < -0.5 || hs > 100) return NaN;
+  if (el >= 5 && hs < 9 && frequencyGHz >= 1 && frequencyGHz <= 350) {
+    const gas = slantPathInstant(frequencyGHz, el, Ps, Ts, rhoWs);
+    if (gas.Ao >= 0 && gas.Aw >= 0 && Number.isFinite(gas.A)) return gas.A;
+  }
   const apparent = o.geometric ? require("./p618scint.js").gasElevation(el, hs) : el;
   return slantPathLayered(frequencyGHz, apparent, hs, 100, anchoredProfile({ hs, Ps, Ts, rho: rhoWs, H: o.H })).A;
 }

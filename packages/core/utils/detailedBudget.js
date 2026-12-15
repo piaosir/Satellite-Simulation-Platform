@@ -142,6 +142,9 @@ function detailedSegments(ctx, generated, supplied, dict) {
     addRes('uplinkFadeResult', '上行雨致增量', 'Uplink rain increment', 'dB', num('uplinkFadeResult'));
     const residual = diff(exact('uplinkFadeResult'), exact('UPCmarginResult'));
     if (residual != null) addRes('upcResidual', 'UPC 补偿后残余衰减', 'Residual attenuation after UPC', 'dB', Math.max(0, residual));
+    addRes('nominalPowerResult', '上行基准输出功率', 'Nominal uplink power', 'dBW', num('nominalPowerResult'));
+    addRes('appliedUpcResult', '上行实际补偿量', 'Applied UPC', 'dB', num('appliedUpcResult'));
+    append('interference', 'wetXpolUplinkFactorResult', '上行有效 XPI（预测）', 'Predicted effective uplink XPI', 'dB', num('wetXpolUplinkFactorResult'));
     append('interference', 'wetXpolDownlinkFactorResult', '下行有效 XPI（预测）', 'Predicted effective downlink XPI', 'dB', num('wetXpolDownlinkFactorResult'));
   }
 
@@ -198,7 +201,7 @@ function detailedSegments(ctx, generated, supplied, dict) {
         const id = 'downlink' + suffix, u = num('uplink' + suffix), d = num(id);
         if (!paths || d == null || num('downlinkAppliedPathLossResult') == null) continue;
         const predicted = row(id, label, labelEn, 'dB', [u, d], 4, english);
-        const prior = paths.rows.find(r => r.id === id);
+        const prior = paths.rows.find(r => r.id === id || r.id === 'uplink' + suffix);
         if (prior) Object.assign(prior, predicted);
         else paths.rows.push(predicted);
       }
@@ -274,12 +277,12 @@ function detailedSegments(ctx, generated, supplied, dict) {
   return segments;
 }
 
-// 混合链逐段按原生量比较。有效门限已含解调实现损失，段余量直接读内核。
+// 混合链逐跳按原生量比较。有效门限已含解调实现损失，跳余量直接读内核。
 function chainDetails(segments, src, english, rename, addPerf) {
   const summary = segments.find(s => s.id === 'segments');
   if (!summary) return;
   summary.cols = 3;
-  summary.heads = english ? ['Received', 'Effective threshold', 'Margin (dB)'] : ['实收', '有效门限', '段余量 (dB)'];
+  summary.heads = english ? ['Received', 'Effective threshold', 'Margin (dB)'] : ['实收', '有效门限', '跳余量 (dB)'];
   const sgById = new Map(src.segments.map(s => ['#seg' + s.no, s]));
   for (const r of summary.rows) {
     const sg = sgById.get(r.id);
@@ -287,7 +290,7 @@ function chainDetails(segments, src, english, rename, addPerf) {
     const unit = sg.laser ? 'dBm' : 'dB';
     const keys = [sg.laser ? 'prxResult' : 'cnResult', sg.laser ? 'preqEffResult' : 'thresholdEffResult', 'marginResult'];
     Object.assign(r, { segNo: sg.no, laser: !!sg.laser, implLoss: resultNumber(sg, 'demodLossResult'),
-      unit, unitKey: unit, colUnits: [unit, unit, 'dB'], labelEn: 'Segment ' + sg.no + ' ' + sg.fromName + ' → ' + sg.toName });
+      unit, unitKey: unit, colUnits: [unit, unit, 'dB'], labelEn: 'Hop ' + sg.no + ' ' + sg.fromName + ' → ' + sg.toName });
     keys.forEach((key, i) => {
       const n = resultNumber(sg, key);
       r[rawKeys[i]] = exactNumber(sg, key);
@@ -295,21 +298,21 @@ function chainDetails(segments, src, english, rename, addPerf) {
       r[numKeys[i]] = n == null ? null : Number(r[displayKeys[i]]);
     });
   }
-  rename('performance', '#最弱段', '最小余量段', 'Minimum-margin segment');
+  rename('performance', '#最弱跳', '最小余量跳', 'Minimum-margin hop');
   rename('performance', 'e2eBerResult', '端到端设计 BER', 'End-to-end design BER');
   const weak = sgById.get('#seg' + src.weakestSegment);
   if (weak) {
     const unit = weak.laser ? 'dBm' : 'dB';
-    addPerf('weakestReceived', weak.laser ? '最小余量段接收光功率' : '最小余量段 C/(N+I)',
+    addPerf('weakestReceived', weak.laser ? '最小余量跳接收光功率' : '最小余量跳 C/(N+I)',
       weak.laser ? 'Optical power at minimum margin' : 'C/(N+I) at minimum margin',
       unit, resultNumber(weak, weak.laser ? 'prxResult' : 'cnResult'));
-    addPerf('weakestThreshold', '最小余量段有效门限', 'Effective threshold at minimum margin',
+    addPerf('weakestThreshold', '最小余量跳有效门限', 'Effective threshold at minimum margin',
       unit, resultNumber(weak, weak.laser ? 'preqEffResult' : 'thresholdEffResult'));
-    addPerf('weakestDemodLoss', '最小余量段实现损失', 'Implementation loss at minimum margin',
+    addPerf('weakestDemodLoss', '最小余量跳实现损失', 'Implementation loss at minimum margin',
       'dB', resultNumber(weak, 'demodLossResult'));
   }
 
-  // 逐跳 PFD 已经由递推引擎调整到该跳的工作点，不再套用探针原来的 EIRP。
+  // 逐段 PFD 已经由递推引擎调整到该段的工作点，不再套用探针原来的 EIRP。
   const geometry = segments.find(s => s.id === 'geometry');
   if (!geometry) return;
   const hops = new Map((src.hops || []).map((h, i) => [(h.index ?? i) + 1, h]));

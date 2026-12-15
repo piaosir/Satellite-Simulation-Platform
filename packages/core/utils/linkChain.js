@@ -1,7 +1,9 @@
 const { carrierPfd } = require('./fluxDensity.js');
 // utils/linkChain.js
 // 端到端链路（多跳 / 混合转发）预算引擎。
-//
+// 为兼容已有配置和预算快照，沿用历史字段名：
+//   hops / hopCount：相邻节点间的传播段，每段独立设置距离、频率等参数。
+//   segments / segmentCount：从调制点到下一解调点的一跳，一跳包含一段或多段。
 // 覆盖现有三窗不覆盖的拓扑：多颗透明转发卫星 ISL 串联、透明/再生混用、双跳地面转接——
 // 任意节点链「起点 → 中继节点×N → 终点」的端到端预算。
 // 链端不必是地球站：起点/终点都可以是卫星（星上发起的载波、星上解调结算的载波）；端点卫星
@@ -12,24 +14,22 @@ const { carrierPfd } = require('./fluxDensity.js');
 // 多跳下「设置余量」反算欠定（目标余量可由发信站功放、任一透明星回退、任一再生星 EIRP 去凑，
 // 解不唯一），故本模块没有计算方式选择器，只有一种算法——正向电平递推（power ledger）：
 //   ① 从发信站 EIRP 出发（功放 W + 天线增益 − 馈线损耗，口径同现有引擎）；
-//   ② 逐 hop：电平 − FSL − 大气 − 雨衰 − 云衰 − 附加损耗 → 到达下一节点，同步累计该 hop 热噪 C/N；
+//   ② 逐段：电平 − FSL − 大气 − 雨衰 − 云衰 − 附加损耗 → 到达下一节点，同步累计该段热噪 C/N；
 //   ③ 透明节点：按转发器参数（SFD/IBO/OBO）变换出发电平，干扰按弯管口径折算入账，噪声级联继续；
-//   ④ 再生节点：当场结算本段 C/(N+I) 对门限 → 段余量；以该节点自己的 EIRP（手填）为新段起点；
-//   ⑤ 收信站：结算末段。端到端余量 = 最弱段余量。
+//   ④ 再生节点：当场结算本跳 C/(N+I) 对门限 → 跳余量；以该节点自己的 EIRP（手填）为新跳起点；
+//   ⑤ 收信站：结算末跳。端到端余量 = 最弱跳余量。
 //
 // ============ 物理量全部借现有引擎 ============
 // 本模块只做级联代数与电平递推，一个传播公式都不重新实现：
-//   · 星地 hop：喂一套完整占位入参跑 modeSolver.computeLinkModeNGSO，只取所需侧出参
+//   · 星地段：按 groundSide 调用 modeSolver.computeLinkModeNGSO，只计算实际传播方向
 //     （FSL / 大气 / 雨衰 / 云衰 / XPD / G/T 劣化 / 地球站 EIRP / 载波噪声带宽 / 门限 …）。
-//     占位做法照 src/regen/regenParams.js 的 buildRegenParams（那边已冒烟验证：另一侧数学上相消）。
-//   · 星间微波 hop：linkCalculatorRegen.computeRegenIslMode（NGSO 引擎 islMode='rf'/islHops=1），
+//   · 星间微波段：linkCalculatorRegen.computeRegenIslMode（NGSO 引擎 islMode='rf'/islHops=1），
 //     取 islPerHopCN。
-//   · 星间激光 hop：linkCalculatorRegen.computeRegenLaserIslMode（MathWorks 简化功率链）。
-// 逐跳异参数：每个 hop 独立一份距离/频率/设备参数——这就是对现有引擎「islHops × 单值等参数跳」
-// 的取代；现有引擎的等参数多跳出口保持原样不动。
+//   · 星间激光段：linkCalculatorRegen.computeRegenLaserIslMode（MathWorks 简化功率链）。
+// 每段都有独立的距离、频率和设备参数。NGSO 引擎的 islHops 仍是其原有的等参数计数。
 //
 // ============ 干扰口径（两套，各归其位，§2.4）============
-// A. 透明段内（段里有透明星）——照弯管既有口径。NGSO 引擎把四路 C/I 折算到「整转发器 C/T」
+// A. 一跳内有透明星——照弯管既有口径。NGSO 引擎把四路 C/I 折算到「整转发器 C/T」
 //    再与热噪并联；本模块把同一套代数改写成正向可用的形式（等价变换，非新模型）：
 //      引擎：aciCT = C/ACI + 10lg(B_xpdr) + k，uplinkCT = SFDs − antennaGain − BOi + G_Ts，
 //            总 C/T 取倒数和，再整体折算到载波工作点。
@@ -38,23 +38,23 @@ const { carrierPfd } = require('./fluxDensity.js');
 //      推导：ci_j = T + CT_th − CT_j（T=热噪 C/N，CT_th=热噪 C/T，CT_j=第 j 路干扰 C/T），
 //            代入 CT_j = C/I_j + 10lg(B_xpdr) + k 与 T − CT_th = carrierTotalCN − totalCT 即得。
 //            单星链上与 computeLinkModeNGSO 的 carrierTotalCN 逐位重合（见 test/linkChain.test.js）。
-//    ★ 一段串【多颗】透明星时逐星入账：上行四项在进段那颗星、下行四项在出段那颗星（同单星口径），
-//      中间各星（含发射端出星间跳的星）各补自己的转发器互调 C/IM——按【各自的】capacity 折算
+//    ★ 一跳串【多颗】透明星时逐星入账：上行四项在首颗星、下行四项在末颗星（同单星口径），
+//      中间各星（含发射端出星间段的星）各补自己的转发器互调 C/IM——按【各自的】capacity 折算
 //      （见 txpIslImCI）。ACI/ASI/XPI 不逐星重复：同一批相邻载波随信号走到底，只在边界入账一次。
-// B. 再生结算点（段里没有透明星 ⇒ 必为单 hop 段）——直接合并口径，照 linkCalculatorRegen 的
+// B. 一跳内没有透明星（只有一段）——直接合并口径，照 linkCalculatorRegen 的
 //    _regenIntfLinear：Σ 10^(−C/I/10) 与热噪并联。上行段取该卫星上行四项、下行段取下行四项、
 //    星间段的星地那四项一概不取（见 directMergeIntfLinear）。
-// C. 星间微波跳——星间域自己的一项聚合 C/I（hop.islCI，手填，留空＝不计入）。它与 A/B 那四项
+// C. 星间微波段——星间域自己的一项聚合 C/I（hop.islCI，手填，留空＝不计入）。它与 A/B 那四项
 //    不是同一个物理域：真空段无雨致去极化、无地面 ASI 路径，来源是星座内邻 ISL 同频/邻道/极化
-//    泄漏，且随这条链路的几何与频率复用而变，故归在【跳】上（与 islEirp/islGT 同构）不挂卫星。
+//    泄漏，且随这条链路的几何与频率复用而变，故归在【段】上（与 islEirp/islGT 同构）不挂卫星。
 //    并联在引擎单咽喉 computeRegenIslMode 里做（再生式窗口与本模块同源，见 _islIntfMerge），
 //    本模块只把代价摊成台账一行。发射端为透明星时其转发器互调（见 A 的 ★）再并一次，两者
 //    互不重复——一个是星座里别人的功率，一个是这台 TWTA 自己新生的噪声。
-//    ★ 激光跳不走这条：背景光/串扰已含在接收灵敏度 P_req 的定义里，再并一项即双计。
+//    ★ 激光段不走这条：背景光/串扰已含在接收灵敏度 P_req 的定义里，再并一项即双计。
 // 雨致去极化并入 XPI 照现有引擎（effectiveXpolUplink/DownlinkFactorResult）。
 //
 // ============ 几何——引擎只吃数，不解轨道 ============
-// 星地 hop：斜距 km + 仰角°；星间 hop：星间距离 km。为空即该链路报错，绝不在引擎内按轨道高度
+// 星地段：斜距 km + 仰角°；星间段：星间距离 km。为空即该链路报错，绝不在引擎内按轨道高度
 // 兜底换算。本模块不调用任何最差工况求解器——「自动几何」由渲染端在送进来之前解好并写进
 // 链描述子（口径与 NGSO / 再生式两窗同源：GSO 走静止几何、NGSO 选星走 SGP4 双站互视最差、
 // 未选星走圆轨道闭式、星间走双 SGP4 最差距离，见 src/e2e/E2eLinkBudgetApp.vue 的 solveGeometry）。
@@ -62,27 +62,27 @@ const { carrierPfd } = require('./fluxDensity.js');
 //
 // ============ 调制 / 解调在再生节点上是两件事（v2）============
 // 一个再生节点物理上是「解调器 + 编码调制器」两个盒子，中间流过的是比特流。故本模块把三件事分开：
-//   ① 收侧（解调）——按【上一段】的体制解调；实际门限 = 该体制的理论门限 + 该节点的【解调实现损失】
+//   ① 收侧（解调）——按【上一跳】的体制解调；实际门限 = 该体制的理论门限 + 该节点的【解调实现损失】
 //      （调制解调器的非理想：载波/符号同步、量化、滤波实现等，工程常用 0.5~1.5 dB；默认 0，不替用户假定）。
-//   ② 中间（比特流）——信息速率穿过节点【守恒】：链上一个业务速率贯穿全链，各段体制只管
-//      MODCOD / 滚降 / 帧效率，符号率与占用带宽由「业务速率 + 本段 MODCOD」推出。星上复用 / 分流 /
+//   ② 中间（比特流）——信息速率穿过节点【守恒】：链上一个业务速率贯穿全链，各跳体制只管
+//      MODCOD / 滚降 / 帧效率，符号率与占用带宽由「业务速率 + 本跳 MODCOD」推出。星上复用 / 分流 /
 //      槽位固定换高阶调制这类真会改速率的情形，由节点上的【速率适配比】显式给出（渲染端换算后
-//      逐段盖进 carriers[段].infoRate，本模块只按收到的数算）。
-//   ③ 发侧（调制）——按【下一段】的体制重新编码调制，符号率 / 带宽 / 转发器占用随新 MODCOD 变。
-// 误码：各段独立解调、比特透传，误码一旦产生下游无法恢复 ⇒ 端到端 BER = Σ 各段设计 BER
-//（各段按其门限工作时的设计值；软件不建 BER-C/N 曲线，不凭空外推余量对应的实际误码率）。
+//      逐跳盖进 carriers[跳].infoRate，本模块只按收到的数算）。
+//   ③ 发侧（调制）——按【下一跳】的体制重新编码调制，符号率 / 带宽 / 转发器占用随新 MODCOD 变。
+// 误码：各跳独立解调、比特透传，误码一旦产生下游无法恢复 ⇒ 端到端 BER = Σ 各跳设计 BER
+//（各跳按其门限工作时的设计值；软件不建 BER-C/N 曲线，不凭空外推余量对应的实际误码率）。
 //
 // ============ 端到端汇总口径 ============
-//   · 端到端余量 = 最弱段余量（各段独立解调，比特透传）。
-//   · 系统可用度 = 各星地 hop 站址可用度与各星间 hop 指定可用度之积（各跳独立假设）
+//   · 端到端余量 = 最弱跳余量（各跳独立解调，比特透传）。
+//   · 系统可用度 = 各星地段站址可用度与各星间段指定可用度之积（各段独立假设）
 //     （真空无雨；手动距离下也无互视统计）——占位入参算出的雨衰可用度绝不许漏进星间段。
-//   · 端到端时延 = Σ hop 传播时延（距离/c）+ Σ 再生类节点处理时延。
-//   · 载波体制为链级单一体制，全段同门限。
+//   · 端到端时延 = Σ 各段传播时延（距离/c）+ Σ 再生类节点处理时延。
+//   · 同一跳的各段共用载波体制，再生后可切换体制。
 
 const modeSolver = require('./modeSolver.js');
 // 星间链路借再生式引擎（其内部已按 islMode='rf'/islHops=1 走 NGSO 的 RF 星间预算）。容错加载。
 let _regen = null;
-try { _regen = require('./linkCalculatorRegen.js'); } catch (e) { /* 星间 hop 将报错 */ }
+try { _regen = require('./linkCalculatorRegen.js'); } catch (e) { /* 星间段将报错 */ }
 
 const C_LIGHT_KM_S = 299792.458;   // km/s
 const BOLTZMANN = -228.6;          // dBW/K/Hz（与三引擎同一常数）
@@ -105,14 +105,15 @@ function setOutputPrecisionBoost(n) {
 }
 
 // ============ 小工具 ============
-// 取数走严格口径（strictNum.js，与 GEO / NGSO 引擎同一份）：节点 / 跳上的「40 W」「12,5」不按前缀读成 40 / 12，
+// 取数走严格口径（strictNum.js，与 GEO / NGSO 引擎同一份）：节点 / 段上的「40 W」「12,5」不按前缀读成 40 / 12，
 // 当作没填（null / 缺省）；合法串取值与 parseFloat 逐位相同。
 const { strictNum } = require('./strictNum.js');
+const { parallel } = require('./bentPipePower.js');
 function num(v) { const n = strictNum(v); return isFinite(n) ? n : null; }
 function numOr(v, d) { const n = strictNum(v); return isFinite(n) ? n : d; }
 function fx(v, n) { return (v === null || v === undefined || !isFinite(v)) ? '' : v.toFixed(n + FX); }
 
-// 逐跳、逐转发器读数在格式化前按原键留存。避免为报告再抄一张物理量映射表。
+// 逐段、逐转发器读数在格式化前按原键留存。避免为报告再抄一张物理量映射表。
 function exactEcho(collect, extra) {
   const source = Symbol('value');
   const fields = collect((v, digits) => ({ [source]: v, digits }));
@@ -127,13 +128,8 @@ function exactEcho(collect, extra) {
 }
 // 噪声并联：C/N = −10·lg( Σ 10^(−C/Nᵢ/10) )。空集返回 null。
 function cascadeCN(list) {
-  let lin = 0, any = false;
-  for (const v of list) {
-    if (v === null || v === undefined || !isFinite(v)) continue;
-    lin += Math.pow(10, -v / 10); any = true;
-  }
-  if (!any || !(lin > 0)) return null;
-  return -10 * Math.log10(lin);
+  const terms = list.filter(Number.isFinite);
+  return terms.length ? parallel(...terms) : null;
 }
 // 误码率显示：3e-7 → '3×10⁻⁷'（上标数字与三引擎的 berResult 同一套写法）
 const SUP = { '-': '⁻', '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹' };
@@ -159,25 +155,7 @@ function sumLinear(list) {
   return lin;
 }
 
-// ============ 占位入参（引擎需一套完整弯管入参才能良定求解；所取侧之外数学上相消）============
-// 与 src/regen/regenParams.js 的 XPDR_PLACEHOLDER / UP_LINK_DEFAULTS / DL_LINK_DEFAULTS 同源同值。
-const XPDR_PLACEHOLDER = { sfdRef: '-84', sfdGtRef: '0', transponderBandwidth: '36', BOi: '6', BOo: '3' };
-const INTF_PLACEHOLDER = {
-  aciUplinkFactor: '30', adjUplinkFactor: '25', xpolUplinkFactor: '26', hpaIntermodFactor: '24',
-  aciDownlinkFactor: '30', adjDownlinkFactor: '25', xpolDownlinkFactor: '26', xpdrIntermodFactor: '21'
-};
-const UP_LINK_DEFAULTS = {
-  antennaDiameter: '6.2', antennaEfficiency: '65', G_Ts: '2',
-  uplinkAvailability: '100', uplinkPowerControl: '否', upcValue: '0',
-  paBackoff: '0', feederLoss: '3.5', uplinkOtherLoss: '0.3'
-};
-const DL_LINK_DEFAULTS = {
-  rxCenterFrequency: '12.5', downlinkPolarization: 'H',
-  rxAntennaDiameter: '3.7', rxAntennaEfficiency: '65', rxEIRP: '46',
-  rxAntennaNoiseTemp: '35', rxReceiverNoiseTemp: '75', rxDownlinkAvailability: '100',
-  rxFeederLoss: '0.2', downlinkOtherLoss: '0.3'
-};
-
+// ============ 逐段入参 ============
 // 载波体制（链级单一）→ linkParams
 function carrierInto(lp, c) {
   c = c || {};
@@ -191,44 +169,35 @@ function carrierInto(lp, c) {
   lp.rsCode = c.rsCode;
   lp.noiseRatioMode = c.noiseRatioMode;
   // 3GPP NTN 的物理层描述子（PRB 数 / 子载波间隔 / MCS / 重复…）。noiseRatioMode === 'snr' 时引擎认它，
-  // 其余体制引擎压根不看。★ phy 是【本段】载波自己的：3GPP 段的信息速率由它（TBS ÷ 时长）算出来，
-  // 链首那份 infoRate 对它不起作用。端到端要求信息速率全程守恒，故 computeLinkChain 逐段比对
-  // 段速率与链首速率，不一致时以 rateMismatch 报出（见结果装配处），不静默改数。
+  // 其余体制引擎压根不看。★ phy 是【本跳】载波自己的：3GPP 跳的信息速率由它（TBS ÷ 时长）算出来，
+  // 链首那份 infoRate 对它不起作用。端到端要求信息速率全程守恒，故 computeLinkChain 逐跳比对
+  // 跳速率与链首速率，不一致时以 rateMismatch 报出（见结果装配处），不静默改数。
   lp.phy = c.phy;
   // 余量只影响引擎的反解工作点；本模块一律正向取物理量，不读引擎余量。给个定值保持良定。
   lp.margin = '3';
   return lp;
 }
 
-// 卫星节点的转发器/干扰参数 → satParams（再生节点无转发器，用占位）
+// 单段探针只需要卫星标识和本方向设备 XPI。转发器工作点和干扰在正向递推时取节点实参。
 function satInto(sp, node) {
   node = node || {};
-  Object.assign(sp, XPDR_PLACEHOLDER, INTF_PLACEHOLDER);
   sp.satelliteName = node.name || '';
   sp.frequencyBand = node.frequencyBand || 'Ku';
   const put = (k) => { if (node[k] !== undefined && node[k] !== null && node[k] !== '') sp[k] = node[k]; };
-  ['aciUplinkFactor', 'adjUplinkFactor', 'xpolUplinkFactor', 'hpaIntermodFactor',
-    'aciDownlinkFactor', 'adjDownlinkFactor', 'xpolDownlinkFactor', 'xpdrIntermodFactor'].forEach(put);
-  if (node.kind === 'txp') {
-    ['BOi', 'BOo', 'transponderBandwidth'].forEach(put);
-    // 有效 sfdRef = sfdRef + sfdGtRef（与三窗一致的入口换算）
-    const sfd = num(node.sfdRef), gtRef = num(node.sfdGtRef);
-    if (sfd !== null) sp.sfdRef = (gtRef ? sfd + gtRef : sfd);
-  }
+  put('xpolUplinkFactor');
+  put('xpolDownlinkFactor');
   return sp;
 }
 
-// ============ 星地 hop：占位入参组装 ============
-// 上行 hop（地球站 → 卫星）：真参数落在上行槽位，下行槽位取占位（数学上相消）。
+// 星地段只组装当前方向的真实站址。
 function buildUpHopParams(chain, es, sat, hop, carrier) {
   const sp = satInto({}, sat);
   const lp = carrierInto({}, carrier || chain.carrier);
-  Object.assign(lp, UP_LINK_DEFAULTS, DL_LINK_DEFAULTS);
-  // 上行真参数
+  lp.groundSide = 'up';
   lp.centerFrequency = hop.frequency;
   lp.uplinkPolarization = hop.polarization || 'V';
   lp.uplinkTilt = hop.tilt;
-  lp.pathAzimuth = lp.rxPathAzimuth = hop.pathAzimuth;
+  lp.pathAzimuth = hop.pathAzimuth;
   if (sat.orbitClass === 'GSO') lp.uplinkSatLon = num(sat.orbitLongitude ?? sat.orbitPosition);
   lp.distanceMode = 'slantRange';
   lp.slantRange = hop.slantRange;
@@ -246,33 +215,22 @@ function buildUpHopParams(chain, es, sat, hop, carrier) {
   lp.paBackoff = es.paBackoff;
   lp.uplinkPowerControl = es.uplinkPowerControl || '否';
   lp.upcValue = es.upcValue;
-  lp.uplinkOtherLoss = hop.miscLoss;               // 附加损耗随 hop（不在站上重复计一份）
+  lp.uplinkOtherLoss = hop.miscLoss;               // 附加损耗随段（不在站上重复计一份）
   lp.G_Ts = sat.gt;                                // 接收卫星的 G/T
-  // 下行占位：地理镜像本站，使弯管引擎下行几何良定（不参与取数）
-  lp.rxEarthStationLocation = es.name || '';
-  lp.rxLongitude = es.longitude;
-  lp.rxLatitude = es.latitude;
-  lp.rxAltitude = es.altitude;
-  lp.rxRainRate = es.rainRate;
-  lp.rxDistanceMode = 'slantRange';
-  lp.rxSlantRange = hop.slantRange;
-  lp.rxMinElevation = hop.elevation;
   return { satParams: sp, linkParams: lp };
 }
 
-// 下行 hop（卫星 → 地球站）：真参数落在下行槽位，上行槽位取占位。
 function buildDnHopParams(chain, sat, es, hop, carrier) {
   const sp = satInto({}, sat);
   const lp = carrierInto({}, carrier || chain.carrier);
-  Object.assign(lp, UP_LINK_DEFAULTS, DL_LINK_DEFAULTS);
-  // 下行真参数
+  lp.groundSide = 'down';
   lp.rxCenterFrequency = hop.frequency;
   sp.orbitInclination = sat.orbitInclination;
   lp.art21Orbit = sat.orbitClass;
   lp.art21ApogeeKm = hop.art21ApogeeKm;
   lp.downlinkPolarization = hop.polarization || 'H';
   lp.downlinkTilt = hop.tilt;
-  lp.pathAzimuth = lp.rxPathAzimuth = hop.pathAzimuth;
+  lp.rxPathAzimuth = hop.pathAzimuth;
   if (sat.orbitClass === 'GSO') lp.downlinkSatLon = num(sat.orbitLongitude ?? sat.orbitPosition);
   lp.rxDistanceMode = 'slantRange';
   lp.rxSlantRange = hop.slantRange;
@@ -290,25 +248,13 @@ function buildDnHopParams(chain, sat, es, hop, carrier) {
   lp.rxAntennaNoiseTemp = es.rxAntennaNoiseTemp;
   lp.rxReceiverNoiseTemp = es.rxReceiverNoiseTemp;
   lp.rxFeederLoss = es.rxFeederLoss;
-  lp.downlinkOtherLoss = hop.miscLoss;             // 附加损耗随 hop
+  lp.downlinkOtherLoss = hop.miscLoss;             // 附加损耗随段
   lp.rxEIRP = (sat.kind === 'txp') ? sat.eirpSat : sat.eirp;   // 透明=饱和 EIRP；再生=该载波直发 EIRP
-  // 上行占位：地理镜像收信站，使弯管引擎上行几何良定（不参与取数）
-  lp.earthStationLocation = es.name || '';
-  lp.longitude = es.longitude;
-  lp.latitude = es.latitude;
-  lp.altitude = es.altitude;
-  lp.rainRate = es.rainRate;
-  lp.distanceMode = 'slantRange';
-  lp.slantRange = hop.slantRange;
-  lp.minElevation = hop.elevation;
-  lp.centerFrequency = chain._upFreqPlaceholder || '14.25';
   return { satParams: sp, linkParams: lp };
 }
 
-// 星间微波 hop：占位入参（上/下行为引擎跑通所需，ISL 只读 islPerHopCN）
 function buildIslHopParams(chain, hop, carrier) {
   const sp = {};
-  Object.assign(sp, XPDR_PLACEHOLDER, INTF_PLACEHOLDER);
   sp.islMode = 'rf'; sp.islHops = 1;
   sp.islEirp = hop.islEirp;
   sp.islGT = hop.islGT;
@@ -317,19 +263,11 @@ function buildIslHopParams(chain, hop, carrier) {
   sp.islHopDistance = num(hop.rangeKm);
   sp.islCI = hop.islCI;   // 星间干扰合计 C/I（留空＝不计入；并联在引擎里做，见 _islIntfMerge）
   const lp = carrierInto({}, carrier || chain.carrier);
-  Object.assign(lp, UP_LINK_DEFAULTS, DL_LINK_DEFAULTS);
-  lp.centerFrequency = '14.25'; lp.uplinkPolarization = 'V';
-  lp.rxCenterFrequency = '12.5'; lp.downlinkPolarization = 'H';
-  // 站名用 ASCII 占位串：ISL 不读它，但界面翻译层会扫到源码里的中文串并报「未覆盖」
-  lp.earthStationLocation = 'PLACEHOLDER'; lp.longitude = '116.4074'; lp.latitude = '39.9042';
-  lp.rxEarthStationLocation = 'PLACEHOLDER'; lp.rxLongitude = '116.4074'; lp.rxLatitude = '39.9042';
-  lp.distanceMode = 'slantRange'; lp.slantRange = 2000; lp.minElevation = 10;
-  lp.rxDistanceMode = 'slantRange'; lp.rxSlantRange = 2000; lp.rxMinElevation = 10;
   return { satParams: sp, linkParams: lp };
 }
 
-// ============ hop 类型推断 ============
-// 由两端节点自动定：地球站→卫星=上行；卫星→地球站=下行；卫星→卫星=星间（微波/激光在 hop 上二选一）。
+// ============ 传播段类型推断 ============
+// 由两端节点自动定：地球站→卫星=上行；卫星→地球站=下行；卫星→卫星=星间（微波/激光在段上二选一）。
 function hopTypeOf(a, b, hop) {
   const aEs = a.kind === 'es', bEs = b.kind === 'es';
   if (aEs && bEs) return null;                       // 地球站直连地球站：非卫星链路
@@ -338,7 +276,7 @@ function hopTypeOf(a, b, hop) {
   return (hop && hop.link === 'laser') ? 'laser' : 'isl';
 }
 
-// 再生类节点（切段）：再生卫星，以及位于链中部的地球站（地面转接站——落地解调再上星）
+// 再生类节点（划分跳的边界）：再生卫星，以及位于链中部的地球站（地面转接站——落地解调再上星）
 function isRegenClass(node, idx, n) {
   if (!node) return false;
   if (node.kind === 'regen') return true;
@@ -354,17 +292,20 @@ function isRegenClass(node, idx, n) {
  */
 function computeLinkChain(chain) {
   chain = chain || {};
-  const nodes = Array.isArray(chain.nodes) ? chain.nodes : [];
+  const nodes = Array.isArray(chain.nodes) ? chain.nodes.slice() : [];
   const hopsIn = Array.isArray(chain.hops) ? chain.hops : [];
   const N = nodes.length;
 
   // —— 结构校验（口径硬约束，见 §2.1）——
+  if (nodes.some(node => !node || typeof node !== 'object') || hopsIn.some(h => !h || typeof h !== 'object')) {
+    return { success: false, message: '节点或链路分段缺失' };
+  }
   if (N < 2) return { success: false, message: '链最少 2 个节点' };
-  if (hopsIn.length !== N - 1) return { success: false, message: `hop 数应为 ${N - 1}，实为 ${hopsIn.length}` };
+  if (hopsIn.length !== N - 1) return { success: false, message: `段数应为 ${N - 1}，实为 ${hopsIn.length}` };
 
   // —— 端点归一：链端的卫星节点一律按再生类（载荷直发 / 解调结算）处理 ——
   // 链首是卫星＝该载荷【自己发起】这条载波（无来波可转发），起点电平就是它手填的下行/星间 EIRP；
-  // 链尾是卫星＝载波【在星上解调结算】（无下一跳可转发），段在此比门限。透明转发器的
+  // 链尾是卫星＝载波【在星上解调结算】（无下一段可转发），跳在此比门限。透明转发器的
   // SFD/IBO/OBO 在这两种位置上都没有可用的物理意义（那套变换要有「来波 → 出波」两侧），
   // 故就地归一，不按 kind 分叉——否则会出现「链首透明星拿转发器变换出一个凭空的出发电平」。
   for (const i of [0, N - 1]) {
@@ -373,59 +314,55 @@ function computeLinkChain(chain) {
     }
   }
 
-  // —— hop 类型推断 + 几何必填校验 ——
+  // —— 传播段类型推断 + 几何必填校验 ——
   const kinds = [];
   for (let i = 0; i < N - 1; i++) {
     const t = hopTypeOf(nodes[i], nodes[i + 1], hopsIn[i]);
-    if (!t) return { success: false, message: `第 ${i + 1} 跳两端都是地球站（地球站只能在链两端或作为地面转接站）` };
+    if (!t) return { success: false, message: `第 ${i + 1} 段两端都是地球站（地球站只能在链两端或作为地面转接站）` };
     kinds.push(t);
     const h = hopsIn[i] || {};
     if (t === 'up' || t === 'down') {
-      if (!(num(h.slantRange) > 0)) return { success: false, message: `第 ${i + 1} 跳缺斜距（km）` };
-      if (num(h.elevation) === null) return { success: false, message: `第 ${i + 1} 跳缺仰角（°）` };
-      if (!(num(h.frequency) > 0)) return { success: false, message: `第 ${i + 1} 跳缺频率（GHz）` };
+      if (!(num(h.slantRange) > 0)) return { success: false, message: `第 ${i + 1} 段缺斜距（km）` };
+      if (num(h.elevation) === null) return { success: false, message: `第 ${i + 1} 段缺仰角（°）` };
+      if (!(num(h.frequency) > 0)) return { success: false, message: `第 ${i + 1} 段缺频率（GHz）` };
     } else {
-      if (!(num(h.rangeKm) > 0)) return { success: false, message: `第 ${i + 1} 跳缺星间链路距离（km）` };
+      if (!(num(h.rangeKm) > 0)) return { success: false, message: `第 ${i + 1} 段缺星间链路距离（km）` };
+      if (t === 'isl' && !(num(h.frequency) > 0)) return { success: false, message: `第 ${i + 1} 段缺频率（GHz）` };
       if (h.availability != null && String(h.availability).trim() !== '') {
         const a = num(h.availability);
-        if (a === null || a < 0 || a > 100) return { success: false, message: `第 ${i + 1} 跳星间链路可用度须在 0–100% 之间` };
+        if (a === null || a < 0 || a > 100) return { success: false, message: `第 ${i + 1} 段星间链路可用度须在 0–100% 之间` };
       }
     }
-    // —— 激光跳两端都必须是再生类 ——（此处端点卫星已归一为 regen，故可就地判）
+    // —— 激光段两端都必须是再生类 ——（此处端点卫星已归一为 regen，故可就地判）
     // 发端：透明转发器只能变频放大射频，射频变光必须经星上再生；让透明星「发激光」算出来的是
     // 非物理结果——它的互调从不入账（txpIslImCI 只在微波分支调用）、转发器输出电平与手填的激光
     // 发射功率完全脱钩，两套电平各说各话。收端：激光段没有射频电平可往下递推。
-    // ★ 附带效果（设计而非巧合）：两端必为再生类 ⇒ 激光跳必然独占一段，故段结算处的
-    //   「纯激光段」只有单跳一种形态，不存在激光与射频跳同段级联。
+    // 激光段两端都是再生节点，因此独占一跳，不能与射频段在同一跳内级联。
     if (t === 'laser') {
-      if (nodes[i].kind !== 'regen') return { success: false, message: `第 ${i + 1} 跳为星间激光，其发射端须为再生类卫星（透明转发器无法将射频变频为激光，须经星上再生）` };
-      if (nodes[i + 1].kind !== 'regen') return { success: false, message: `第 ${i + 1} 跳为星间激光，其接收端须为再生类卫星（激光段无射频电平可递推）` };
+      if (nodes[i].kind !== 'regen') return { success: false, message: `第 ${i + 1} 段为星间激光，其发射端须为再生类卫星（透明转发器无法将射频变频为激光，须经星上再生）` };
+      if (nodes[i + 1].kind !== 'regen') return { success: false, message: `第 ${i + 1} 段为星间激光，其接收端须为再生类卫星（激光段无射频电平可递推）` };
     }
   }
-  // 下行占位需要一个上行频率（引擎的卫星单位面积增益按上行波长算，不影响下行取数）
-  const firstUp = kinds.indexOf('up');
-  chain._upFreqPlaceholder = firstUp >= 0 ? hopsIn[firstUp].frequency : '14.25';
-
-  // —— 分段切割：再生类节点把链切成段 ——
+  // —— 在再生节点及地面转接站划分各跳 ——
   const cuts = [0];
   for (let i = 1; i < N - 1; i++) if (isRegenClass(nodes[i], i, N)) cuts.push(i);
   cuts.push(N - 1);
   const segRanges = [];
   for (let s = 0; s < cuts.length - 1; s++) segRanges.push({ from: cuts[s], to: cuts[s + 1] });
 
-  // —— 逐段载波体制 ——
-  // 再生类节点解调-重调即可换调制：段与段之间的调制方式 / 码率 / 速率各自独立（chain.carriers[段号]），
-  // 缺省回落链级 chain.carrier（老场景与单体制链因此逐位不变）。段内所有 hop 共用本段这一份体制——
-  // 段内是同一条已调载波，中途没有解调点可换。
+  // —— 逐跳载波体制 ——
+  // 再生类节点解调-重调即可换调制：跳与跳之间的调制方式 / 码率 / 速率各自独立（chain.carriers[跳号]），
+  // 缺省回落链级 chain.carrier（老场景与单体制链因此逐位不变）。同一跳内的各段共用载波体制——
+  // 跳内是同一条已调载波，中途没有解调点可换。
   const segCarrier = (s) => {
     const list = Array.isArray(chain.carriers) ? chain.carriers : null;
     return (list && list[s]) ? list[s] : (chain.carrier || {});
   };
-  // hop 号 → 段号（段边界由再生类节点定，见上）
+  // 传播段下标 → 所属跳的下标。
   const segOfHop = [];
   segRanges.forEach((rg, s) => { for (let i = rg.from; i < rg.to; i++) segOfHop[i] = s; });
 
-  // ============ 逐 hop 取物理量 ============
+  // ============ 逐段取物理量 ============
   const hops = [];
   let noiseBWdB = null, thresholdCN = null, carrierEcho = null;
   const segThreshold = [], segNoiseBW = [], segEcho = [];
@@ -440,9 +377,16 @@ function computeLinkChain(chain) {
           : (t === 'isl') ? probeIslHop(chain, h, carrier)
             : probeLaserHop(chain, h);
     } catch (err) {
-      return { success: false, message: `计算失败（第 ${i + 1} 跳）：${(err && err.message) || err}` };
+      return { success: false, message: `计算失败（第 ${i + 1} 段）：${(err && err.message) || err}` };
     }
-    if (!rec.ok) return { success: false, message: `计算失败（第 ${i + 1} 跳）：${rec.message}` };
+    if (!rec.ok) return { success: false, message: `计算失败（第 ${i + 1} 段）：${rec.message}` };
+    // 缺测时禁止把空值当作零损耗、零噪温或零门限继续递推。
+    const required = [rec.fsl, rec.misc];
+    if (t !== 'laser') required.push(rec.noiseBW, rec.thresholdCN);
+    if (t === 'up') required.push(rec.totalAtten, rec.txEirp, rec.gtSat, rec.effXpol);
+    if (t === 'down') required.push(rec.totalAtten, rec.gt, rec.gtDeg, rec.effXpol);
+    if (t === 'isl') required.push(rec.thermalCN, rec.cn);
+    if (!required.every(Number.isFinite)) return { success: false, message: `第 ${i + 1} 段预算参数缺测` };
     rec.type = t;
     rec.index = i;
     rec.seg = sIdx;
@@ -456,31 +400,31 @@ function computeLinkChain(chain) {
     if (noiseBWdB === null && rec.noiseBW !== null && rec.noiseBW !== undefined) noiseBWdB = rec.noiseBW;
     if (thresholdCN === null && rec.thresholdCN !== null && rec.thresholdCN !== undefined) thresholdCN = rec.thresholdCN;
     if (!carrierEcho && rec.carrier) carrierEcho = rec.carrier;
-    // 本段的门限 / 噪声带宽 / 体制回显：取该段第一个射频 hop（同段同体制，取谁都一样）
+    // 本跳的门限 / 噪声带宽 / 体制回显：取该跳第一个射频段（同跳同体制，取谁都一样）
     if (segThreshold[sIdx] === undefined && rec.thresholdCN !== null && rec.thresholdCN !== undefined) segThreshold[sIdx] = rec.thresholdCN;
     if (segNoiseBW[sIdx] === undefined && rec.noiseBW !== null && rec.noiseBW !== undefined) segNoiseBW[sIdx] = rec.noiseBW;
     if (!segEcho[sIdx] && rec.carrier) segEcho[sIdx] = rec.carrier;
   }
-  // 全激光链（每一跳都是星间激光）本就没有射频门限可取，是合法拓扑——星间激光中继以
-  // P_rx 对 P_req 独立结算（见段结算的「纯激光段」分支），故此处只在链上确有射频跳时才报错。
+  // 全激光链（每一段都是星间激光）本就没有射频门限可取，是合法拓扑——星间激光中继以
+  // P_rx 对 P_req 独立结算（见跳结算的「纯激光跳」分支），故此处只在链上确有射频段时才报错。
   if (thresholdCN === null && kinds.some((t) => t !== 'laser')) {
-    return { success: false, message: '无法取得载波门限 C/N（链上没有可用的射频 hop）' };
+    return { success: false, message: '无法取得载波门限 C/N（链上没有可用的射频段）' };
   }
-  // 段内没有自己那份时退回链级（射频段的兜底；纯激光段不用门限，走不到这里）
+  // 跳内没有自己那份时退回链级（射频跳的兜底；纯激光跳不用门限，走不到这里）
   const thrOfSeg = (s) => (segThreshold[s] === undefined ? thresholdCN : segThreshold[s]);
   const bwOfSeg = (s) => (segNoiseBW[s] === undefined ? noiseBWdB : segNoiseBW[s]);
 
-  // ============ 正向电平递推 + 段内级联 ============
+  // ============ 正向电平递推 + 跳内级联 ============
   const segments = [];
   const ledger = [];   // 端到端级联瀑布的机读行（供 waterfallBuilder 出表）
   // 透明星的转发器占用（逐颗一条，链上有几颗透明星就有几条）
   const txpUse = [];
-  // 载波带宽按【本段】的体制取：一颗透明星占多少转发器带宽，取决于穿过它的那条载波，
-  // 而那条载波是它所在段的体制（再生节点之后可能已换成另一种调制/速率）。
+  // 载波带宽按【本跳】的体制取：一颗透明星占多少转发器带宽，取决于穿过它的那条载波，
+  // 而那条载波是它所在跳的体制（再生节点之后可能已换成另一种调制/速率）。
   const allocBWofSeg = (s) => num((segEcho[s] || carrierEcho || {}).allocBandwidthResult);
   // 透明星入账：算出该载波的转发器占用，压台账的回退算式 + 占用两行 + 出发电平那一行，
   // 返回每载波输出 EIRP。
-  // 两处调用（星地上行进星 / 星间进星）共用——占用是这颗星的属性，与从哪一跳进来无关。
+  // 两处调用（星地上行进星 / 星间进星）共用——占用是这颗星的属性，与从哪一段进来无关。
   //   功率占比 = 10^(−载波占转发器回退/10)   （回退 0 dB 即这一条载波吃满转发器输出功率）
   //   带宽占比 = 载波带宽 / 转发器带宽
   // 与 linkCalculatorNGSO 的 uplinkPowerRatio / bandwidthUsageRatio 同式：那边
@@ -491,9 +435,9 @@ function computeLinkChain(chain) {
   //     ① 来波有多强：到达载波电平 C + 卫星天线单位面积增益 = 到达通量密度
   //     ② 转发器等着多强：SFD 标称 − G/T 差 = 饱和通量密度 − IBO = 工作点通量密度
   //     ③ 差多少：工作点 − 到达 = 载波占转发器回退
-  //   ① 只能落在这里、不能插进上一跳「C + G/T + k − 10lgB = 本跳 C/N」那条链的中间——级联列
+  //   ① 只能落在这里、不能插进上一段「C + G/T + k − 10lgB = 本段 C/N」那条链的中间——级联列
   //   共用一个 running，插进去之后 G/T 就加在通量密度上，整列从上往下手算不下来（本表硬要求）。
-  //   代价是「到达载波电平 C」与「到达通量密度」各重复出现一次（前者承上一跳、后者是 ③ 的减数），
+  //   代价是「到达载波电平 C」与「到达通量密度」各重复出现一次（前者承上一段、后者是 ③ 的减数），
   //   这是账目的转写，不是冗余行。
   function noteTxp(txp, nodeIndex, seg, cap, pfd) {
     const eirpSat = num(txp.eirpSat), boo = numOr(txp.BOo, 3);
@@ -512,7 +456,7 @@ function computeLinkChain(chain) {
     if (outEirp !== null) {
       // cap 非空 ⇒ opPointOf 必非空（capacityOf 就是拿它算的），无需再判
       ledger.push({ kind: 'txphd', seg, tag: '透明转发', name: txp.name || '' });
-      // ① 来波：到达载波电平 C（各向同性口径，与上一跳末尾同一个数）除以各向同性天线的等效
+      // ① 来波：到达载波电平 C（各向同性口径，与上一段末尾同一个数）除以各向同性天线的等效
       //    面积 λ²/4π —— 取对数即加 10·lg(4π/λ²)。
       ledger.push({ kind: 'base', seg, label: '到达载波电平 C', value: pfd.c, unit: 'dBW' });
       ledger.push({ kind: 'gain', seg, label: '卫星天线单位面积增益', value: pfd.uag, unit: 'dB' });
@@ -538,7 +482,7 @@ function computeLinkChain(chain) {
     return outEirp;
   }
   // 透明星缺参就地报因：noteTxp 拿不出出发电平时，真凶是这颗星而不是上游的发信站——
-  // 让它一路走到下一跳的「段起点电平缺失」再报，文案会张冠李戴（功放好好的却被点名）。
+  // 让它一路走到下一段的「跳起点电平缺失」再报，文案会张冠李戴（功放好好的却被点名）。
   //   capacity 缺（SFD / G/T / 到达通量密度算不出）⇒ 连工作点都定不下来；
   //   capacity 有值而电平仍缺 ⇒ 差的是饱和 EIRP。
   const txpLackMsg = (txp, cap) => ((cap === null || cap === undefined || !isFinite(cap))
@@ -548,13 +492,13 @@ function computeLinkChain(chain) {
     const { from, to } = segRanges[s];
     const startNode = nodes[from], endNode = nodes[to];
     const segHops = hops.slice(from, to);
-    // 段内是否含透明星（含 ⇒ 弯管干扰口径；不含 ⇒ 必为单 hop 段，走再生直接合并口径）
+    // 跳内是否含透明星（含 ⇒ 弯管干扰口径；不含 ⇒ 一跳只有一段，走再生直接合并口径）
     let hasTxp = false;
     for (let i = from + 1; i < to; i++) if (nodes[i].kind === 'txp') hasTxp = true;
 
-    ledger.push({ kind: 'seghd', seg: s, tag: '段', no: s + 1, name: `${startNode.name || ''} → ${endNode.name || ''}` });
+    ledger.push({ kind: 'seghd', seg: s, tag: '跳', no: s + 1, name: `${startNode.name || ''} → ${endNode.name || ''}` });
 
-    // 段起点电平（dBW EIRP）
+    // 跳起点电平（dBW EIRP）
     let level = null;
     const segFirstHopType = segHops[0] && segHops[0].type;
     if (startNode.kind === 'es') {
@@ -571,6 +515,7 @@ function computeLinkChain(chain) {
           ledger.push({ kind: 'eshd', seg: s, tag: '发信站', name: startNode.name || '' });
           ledger.push({ kind: 'base', seg: s, label: '功放输出功率', value: h0.paDbW, unit: 'dBW', node: startNode.name });
           ledger.push({ kind: 'loss', seg: s, label: '功放回退', value: h0.paBackoffDb, unit: 'dB' });
+          if (h0.unusedUpc > 0) ledger.push({ kind: 'loss', seg: s, label: '未使用 UPC 预留', value: h0.unusedUpc, unit: 'dB' });
           ledger.push({ kind: 'loss', seg: s, label: '馈线损耗', value: h0.feederLoss, unit: 'dB' });
           ledger.push({ kind: 'gain', seg: s, label: '发射天线增益', value: h0.txAntennaGain, unit: 'dBi' });
           ledger.push({ kind: 'sub', seg: s, label: '发信站 EIRP', value: level, unit: 'dBW', node: startNode.name });
@@ -580,8 +525,8 @@ function computeLinkChain(chain) {
       }
     } else {
       level = num(startNode.eirp);                      // 卫星起点：手填该载波直发 EIRP
-      // 出段第一跳为星间跳时不记这一行：星间 EIRP/G·T 手填在跳上（口径同再生式星间），
-      // 星的下行 EIRP 不进这一段的电平账——记了就是一行不进任何算式的数，级联列在它这儿断链。
+      // 本跳首段为星间段时不记这一行：星间 EIRP/G·T 手填在段上（口径同再生式星间），
+      // 星的下行 EIRP 不进这一跳的电平账——记了就是一行不进任何算式的数，级联列在它这儿断链。
       if (segFirstHopType !== 'isl' && segFirstHopType !== 'laser') {
         // 链首卫星＝载波在星上发起（区别于链中部的再生转接），标签跟着位置走
         ledger.push({ kind: 'base', seg: s, label: from === 0 ? '发射卫星 EIRP' : '再生卫星 EIRP', value: level, unit: 'dBW', node: startNode.name });
@@ -589,9 +534,9 @@ function computeLinkChain(chain) {
     }
 
     const cnParts = [];
-    // 「载波占转发器回退」capacity：属于透明星这一颗，不属于某一跳——由进入该星的那一跳按
+    // 「载波占转发器回退」capacity：属于透明星这一颗，不属于某一段——由进入该星的那一段按
     // 到达通量密度算出，随后被它的【上行侧干扰折算】与【出发电平变换】与【下行侧干扰折算】
-    // 三处共用。曾在下行跳按「到达地面电平」重算过一次，那个数是地面的、与转发器无关，
+    // 三处共用。曾在下行段按「到达地面电平」重算过一次，那个数是地面的、与转发器无关，
     // 会把下行干扰折算整整错开二十几 dB（下行 C/N 与弯管引擎对不上即此故）。
     let curCapacity = null;
     for (let k = 0; k < segHops.length; k++) {
@@ -605,8 +550,8 @@ function computeLinkChain(chain) {
           return {
             success: false,
             message: startNode.kind === 'es'
-              ? `段 ${s + 1} 起点电平缺失（发信站「${startNode.name || ''}」功放功率无效）`
-              : `段 ${s + 1} 起点电平缺失（卫星「${startNode.name || ''}」须填下行 EIRP）`
+              ? `跳 ${s + 1} 起点电平缺失（发信站「${startNode.name || ''}」功放功率无效）`
+              : `跳 ${s + 1} 起点电平缺失（卫星「${startNode.name || ''}」须填下行 EIRP）`
           };
         }
         ledger.push({ kind: 'loss', seg: s, label: '自由空间损耗', value: rec.fsl, unit: 'dB' });
@@ -637,18 +582,18 @@ function computeLinkChain(chain) {
           ledger.push({ kind: 'loss', seg: s, label: 'G/T 劣化（降雨）', value: rec.gtDeg, unit: 'dB' });
         }
         // −k 与 −10·lgB 合成一行：两者都是把 C/T 换算成 C/N 的常量项，中间那个 C/N₀ 检查点本表
-        // 从来不摆（摆了也只是个过路数），拆两行读者要多跟一行才走到本跳 C/N。
+        // 从来不摆（摆了也只是个过路数），拆两行读者要多跟一行才走到本段 C/N。
         ledger.push({ kind: 'gain', seg: s, label: '−k − 10·lgB', value: kMinusBw(rec.noiseBW), unit: 'dB' });
         const thermal = arrive + gtRx - BOLTZMANN - rec.noiseBW;
         rec.thermalCN = thermal;
-        ledger.push({ kind: 'chk', seg: s, label: '本跳 C/N（热噪声）', value: thermal, unit: 'dB' });
-        // —— 上行进透明星：先按到达通量密度定下这颗星的 capacity（本跳上行干扰与下一跳出发电平共用）——
+        ledger.push({ kind: 'chk', seg: s, label: '本段 C/N（热噪声）', value: thermal, unit: 'dB' });
+        // —— 上行进透明星：先按到达通量密度定下这颗星的 capacity（本段上行干扰与下一段出发电平共用）——
         let pfd = null;
         if (rec.type === 'up' && rxNode && rxNode.kind === 'txp') {
           pfd = pfdOf(arrive, rec.freq);
           curCapacity = capacityOf(rxNode, rec.arrivalPFD);
         }
-        // —— 弯管段：本跳干扰按转发器占比折算入账（上行取接收星、下行取发射星，capacity 同一个）——
+        // —— 透明转发：本段干扰按转发器占比折算入账（上行取接收星、下行取发射星，capacity 同一个）——
         let hopCN = thermal;
         const txp = (rec.type === 'up') ? rxNode : nodes[nodeIdx];
         if (hasTxp && txp && txp.kind === 'txp' && curCapacity !== null) {
@@ -656,23 +601,23 @@ function computeLinkChain(chain) {
           const ci = bentPipeCI(txp, rec, curCapacity);
           rec.intfCI = ci.total;
           if (ci.total !== null) {
-            hopCN = -10 * Math.log10(Math.pow(10, -thermal / 10) + Math.pow(10, -ci.total / 10));
+            hopCN = parallel(thermal, ci.total);
             ledger.push({ kind: 'loss', seg: s, label: '干扰损失 ACI/ASI/XPI/IM', value: thermal - hopCN, unit: 'dB' });
-            ledger.push({ kind: 'chk', seg: s, label: '本跳 C/(N+I)', value: hopCN, unit: 'dB' });
+            ledger.push({ kind: 'chk', seg: s, label: '本段 C/(N+I)', value: hopCN, unit: 'dB' });
           }
         }
         rec.cn = hopCN;
         cnParts.push(hopCN);
-        // —— 透明节点：转发器变换出发电平（供下一跳）——
+        // —— 透明节点：转发器变换出发电平（供下一段）——
         if (rec.type === 'up' && rxNode && rxNode.kind === 'txp') {
           level = noteTxp(rxNode, nodeIdx + 1, s, curCapacity, pfd);
           if (level === null) return { success: false, message: txpLackMsg(rxNode, curCapacity) };
         } else {
-          level = null;                                   // 段在此结算（再生节点 / 收信站）
+          level = null;                                   // 跳在此结算（再生节点 / 收信站）
           if (rec.type === 'down') curCapacity = null;    // 已落地，上游透明星的回退量到此为止
         }
       } else {
-        // —— 星间 hop：EIRP/G·T 手填，不由上游电平递推（口径同再生式窗口星间链路群）——
+        // —— 星间段：EIRP/G·T 手填，不由上游电平递推（口径同再生式窗口星间链路群）——
         ledger.push({ kind: 'hophd', seg: s, tag: rec.type === 'laser' ? '星间激光' : '星间微波', name: `${rec.fromName} → ${rec.toName}` });
         if (rec.type === 'isl') {
           ledger.push({ kind: 'base', seg: s, label: '星间发射 EIRP', value: rec.islEirp, unit: 'dBW' });
@@ -681,27 +626,27 @@ function computeLinkChain(chain) {
           ledger.push({ kind: 'loss', seg: s, label: '其他损耗', value: rec.misc, unit: 'dB' });   // 行名与四窗输入列、其余详细预算同名（v1.5.0 起统一叫「其他损耗」）
           ledger.push({ kind: 'gain', seg: s, label: '−k − 10·lgB', value: kMinusBw(rec.noiseBW), unit: 'dB' });
           // 这一行记【热噪】：星间干扰与（发射端为透明星时的）转发器互调各自摊成「损失 + 检查点」
-          // 一对接在其后，逐行可手算。两者都没有时热噪即本跳 C/N，这一行逐字与从前相同。
-          ledger.push({ kind: 'chk', seg: s, label: '本跳 C/N', value: rec.thermalCN, unit: 'dB' });
-          // —— 星间干扰 C/I（本跳手填的聚合项）：并联已由引擎做掉（computeRegenIslMode），这里只摊代价 ——
+          // 一对接在其后，逐行可手算。两者都没有时热噪即本段 C/N，这一行逐字与从前相同。
+          ledger.push({ kind: 'chk', seg: s, label: '本段 C/N', value: rec.thermalCN, unit: 'dB' });
+          // —— 星间干扰 C/I（本段手填的聚合项）：并联已由引擎做掉（computeRegenIslMode），这里只摊代价 ——
           if (rec.islCI !== null && rec.thermalCN !== null && rec.cn !== null) {
             ledger.push({ kind: 'loss', seg: s, label: '干扰损失 星间C/I', value: rec.thermalCN - rec.cn, unit: 'dB' });
-            ledger.push({ kind: 'chk', seg: s, label: '本跳 C/(N+I)', value: rec.cn, unit: 'dB' });
+            ledger.push({ kind: 'chk', seg: s, label: '本段 C/(N+I)', value: rec.cn, unit: 'dB' });
           }
-          // —— 本跳发射端为透明星：它的转发器互调按它自己的工作点折算入账 ——
-          // 一段串多颗透明星时每颗都有自己的干扰账：ACI/ASI/XPI 是路径机制（地面路径那两套已在
+          // —— 本段发射端为透明星：它的转发器互调按它自己的工作点折算入账 ——
+          // 一跳串多颗透明星时每颗都有自己的干扰账：ACI/ASI/XPI 是路径机制（地面路径那两套已在
           // 进星上行四项 / 出星下行四项的边界星入账，星间路径按平台口径无干扰项、不重复计同一批
           // 相邻载波），互调则是每颗透明星自己 TWTA 新生的噪声、随信号走到底——漏记即
-          // 「多透明星段只按一颗星的 C/I 评估」（发射端出星间跳时它的下行四项从不入账，互调整个丢掉）。
-          // curCapacity 此刻仍是【本跳发射星】的回退量（下方才被接收星的覆盖），顺序不可倒。
+          // 「多星透明转发只按一颗星的 C/I 评估」（发射端出星间段时它的下行四项从不入账，互调整个丢掉）。
+          // curCapacity 此刻仍是【本段发射星】的回退量（下方才被接收星的覆盖），顺序不可倒。
           const txSat = nodes[nodeIdx];
           if (txSat && txSat.kind === 'txp' && curCapacity !== null && rec.cn !== null && rec.noiseBW !== null) {
             const imCI = txpIslImCI(txSat, rec, curCapacity);
             if (imCI !== null) {
-              const merged = -10 * Math.log10(Math.pow(10, -rec.cn / 10) + Math.pow(10, -imCI / 10));
+              const merged = parallel(rec.cn, imCI);
               ledger.push({ kind: 'loss', seg: s, label: '干扰损失 转发器IM', value: rec.cn - merged, unit: 'dB' });
-              ledger.push({ kind: 'chk', seg: s, label: '本跳 C/(N+I)', value: merged, unit: 'dB' });
-              // 出参的「本跳干扰」是这一跳所有干扰源的合计：星间 C/I（若填了）与本星互调线性相加
+              ledger.push({ kind: 'chk', seg: s, label: '本段 C/(N+I)', value: merged, unit: 'dB' });
+              // 出参的「本段干扰」是这一段所有干扰源的合计：星间 C/I（若填了）与本星互调线性相加
               rec.intfCI = cascadeCN([rec.intfCI, imCI]);
               rec.cn = merged;
             }
@@ -723,7 +668,7 @@ function computeLinkChain(chain) {
           // 激光：MathWorks 简化功率链只出「接收光功率 − 所需接收功率」的余量，没有 C/N——
           // 就以 P_rx 对 P_req 结算，不硬借射频门限造一个「等效 C/N」（曾经那样做，代价是
           // 全激光链取不到门限被整条挡掉，而门限在余量里本就严格抵消，是一个多余的中间量）。
-          // 两端必为再生类由结构校验保证 ⇒ 本跳独占一段，段结算处按纯激光段走（见下）。
+          // 激光段独占一跳，在下方按接收光功率结算。
           ledger.push({ kind: 'base', seg: s, label: '接收光功率 P_rx', value: rec.prx, unit: 'dBm' });
           ledger.push({ kind: 'ref', seg: s, label: '所需接收功率 P_req', value: rec.preq, unit: 'dBm' });
           level = null;
@@ -732,13 +677,12 @@ function computeLinkChain(chain) {
       }
     }
 
-    // —— 段结算 ——
+    // —— 跳结算 ——
     const demodLoss = numOr(endNode.demodLossDb, 0);
-    // 纯激光段：段内唯一那一跳是星间激光（结构校验里「激光跳两端必为再生类」保证了只有这一种
-    // 形态，激光跳不会与射频跳同段）。光链没有 C/N，直接以接收光功率对所需接收功率结算：
-    //   段余量 = 光链余量(P_rx − P_req) − 解调实现损失
+    // 激光段独占一跳。光链没有 C/N，直接以接收光功率对所需接收功率结算：
+    //   跳余量 = 光链余量(P_rx − P_req) − 解调实现损失
     // 与旧的「借射频门限造等效 C/N」在代数上恒等（(thr+LM) − (thr+demod)），门限严格抵消，
-    // 故混合链里激光段的段余量逐位不变；变的只是不再为光链硬造一个 C/N 与门限。
+    // 故混合链里激光段对应的跳余量逐位不变；变的只是不再为光链硬造一个 C/N 与门限。
     if (segHops.length === 1 && segHops[0].type === 'laser') {
       const rec0 = segHops[0];
       const lm = (rec0.laserMargin === null || rec0.laserMargin === undefined) ? null : rec0.laserMargin;
@@ -749,7 +693,7 @@ function computeLinkChain(chain) {
         ledger.push({ kind: 'ref', seg: s, label: '解调实现损失', value: demodLoss, unit: 'dB' });
         ledger.push({ kind: 'ref', seg: s, label: '实际所需接收功率', value: preqEff, unit: 'dBm' });
       }
-      ledger.push({ kind: 'margin', seg: s, label: '段余量', value: margin, unit: 'dB' });
+      ledger.push({ kind: 'margin', seg: s, label: '跳余量', value: margin, unit: 'dB' });
       segments.push({
         index: s, fromIndex: from, toIndex: to,
         fromName: startNode.name || '', toName: endNode.name || '',
@@ -763,6 +707,7 @@ function computeLinkChain(chain) {
       });
       continue;
     }
+    if (!cnParts.length || !cnParts.every(Number.isFinite)) return { success: false, message: `第 ${s + 1} 跳载噪比无效` };
     const thermalSeg = cascadeCN(cnParts);
     let segCN = thermalSeg;
     let segCI = null;
@@ -772,31 +717,31 @@ function computeLinkChain(chain) {
       const lin = directMergeIntfLinear(nodes, from, to, rec0);
       if (lin > 0) {
         segCI = -10 * Math.log10(lin);
-        segCN = -10 * Math.log10(Math.pow(10, -thermalSeg / 10) + lin);
+        segCN = parallel(thermalSeg, segCI);
       }
     }
-    // 门限取【本段自己的载波体制】：再生节点重新调制之后，下游段的门限本就与上游不同。
-    // 实际解调门限还要加上【段末节点】那台解调器的实现损失——解调是收端的事，故它挂在收端节点上。
+    // 门限取【本跳自己的载波体制】：再生节点重新调制之后，下游跳的门限本就与上游不同。
+    // 实际解调门限还要加上【跳末节点】那台解调器的实现损失——解调是收端的事，故它挂在收端节点上。
     const segThr = thrOfSeg(s);
     const thrEff = segThr + demodLoss;
     const margin = (segCN === null) ? null : (segCN - thrEff);
-    // 多跳段：段 C/N 是各跳 C/N 的倒数和，不是最后一跳那个数——补一行「并联代价」让这一列
-    // 从上到下仍能逐行手算（末跳 C/N − 并联代价 = 段 C/N）。
+    // 一跳含多段时，按各段 C/N 的倒数和合成该跳 C/N——补一行「并联代价」让这一列
+    // 从上到下仍能逐行手算（末段 C/N − 并联代价 = 跳 C/N）。
     const lastCN = cnParts.length ? cnParts[cnParts.length - 1] : null;
     if (cnParts.length > 1 && thermalSeg !== null && lastCN !== null) {
-      ledger.push({ kind: 'loss', seg: s, label: '多跳级联损失（前序跳并联）', value: lastCN - thermalSeg, unit: 'dB' });
+      ledger.push({ kind: 'loss', seg: s, label: '多段级联损失（前序段并联）', value: lastCN - thermalSeg, unit: 'dB' });
     }
     if (thermalSeg !== null && segCN !== null && Math.abs(thermalSeg - segCN) > 1e-9) {
-      ledger.push({ kind: 'loss', seg: s, label: '段干扰损失（直接合并）', value: thermalSeg - segCN, unit: 'dB' });
+      ledger.push({ kind: 'loss', seg: s, label: '跳干扰损失（直接合并）', value: thermalSeg - segCN, unit: 'dB' });
     }
-    ledger.push({ kind: 'sub', seg: s, label: '段 C/(N+I)', value: segCN, unit: 'dB' });
+    ledger.push({ kind: 'sub', seg: s, label: '跳 C/(N+I)', value: segCN, unit: 'dB' });
     ledger.push({ kind: 'ref', seg: s, label: '门限 C/N', value: segThr, unit: 'dB' });
     if (demodLoss) {
       ledger.push({ kind: 'eshd', seg: s, tag: '解调', name: endNode.name || '' });
       ledger.push({ kind: 'ref', seg: s, label: '解调实现损失', value: demodLoss, unit: 'dB' });
       ledger.push({ kind: 'ref', seg: s, label: '实际解调门限', value: thrEff, unit: 'dB' });
     }
-    ledger.push({ kind: 'margin', seg: s, label: '段余量', value: margin, unit: 'dB' });
+    ledger.push({ kind: 'margin', seg: s, label: '跳余量', value: margin, unit: 'dB' });
 
     segments.push({
       index: s, fromIndex: from, toIndex: to,
@@ -805,7 +750,7 @@ function computeLinkChain(chain) {
       bentPipe: hasTxp,
       thermalCN: thermalSeg, interferenceCN: segCI, cn: segCN, margin,
       threshold: segThr, thresholdEff: thrEff, demodLoss, echo: segEcho[s] || null,
-      // 本段的设计误码率（该段体制里那个 10⁻ⁿ）：端到端按各段之和累加
+      // 本跳的设计误码率（该跳体制里那个 10⁻ⁿ）：端到端按各跳之和累加
       berExp: num(segCarrier(s).ber)
     });
   }
@@ -816,7 +761,7 @@ function computeLinkChain(chain) {
     if (sg.margin === null) continue;
     if (weakestMargin === null || sg.margin < weakestMargin) { weakestMargin = sg.margin; weakest = sg.index; }
   }
-  // 系统可用度 = 各星地跳站址可用度 × 各星间跳指定可用度（独立假设；旧数据星间默认 100%）
+  // 系统可用度 = 各星地段站址可用度 × 各星间段指定可用度（独立假设；旧数据星间默认 100%）
   let availPct = null;
   for (const rec of hops) {
     if ((rec.type === 'up' || rec.type === 'down') && rec.availability === 100) {
@@ -826,7 +771,7 @@ function computeLinkChain(chain) {
     if (rec.availability === null || rec.availability === undefined) continue;
     availPct = (availPct === null) ? rec.availability : (availPct * rec.availability / 100);
   }
-  // 端到端 BER = Σ 各段设计 BER（各段独立解调，误码一旦产生下游无法恢复；低误码率下直接相加）。
+  // 端到端 BER = Σ 各跳设计 BER（各跳独立解调，误码一旦产生下游无法恢复；低误码率下直接相加）。
   // 只取「设计值」不外推余量对应的实际误码率——本平台没有 BER-C/N 曲线，编一条曲线出来的数
   // 比没有更危险（编码波形的瀑布区陡峭，形状因 MODCOD 而异）。
   let berSum = 0, berAll = true;
@@ -834,7 +779,7 @@ function computeLinkChain(chain) {
     if (sg.berExp === null || !isFinite(sg.berExp)) { berAll = false; break; }
     berSum += Math.pow(10, -Math.abs(sg.berExp));
   }
-  // 端到端时延 = Σ hop 传播时延 + Σ 再生类节点处理时延
+  // 端到端时延 = Σ 各段传播时延 + Σ 再生类节点处理时延
   let delayMs = 0;
   for (const rec of hops) delayMs += rec.delayMs;
   let procMs = 0;
@@ -859,8 +804,8 @@ function computeLinkChain(chain) {
     nodeCount: N,
     hopCount: N - 1,
     segmentCount: segments.length,
-    // 链级门限取【最弱段】那一份：它与 carrierTotalCN / e2eMarginResult 同段，三者自洽
-    // （余量 = C/N − 门限）。各段体制不同时，单一「链级门限」本就没有意义，故不取首段。
+    // 链级门限取【最弱跳】那一份：它与 carrierTotalCN / e2eMarginResult 同跳，三者自洽
+    // （余量 = C/N − 门限）。各跳体制不同时，单一「链级门限」本就没有意义，故不取首跳。
     thresholdCN: fx(weakest >= 0 ? segments[weakest].threshold : thresholdCN, 2),
     e2eMarginResult: fx(weakestMargin, 2),
     weakestSegment: weakest >= 0 ? (weakest + 1) : '',
@@ -870,12 +815,12 @@ function computeLinkChain(chain) {
     propDelayResult: fx(delayMs - procMs, 3),
     interruptionMinutes: fx(interruptionMinutes, shortOutage ? 5 : 2),
     interruptionHours: fx(interruptionHours, shortOutage ? 7 : 2),
-    // 载波体制回显（首段体制，取自其射频 hop 的引擎出参；逐段体制另见 carriers[]）
+    // 载波体制回显（首跳体制，取自其射频段的引擎出参；逐跳体制另见 carriers[]）
     RXnoiseBW: fx(noiseBWdB, 2),
-    // 端到端 BER（各段设计值之和；比特透传，误码不可恢复）
+    // 端到端 BER（各跳设计值之和；比特透传，误码不可恢复）
     e2eBerResult: berAll ? berStr(berSum) : '',
     segmentBerResult: berAll ? segments.map((sg) => berStr(Math.pow(10, -Math.abs(sg.berExp)))).join(' + ') : '',
-    // 逐段载波体制（再生节点之后可换调制：段与段的门限 / 带宽 / 速率各不相同）
+    // 逐跳载波体制（再生节点之后可换调制：跳与跳的门限 / 带宽 / 速率各不相同）
     carriers: segments.map((sg) => ({
       segIndex: sg.index, no: sg.index + 1, fromName: sg.fromName, toName: sg.toName,
       thresholdCN: fx(sg.threshold, 2), thresholdEffResult: fx(sg.thresholdEff, 2),
@@ -884,8 +829,8 @@ function computeLinkChain(chain) {
         thresholdEffResult: sg.thresholdEff, demodLossResult: sg.demodLoss, RXnoiseBW: bwOfSeg(sg.index) }
     })),
     // 逐颗透明星的转发器占用（nodeIndex 指回链上的节点下标，供链路条画占比条）
-    // 端到端要求信息速率全程守恒。DVB 段由链首那份 infoRate 钉住；3GPP 段的速率由本段 phy（TBS ÷ 时长）定，
-    // 链首钉不住 —— 不一致时在这里报出（段号从 1 起，kbps），由窗口提示，不静默改数。
+    // 端到端要求信息速率全程守恒。DVB 跳由链首那份 infoRate 钉住；3GPP 跳的速率由本跳 phy（TBS ÷ 时长）定，
+    // 链首钉不住 —— 不一致时在这里报出（跳号从 1 起，kbps），由窗口提示，不静默改数。
     rateMismatch: (() => {
       const head = num((segEcho[0] || carrierEcho || {}).infoRateResult);
       const out = [];
@@ -912,9 +857,9 @@ function computeLinkChain(chain) {
     hops: hops.map((r) => exactEcho(fx => ({
       index: r.index, type: r.type, fromName: r.fromName, toName: r.toName,
       frequencyResult: r.freq === null || r.freq === undefined ? '' : fx(num(r.freq), 4),
-      // —— 纯回显，不进任何计算：SLA 的「发射合规」要拿链首上行跳的极化 / EIRP / PSD ——
+      // —— 纯回显，不进任何计算：SLA 的「发射合规」要拿链首上行段的极化 / EIRP / PSD ——
       // stationEirpResult 就是级联台账里「发信站 EIRP」那一行取的同一个数（h0.txEirp），逐位相等；
-      // stationPsdResult = EIRP − 10lg(B_Hz)，B 取【本段】载波功率所在的带宽（再生节点之后可能换了体制）。
+      // stationPsdResult = EIRP − 10lg(B_Hz)，B 取【本跳】载波功率所在的带宽（再生节点之后可能换了体制）。
       polarizationResult: (hopsIn[r.index] && hopsIn[r.index].polarization) || '',
       stationEirpResult: r.type === 'up' ? fx(r.txEirp === undefined ? null : r.txEirp, 2) : '',
       ...hopFluxResults(r, fx),
@@ -922,12 +867,16 @@ function computeLinkChain(chain) {
       delayResult: fx(r.delayMs, 3),
       fslResult: fx(r.fsl, 2),
       ...(r.type === 'up' || r.type === 'down' ? { propagation: {
+        ...(r.type === 'up' ? { appliedUpc: r.appliedUpc } : {}),
         AO: r.oxygen, AW: r.water, AG: r.atm, AC: r.cloud, AR: r.rain, AS: r.scint,
-        tau:r.tau, XPD:r.rainXPD, xpdStatus:r.xpdStatus, xpdBoundP:r.xpdBoundP, extrapolated:r.extrapolated,
+        tau: r.tau, XPD: r.rainXPD, xpdStatus: r.xpdStatus, extrapolated: r.extrapolated,
+        predictedXPD: r.predictedXPD, estimatedXPD: r.estimatedXPD, appliedXPD: r.appliedXPD, effectiveXPI: r.effXpol,
+        gasMethod: r.gasMethod, cloudStatus: r.cloudStatus, scintillationStatus: r.scintillationStatus, rainStatus: r.rainStatus,
+        ...(r.highFrequencyEstimate ? { highFrequencyEstimate:true } : {}),
         AT: r.totalAtten, totalPathLoss: r.fsl + r.totalAtten + r.misc
       } } : {}),
       oxygenResult: fx(r.oxygen, 4), waterResult: fx(r.water, 4),
-      pathLossResult: fx(r.fsl + (r.totalAtten ?? 0) + r.misc, 3),
+      pathLossResult: fx(r.fsl + (r.type === 'up' || r.type === 'down' ? r.totalAtten : 0) + r.misc, 3),
       totalAttenResult: fx(r.totalAtten, 3), scintResult: fx(r.scint, 3),
       atmResult: fx(r.atm, r.type === 'up' || r.type === 'down' ? 3 : 2),
       rainResult: fx(r.rain, r.type === 'up' || r.type === 'down' ? 3 : 2), fadeResult: r.fade,
@@ -960,7 +909,7 @@ function computeLinkChain(chain) {
       sysNoiseTempDbResult: fx(r.sysNoiseTempDb === undefined ? null : r.sysNoiseTempDb, 2),
       thermalCNResult: fx(r.thermalCN === undefined ? null : r.thermalCN, 2),
       interferenceCNResult: fx(r.intfCI === undefined ? null : r.intfCI, 2),
-      // 激光跳：没有 C/N（cnResult 留空），出的是光功率链那三个数
+      // 激光段：没有 C/N（cnResult 留空），出的是光功率链那三个数
       prxResult: fx(r.prx === undefined ? null : r.prx, 2),
       preqResult: fx(r.preq === undefined ? null : r.preq, 2),
       laserMarginResult: fx(r.laserMargin === undefined ? null : r.laserMargin, 2),
@@ -976,7 +925,7 @@ function computeLinkChain(chain) {
       },
       fromName: sg.fromName, toName: sg.toName,
       hopIndexes: sg.hopIndexes, bentPipe: sg.bentPipe,
-      // 纯激光段：C/N / 门限 / 实际门限一律空串，出的是 P_rx 对 P_req 那一套
+      // 纯激光跳：C/N / 门限 / 实际门限一律空串，出的是 P_rx 对 P_req 那一套
       laser: sg.laser === true,
       prxResult: fx(sg.prx === undefined ? null : sg.prx, 2),
       preqResult: fx(sg.preq === undefined ? null : sg.preq, 2),
@@ -1007,7 +956,7 @@ function computeLinkChain(chain) {
   return { success: true, data };
 }
 
-// 同一跳的参考带宽、频谱及查表参数不随发射电平变化。按全精度自由空间 PFD 差值
+// 同一段的参考带宽、频谱及查表参数不随发射电平变化。按全精度自由空间 PFD 差值
 // 把探针的 Art.21 结果移至递推工作点，缺限值时不产生余量。
 function hopFluxResults(r, fx) {
   const psd = r.psdBandwidth > 0 && Number.isFinite(r.txEirp)
@@ -1029,7 +978,7 @@ function hopFluxResults(r, fx) {
     ituPfdExceptionMarginResult: fx(Number.isFinite(a.exceptionMargin) ? a.exceptionMargin - delta : null, 4) };
 }
 
-// ============ 单跳物理量探针 ============
+// ============ 单段物理量探针 ============
 // 卫星天线单位面积增益 10·lg(4π/λ²)（与 NGSO 引擎 antennaGain 同式；把到达载波电平换算成通量密度）
 function unitAreaGain(freqGHz) {
   if (!(freqGHz > 0)) return null;
@@ -1066,7 +1015,7 @@ function opPointOf(txp) {
 
 // 载波在转发器工作点之下的回退量 capacity = SFDs − BOi − 到达通量密度（口径同 NGSO 引擎的
 // transponderCapacity：PFDc = SFDs − BOi − capacity）。
-// 入参是【到达该星的通量密度】，只由进入这颗星的那一跳算出——离开它的那一跳不得重算。
+// 入参是【到达该星的通量密度】，只由进入这颗星的那一段算出——离开它的那一段不得重算。
 function capacityOf(txp, arrivalPFD) {
   const op = opPointOf(txp);
   if (op === null || arrivalPFD === null || !isFinite(arrivalPFD)) return null;
@@ -1094,14 +1043,13 @@ function bentPipeCI(txp, rec, capacity) {
       rec.effXpol !== null && rec.effXpol !== undefined ? rec.effXpol : (num(txp.xpolDownlinkFactor) !== null ? num(txp.xpolDownlinkFactor) : 26),
       num(txp.xpdrIntermodFactor) !== null ? num(txp.xpdrIntermodFactor) : 21];
   out.terms = raw.map((v) => v + shift);
-  const lin = sumLinear(out.terms);
-  out.total = lin > 0 ? -10 * Math.log10(lin) : null;
+  out.total = cascadeCN(out.terms);
   return out;
 }
 
-// 星间跳发射端为透明星时它的转发器互调 C/IM（载波参考）。折算式同 bentPipeCI 的单项：
+// 星间段发射端为透明星时它的转发器互调 C/IM（载波参考）。折算式同 bentPipeCI 的单项：
 //   C/IM(载波参考) = C/IM(标称) − 该星 capacity + 10·lg(该星 B_xpdr / B_noise)
-// 只折互调这一项：它是这颗星自己 TWTA 新生的噪声（一段几颗透明星就有几份、各按各的工作点），
+// 只折互调这一项：它是这颗星自己 TWTA 新生的噪声（一跳几颗透明星就有几份、各按各的工作点），
 // ACI/ASI/XPI 是接收路径机制——地面侧已在边界星入账、星间侧按平台口径无干扰项，在此重复即双计。
 function txpIslImCI(txp, rec, capacity) {
   if (capacity === null || rec.noiseBW === null || rec.noiseBW === undefined) return null;
@@ -1131,8 +1079,8 @@ function directMergeIntfLinear(nodes, from, to, rec) {
       num(sat.xpdrIntermodFactor)
     ]);
   }
-  // 星间段：星地那四路一项不取（口径同再生式星间）。本跳自己的聚合 C/I（hop.islCI）已由引擎
-  // 并联进该跳 C/N，进段时随 cnParts 一起过来，不在这里重复合并。
+  // 星间段：星地那四路一项不取（口径同再生式星间）。本段自己的聚合 C/I（hop.islCI）已由引擎
+  // 并联进该段 C/N，跳内级联时随 cnParts 一起计入，不在这里重复合并。
   return 0;
 }
 
@@ -1157,7 +1105,7 @@ function carrierEchoOf(d) {
   return out;
 }
 
-// 上行 hop 探针：功放 W → 引擎 power 模式 → 取上行侧全部物理量
+// 上行段探针：功放 W → 引擎 power 模式 → 取上行侧全部物理量
 function probeUpHop(chain, es, sat, hop, carrier) {
   const w = num(es.powerW);
   if (!(w > 0)) return { ok: false, message: `发信站「${es.name || ''}」功放功率无效` };
@@ -1165,33 +1113,41 @@ function probeUpHop(chain, es, sat, hop, carrier) {
   const r = modeSolver.computeLinkModeNGSO(satParams, linkParams, { mode: 'power', powerW: w });
   if (!r || !r.success) return { ok: false, message: (r && r.message) || '引擎调用失败' };
   const d = { ...r.data, ...r.data.exact };
+  if (![d.UPCmarginResult, d.appliedUpcResult, d.paRecommendationdBResult, d.selectedPowerResult].every(Number.isFinite)) {
+    return { ok: false, message: '上行功放或补偿量缺失' };
+  }
+  const unusedUpc = d.UPCmarginResult - d.appliedUpcResult;
   return {
     ok: true,
     freq: hop.frequency, elevation: hop.elevation,
     txEirp: num(d.stationEIRPResult),
     // 发射链分解（供级联台账逐项摊开 EIRP）：功放输出 − 回退 − 馈线 + 天线增益 = EIRP
-    // 回退取引擎的 totalPaBackoff（= 功放回退输入 + UPC 额外抬升），故这里按两个出参之差取，
-    // 不读输入——UPC 自定义档下二者并不相等。
+    // 预留大于实际补偿时，剩余部分与设备回退分别列出。
     txAntennaGain: num(d.txAntennaGainResult),
     txDiameter: num(d.earthAntennaDiameterResult),
     txEff: num(d.earthAntennaEfficiencyResult),
     paDbW: num(d.paRecommendationdBResult),
     paW: num(d.paRecommendation),
-    paBackoffDb: (num(d.paRecommendationdBResult) === null || num(d.selectedPowerResult) === null)
-      ? null : (num(d.paRecommendationdBResult) - num(d.selectedPowerResult)),
+    paBackoffDb: d.paRecommendationdBResult - d.selectedPowerResult - unusedUpc,
+    unusedUpc, appliedUpc: d.appliedUpcResult,
     feederLoss: num(d.feederLossResult),
     upcMargin: num(d.UPCmarginResult), fade: d.uplinkFadeResult,
-    fsl: numOr(d.uplinkFSLResult, 0),
+    fsl: num(d.uplinkFSLResult),
     oxygen: d.uplinkOxygenAttenuationResult, water: d.uplinkWaterVapourAttenuationResult,
-    atm: numOr(d.uplinkAtmosphericAttenuationResult, 0),
+    atm: num(d.uplinkAtmosphericAttenuationResult),
     rain: num(d.uplinkRainAttenuation),
-    cloud: numOr(d.uplinkCloudAttenuation, 0),
-    misc: numOr(d.uplinkMiscLossResult, 0),
-    gtSat: numOr(d.satelliteGTResult, 0),
+    cloud: num(d.uplinkCloudAttenuation),
+    misc: num(d.uplinkMiscLossResult),
+    gtSat: num(d.satelliteGTResult),
     gtDeg: 0,
     effXpol: num(d.effectiveXpolUplinkFactorResult),
     rainXPD: num(d.uplinkRainXPDResult), tau:num(d.uplinkTiltResult),
-    xpdStatus:d.uplinkRainXpdStatus, xpdBoundP:num(d.uplinkXpdBoundPResult), extrapolated:d.uplinkRainExtrapolated,
+    xpdStatus: d.uplinkRainXpdStatus, extrapolated: d.uplinkRainExtrapolated,
+    predictedXPD: num(d.uplinkPredictedRainXPDResult), estimatedXPD: num(d.uplinkEstimatedRainXPDResult),
+    appliedXPD: num(d.appliedUplinkRainXpd),
+    gasMethod: d.uplinkGasMethod, cloudStatus: d.uplinkCloudStatus,
+    highFrequencyEstimate: d.uplinkHighFrequencyEstimate,
+    scintillationStatus: d.uplinkScintillationStatus, rainStatus: d.uplinkRainStatus,
     clearGas: num(d.uplinkClearGasResult), psdBandwidth: num(d.psdBandwidthResult),
     totalAtten: num(d.uplinkTotalAttenuationResult),
     scint: num(d.uplinkScintillationResult),
@@ -1203,7 +1159,7 @@ function probeUpHop(chain, es, sat, hop, carrier) {
   };
 }
 
-// 下行 hop 探针：只取下行侧物理量（工作点电平由本模块正向递推，不用引擎的反解功率）
+// 下行段探针：只取下行侧物理量（工作点电平由本模块正向递推，不用引擎的反解功率）
 function probeDnHop(chain, sat, es, hop, carrier) {
   const { satParams, linkParams } = buildDnHopParams(chain, sat, es, hop, carrier);
   const r = modeSolver.computeLinkModeNGSO(satParams, linkParams, { mode: 'margin' });
@@ -1212,14 +1168,14 @@ function probeDnHop(chain, sat, es, hop, carrier) {
   return {
     ok: true,
     freq: hop.frequency, elevation: hop.elevation,
-    fsl: numOr(d.downlinkFSLResult, 0),
+    fsl: num(d.downlinkFSLResult),
     oxygen: d.downlinkOxygenAttenuationResult, water: d.downlinkWaterVapourAttenuationResult,
-    atm: numOr(d.downlinkAtmosphericAttenuationResult, 0),
+    atm: num(d.downlinkAtmosphericAttenuationResult),
     rain: num(d.downlinkRainAttenuationResult),
-    cloud: numOr(d.downlinkCloudAttenuation, 0),
-    misc: numOr(d.downlinkMiscLossResult, 0),
-    gt: numOr(d.gOverTeResult, 0),
-    gtDeg: numOr(d.gOverTdegradationResult, 0),
+    cloud: num(d.downlinkCloudAttenuation),
+    misc: num(d.downlinkMiscLossResult),
+    gt: num(d.gOverTeResult),
+    gtDeg: num(d.gOverTdegradationResult),
     // 接收链分解（供级联台账逐项摊开 G/T）：G/T = 接收天线增益 − 系统噪声温度(dB) − 接收馈线损耗
     rxAntennaGain: num(d.rxAntennaGainResult),
     rxFeederLoss: num(d.rxFeederLossResult),
@@ -1234,7 +1190,12 @@ function probeDnHop(chain, sat, es, hop, carrier) {
     cloudNoiseTemp: num(d.cloudNoiseTempResult),
     effXpol: num(d.wetXpolDownlinkFactorResult),
     rainXPD: num(d.downlinkRainXPDResult), tau:num(d.downlinkTiltResult),
-    xpdStatus:d.downlinkRainXpdStatus, xpdBoundP:num(d.downlinkXpdBoundPResult), extrapolated:d.downlinkRainExtrapolated,
+    xpdStatus: d.downlinkRainXpdStatus, extrapolated: d.downlinkRainExtrapolated,
+    predictedXPD: num(d.downlinkPredictedRainXPDResult), estimatedXPD: num(d.downlinkEstimatedRainXPDResult),
+    appliedXPD: num(d.appliedDownlinkRainXpd),
+    gasMethod: d.downlinkGasMethod, cloudStatus: d.downlinkCloudStatus,
+    highFrequencyEstimate: d.downlinkHighFrequencyEstimate,
+    scintillationStatus: d.downlinkScintillationStatus, rainStatus: d.downlinkRainStatus,
     clearGas: num(d.downlinkClearGasResult), psdBandwidth: num(d.psdBandwidthResult),
     art21: { free: d.downlinkFreePFDResult, ref: d.pfdFreeSpaceRefBwResult, limit: d.ituPfdLimitResult,
       bw: d.ituPfdRefBandwidth, bandMargin: d.ituPfdBandMarginResult, exceptionMargin: d.ituPfdExceptionMarginResult },
@@ -1247,7 +1208,7 @@ function probeDnHop(chain, sat, es, hop, carrier) {
   };
 }
 
-// 星间微波 hop 探针：借再生式引擎（NGSO islMode='rf'/islHops=1）取单跳 C/N
+// 星间微波段探针：借再生式引擎（NGSO islMode='rf'/islHops=1）取单段 C/N
 function probeIslHop(chain, hop, carrier) {
   if (!_regen || !_regen.computeRegenIslMode) return { ok: false, message: '再生式引擎不可用（星间预算无法计算）' };
   const { satParams, linkParams } = buildIslHopParams(chain, hop, carrier);
@@ -1260,11 +1221,11 @@ function probeIslHop(chain, hop, carrier) {
     psdBandwidth: num(d.psdBandwidthResult),
     islEirp: num(d.islRfEirpResult),
     islGT: num(d.islRfGtResult),
-    fsl: numOr(d.islRfFslResult, 0),
+    fsl: num(d.islRfFslResult),
     atm: 0, rain: 0, cloud: 0,
     misc: num(d.islRfMiscLossResult),
     gtDeg: 0,
-    availability: numOr(hop.availability, 100), // 星间跳指定可用度；旧链缺省 100%
+    availability: numOr(hop.availability, 100), // 星间段指定可用度；旧链缺省 100%
     noiseBW: num(d.RXnoiseBW),
     thresholdCN: num(d.thresholdCN),
     // 星间干扰 C/I 由引擎并联进 islPerHopCN（留空即两者同值，逐位与从前相同），
@@ -1277,8 +1238,8 @@ function probeIslHop(chain, hop, carrier) {
   };
 }
 
-// 星间激光 hop 探针：借再生式光学引擎（MathWorks 简化功率链）。光链没有 C/N——只带出
-// P_rx / P_req 与二者之差的光链余量，段结算处直接以它结算（见段结算的「纯激光段」分支）。
+// 星间激光段探针：借再生式光学引擎（MathWorks 简化功率链）。光链没有 C/N——只带出
+// P_rx / P_req 与二者之差的光链余量，供本跳结算。
 function probeLaserHop(chain, hop) {
   if (!_regen || !_regen.computeRegenLaserIslMode) return { ok: false, message: '再生式引擎不可用（激光星间无法计算）' };
   const p = Object.assign({}, hop.laser || {}, { islHopDistance: num(hop.rangeKm) });
@@ -1296,7 +1257,7 @@ function probeLaserHop(chain, hop) {
     flux: { free: d.laserFreePFDResult }, arrivalPFD: d.laserArrivalPFDResult,
     prx: num(d.laserPrxResult), preq: num(d.laserPreqResult),
     fsl: num(d.laserFslResult),
-    atm: 0, rain: 0, cloud: 0, misc: numOr(d.laserOtherLossResult, 0),
+    atm: 0, rain: 0, cloud: 0, misc: num(d.laserOtherLossResult),
     gtDeg: 0,
     availability: numOr(hop.availability, 100),
     noiseBW: null,

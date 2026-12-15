@@ -46,11 +46,17 @@ for (const [run, link] of [[geo, {}], [ngso, geometry]]) {
   const l = captured(run, { frequencyBand: 'Ku' }, { ...link, uplinkPolarization: 'L' })
   assert.equal(l.effectiveInputs.linkParams.downlinkPolarization, 'L')
 
-  const zeros = captured(run, { frequencyBand: 'Ku', BOi: 0, BOo: 0, sfdRef: 0 }, {
+  const zeroSat = { frequencyBand: 'Ku', BOi: 0, BOo: 0, sfdRef: 0 }
+  const zeroLink = {
     ...link, margin: 0, feederLoss: 0, rxFeederLoss: 0,
     rxAntennaNoiseTemp: 0, rxReceiverNoiseTemp: 0, uplinkOtherLoss: 0, downlinkOtherLoss: 0
-  })
-  for (const k of ['margin', 'feederLoss', 'rxFeederLoss', 'rxAntennaNoiseTemp', 'rxReceiverNoiseTemp', 'uplinkOtherLoss', 'downlinkOtherLoss']) {
+  }
+  assert.equal(run(zeroSat, zeroLink).success, false, 'A zero total system temperature cannot produce finite G/T')
+  const zeros = captured(run, zeroSat, { ...zeroLink, rxReceiverNoiseTemp: 30 })
+  const zeroReceiver = captured(run, zeroSat, { ...zeroLink, rxFeederLoss: 0.2 })
+  assert.equal(zeroReceiver.effectiveInputs.linkParams.rxReceiverNoiseTemp, 0)
+  assert.equal(zeroReceiver.effectiveInputs.linkParams.rxAntennaNoiseTemp, 0)
+  for (const k of ['margin', 'feederLoss', 'rxFeederLoss', 'rxAntennaNoiseTemp', 'uplinkOtherLoss', 'downlinkOtherLoss']) {
     assert.equal(zeros.effectiveInputs.linkParams[k], 0, k)
   }
   assert.equal(zeros.effectiveInputs.satParams.sfdRef, 0)

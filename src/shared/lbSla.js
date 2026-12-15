@@ -1,3 +1,4 @@
+import { numStrict } from './num.js'
 import probability from '../../packages/core/utils/itu/probability.js'
 // 「SLA 建议」的单一真值源（GSO / NGSO / 再生式 / 端到端 四窗共用）。
 //
@@ -143,8 +144,7 @@ const PSD_4K_DB = 10 * Math.log10(4000)
 // ============ 小工具 ============
 
 export function num(v) {
-  if (v === undefined || v === null || v === '') return null
-  const n = parseFloat(v)
+  const n = numStrict(v)
   return Number.isFinite(n) ? n : null
 }
 
@@ -447,14 +447,14 @@ export function berExpOf(s) {
   const SUP = '⁰¹²³⁴⁵⁶⁷⁸⁹'
   const m = /^([\d.]+)\s*[×x*]\s*10\s*(⁻?)([⁰¹²³⁴⁵⁶⁷⁸⁹]+)$/.exec(str)
   if (m) {
-    const mant = parseFloat(m[1])
+    const mant = num(m[1])
     let exp = 0
     for (const ch of m[3]) exp = exp * 10 + SUP.indexOf(ch)
     if (!Number.isFinite(mant) || !(mant > 0)) return null
     const val = mant * Math.pow(10, m[2] ? -exp : exp)
-    return val > 0 ? -Math.log10(val) : null
+    return Number.isFinite(val) && val > 0 ? -Math.log10(val) : null
   }
-  const v = parseFloat(str)
+  const v = num(str)
   return Number.isFinite(v) && v > 0 ? -Math.log10(v) : null
 }
 
@@ -1215,9 +1215,8 @@ export function slaSunSpecs(data, params, year = new Date().getUTCFullYear()) {
   if (!data || !params) return null
   const lp = params.linkParams || {}
   const n = (key, fallback) => {
-    const raw = data.exact?.[key] ?? data[key]
-    const x = raw == null || raw === '' ? fallback : raw
-    return (typeof x === 'number' || (typeof x === 'string' && x.trim())) && Number.isFinite(+x) ? +x : null
+    if (Object.hasOwn(data.exact || {}, key)) return num(data.exact[key])
+    return num(data[key] === undefined ? fallback : data[key])
   }
   const lat = n('rxLatitudeResult', lp.rxLatitude)
   const lon = n('rxLongitudeResult', lp.rxLongitude)
@@ -1226,16 +1225,20 @@ export function slaSunSpecs(data, params, year = new Date().getUTCFullYear()) {
   const customFreq = n('downlinkFrequencyResult', lp.rxCenterFrequency)
   const sysTemp = n('systemNoiseTempKResult')
   const feederLossDb = n('rxFeederLossResult', lp.rxFeederLoss)
-  const altitudeM = 1000 * (n('downlinkStationAltitudeResult') ?? 0)
+  const altKm = n('downlinkStationAltitudeResult', 0) // 旧快照无海拔字段
+  if (altKm == null) return null
+  const altitudeM = 1000 * altKm
   const gas = n('downlinkClearGasResult')
   if (lat == null || lon == null || satLon == null || !(diameter > 0) || !(customFreq > 0) ||
-      !(sysTemp > 0) || feederLossDb == null || feederLossDb < 0) return null
+      !(sysTemp > 0) || feederLossDb == null || feederLossDb < 0 || gas == null) return null
   const common = { lat, lon, satLon, diameter, customFreq, sysTemp, feederLossDb, altitudeM, year,
-    noiseReference: 'receiver', propagationLossDb: gas ?? 0 }
+    noiseReference: 'receiver', propagationLossDb: gas }
   const specs = { sunOutage: { ...common, criterion: 'degradation', degThreshold: 1 } }
   const [tu, td, iu, id, au, ad, gu, gt, threshold] = [
     'uplinkThermalCN', 'downlinkThermalCN', 'uplinkInterferenceCN', 'downlinkInterferenceCN',
-    'uplinkTotalAttenuationResult', 'downlinkAppliedAttenuationResult',
+    Object.hasOwn(data.exact || {}, 'uplinkAppliedAttenuationResult') || Object.hasOwn(data, 'uplinkAppliedAttenuationResult')
+      ? 'uplinkAppliedAttenuationResult' : 'uplinkTotalAttenuationResult',
+    'downlinkAppliedAttenuationResult',
     'uplinkClearGasResult', 'appliedGtLossResult', 'thresholdCN'
   ].map(k => n(k))
   if ([tu, td, iu, id, au, ad, gu, gt, threshold, gas].some(x => x == null)) return specs
@@ -1268,7 +1271,7 @@ function sunSummaryRow(d) {
   const [endDateBJT, endBJT] = sunReading(endMs, 28800000, d.endDateBJT || dateBJT, d.endTimeBJT)
   return { date, peakDate, endDate, dateBJT, peakDateBJT, endDateBJT,
     startMs, peakMs, endMs, startUTC, peakUTC, endUTC, startBJT, peakBJT, endBJT,
-    durationSec: d.durationSec, durationExactSec: d.durationExactSec ?? d.durationSec,
+    durationSec: num(d.durationSec), durationExactSec: num(d.durationExactSec === undefined ? d.durationSec : d.durationExactSec),
     peakCNdeg: d.peakCNdeg, peakServiceDeg: d.peakServiceDeg,
     f107: d.f107, solarTemp: d.solarTemp, thresholdDeg: d.thresholdDeg }
 }
@@ -1278,7 +1281,9 @@ export function sunOutageSummary(res) {
   const one = (r) => {
     if (!r || r.error || !Array.isArray(r.dailyResults)) return null
     const rows = r.dailyResults.map(sunSummaryRow)
-    const total = r.totalExactSec ?? rows.reduce((sum, row) => sum + Number(row.durationExactSec), 0)
+    if (rows.some(row => row.durationExactSec == null || row.durationExactSec < 0)) return null
+    const total = r.totalExactSec === undefined ? rows.reduce((sum, row) => sum + row.durationExactSec, 0) : num(r.totalExactSec)
+    if (!Number.isFinite(total) || total < 0) return null
     const partial = ['partial', 'insufficient-range'].includes(r.status) || r.coverageDays < r.scanDays || r.partialDays > 0
     return { minutes: total / 60, days: r.dayCount ?? r.totalDays ?? rows.length, eventCount: r.eventCount ?? rows.length,
       status: r.status, partial, scanDays: r.scanDays, coverageDays: r.coverageDays ?? 0, partialDays: r.partialDays ?? 0,

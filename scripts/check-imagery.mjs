@@ -5,7 +5,7 @@
 //   也显式排除，靠 build.extraResources
 //   拷进 resources/imagery 后再转码。而 2026-09 起【出厂默认底图】就是这个瓦片档（viz/imagery.js 的
 //   DEFAULT_IMAGERY = 'bmTiles'）。渲染端缺片时会自愈式回退到矢量底图 —— 好事，但也正因为如此，
-//   漏带这个包【不会报错、不会黑屏】：所有用户的「高精」档静默变成矢量底图，谁也不会来报。
+//   漏带这个包【不会报错、不会黑屏】：所有用户的「高精度地图」档静默变成矢量底图，谁也不会来报。
 //   而开发机上目录一直在，永远复现不出来。
 //
 // 判据取「逐级片数与网格数学一致」，不是「目录存在」：半截的包（切到一半中断、拷贝漏文件）比没有更坏 ——
@@ -36,7 +36,7 @@ const die = (lines) => {
 
 if (process.env.SATSIM_SKIP_IMAGERY === '1') {
   console.log('⚠ 已设 SATSIM_SKIP_IMAGERY=1，跳过影像瓦片自检。')
-  console.log('⚠ 若 viz/imagery.js 的 DEFAULT_IMAGERY 仍是瓦片档，用户侧的「高精」会静默回退成矢量底图。')
+  console.log('⚠ 若 viz/imagery.js 的 DEFAULT_IMAGERY 仍是瓦片档，用户侧的「高精度地图」会静默回退成矢量底图。')
   process.exit(0)
 }
 

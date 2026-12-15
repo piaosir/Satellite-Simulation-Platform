@@ -33,7 +33,8 @@ function meanRadiatingTemp(Ts) {
  * @returns {number} K
  */
 function skyNoiseTemp(A, Tmr) {
-  const a = Math.pow(10, -Math.max(0, Number(A) || 0) / 10);
+  if (!Number.isFinite(A)) return null;
+  const a = Math.pow(10, -Math.max(0, A) / 10);
   const tmr = Number.isFinite(Tmr) ? Tmr : T_MR_DEFAULT;
   return tmr * (1 - a) + T_COSMIC * a;
 }
@@ -47,16 +48,19 @@ function skyNoiseTemp(A, Tmr) {
  */
 function skyNoise(q) {
   q = q || {};
-  const g = Math.max(0, Number(q.A_G) || 0);
-  const c = Math.max(0, Number(q.A_C) || 0);
-  const r = Math.max(0, Number(q.A_R) || 0);
+  const term = (key,optional) => {
+    if (optional && !(key in q)) return 0;
+    return Number.isFinite(q[key]) ? Math.max(0,q[key]) : NaN;
+  };
+  const g = term('A_G'), c = term('A_C',true), r = term('A_R',true);
   // P.618 §3 (70) 只适用于晴天、云天。雨天无当地辐射温度时采用 275 K。
   const dryTmr = Number.isFinite(q.Tmr) ? q.Tmr : meanRadiatingTemp(q.Ts);
   const Tmr = r > 0 && !Number.isFinite(q.Tmr) ? T_MR_DEFAULT : dryTmr;
   const clear = skyNoiseTemp(g, dryTmr);
   const cloudy = skyNoiseTemp(g + c, dryTmr);
   const total = skyNoiseTemp(g + c + r, Tmr);
-  return { Tmr, clear, cloudy, total, cloud: cloudy - clear, rain: total - cloudy, precip: total - clear };
+  const delta = (a,b) => a == null || b == null ? null : a-b;
+  return { Tmr, clear, cloudy, total, cloud:delta(cloudy,clear), rain:delta(total,cloudy), precip:delta(total,clear) };
 }
 
 module.exports = { T_MR_DEFAULT, meanRadiatingTemp, skyNoiseTemp, skyNoise };

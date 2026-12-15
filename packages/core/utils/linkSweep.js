@@ -12,9 +12,8 @@
 //   ① 扫描是在「引擎入参」这一层替换自变量，不重跑界面上的联动填值。经纬度轴默认
 //      不会跟着改降雨率/海拔——要跟就显式打开 autoGeo，否则同一次扫描里雨区参数
 //      前后不一致，曲线就不再是同一个模型的了。
-//   ② NGSO / 再生式的站星几何（最差斜距、仰角等）由前端解算后注入 linkParams，
-//      本模块不重解。故扫「频率 / 口径 / 功放」一类与几何无关的量是准的；扫经纬度
-//      时斜距仍钉在原先解出的那一点，此时结果只能当趋势看。
+//   ② NGSO / 再生式经纬度扫描在同一物理时刻的星位下逐站重算几何，不另选最差时刻。
+//      无实际星位（手动仰角、闭式圆轨道）时保留原先注入的几何。
 //   ③ 但「站挪出覆盖区」与「卫星天线增益随站址变」这两件事不能当成趋势糊弄过去，
 //      见下方 spec.geo（覆盖门 + 方向图联动）。
 
@@ -35,6 +34,7 @@ for (const mod of ['./linkCalculator.js', './linkCalculatorNGSO.js', './linkCalc
 }
 
 const { rainRateAt, altitudeAt } = require('./itu/propagation.js');
+const { strictNum } = require('./strictNum.js');
 const { DEFAULT_SITE } = require('./defaultSite.js');
 
 const MAX_STEPS = 400;   // 与雨衰扫描同一上限：再密对着屏幕像素也分辨不出，纯浪费
@@ -52,8 +52,11 @@ const SYNTHETIC_AXES = {
 
 function _num(v) {
   if (v === undefined || v === null || v === '') return null;
-  const n = parseFloat(v);
+  const n = strictNum(v);
   return Number.isFinite(n) ? n : null;
+}
+function _coordinate(v, fallback) {
+  return v == null || String(v).trim() === '' ? fallback : strictNum(v);
 }
 
 // 按体制取求解器；返回 null 表示该体制不可用
@@ -75,11 +78,10 @@ function _autoGeo(enabled, axes) {
   const sides = new Set(axes.filter(a => a.geoKey).map(a => a.geoKey.startsWith('rx')));
   if (!sides.size) return null;
   const swept = new Set(axes.filter(a => a.target !== 'sat').flatMap(a => a.keys));
-  const coordinate = (x, fallback) => x == null || String(x).trim() === '' ? fallback : Number(x);
   return function applyAutoGeo(link) {
     for (const rx of sides) {
-      const lat = coordinate(rx ? link.rxLatitude : link.latitude, DEFAULT_SITE.lat);
-      const lon = coordinate(rx ? link.rxLongitude : link.longitude, DEFAULT_SITE.lon);
+      const lat = _coordinate(rx ? link.rxLatitude : link.latitude, DEFAULT_SITE.lat);
+      const lon = _coordinate(rx ? link.rxLongitude : link.longitude, DEFAULT_SITE.lon);
       const rate = rx ? 'rxRainRate' : 'rainRate';
       const height = rx ? 'rxAltitude' : 'altitude';
       // 显式扫描的雨强、海拔是自变量，即使为 0 也不得被另一轴的地理联动覆盖。
@@ -92,14 +94,14 @@ function _autoGeo(enabled, axes) {
 // 经纬度轴：改了要顺带重取雨/海拔的那几个键（见 _autoGeo）
 const GEO_KEYS = new Set(['latitude', 'longitude', 'rxLatitude', 'rxLongitude']);
 
-// —— 地理场的「卫星关联」（spec.geo）：覆盖门 + 方向图联动 ——
+// —— 地理场的「卫星关联」（spec.geo）：覆盖门 + 瞬时几何 + 方向图联动 ——
 //
 // 地理图把站址铺成平面，可站址一挪，卫星那一端并不是不变的：
 //   ① 覆盖：站挪到卫星地平线以下（或低于该站最低工作仰角）就根本建不了链，此处再算出
 //      一个 C/N 是假的。这类格整格留白，与链路表「卫星不可见」硬拦截同口径。
 //   ② 方向图：接了 GRD 天线的场景，卫星 EIRP / G·T 本就是「卫星天线对该站方向的增益」，
 //      站挪一格就换一个离轴角。不重采即等于把当前那一点的增益铺满全图，波束外也满增益。
-//      重采还顺带给出第二重覆盖门：网格域外 / 波束背面取不到值 → 同样留白。
+//      波束外和取图失败的点按无图计算，不能把原站址的采样值沿用到这些点。
 //
 // spec.geo = {
 //   sat:     { lon, lat, alt }          卫星位置（GEO=轨位/0/35786；NGSO=最差时刻 t* 星下点）；
@@ -111,19 +113,77 @@ const GEO_KEYS = new Set(['latitude', 'longitude', 'rxLatitude', 'rxLongitude'])
 // }
 // 方向图采样要读盘（.grdbin），核心层不碰 fs：由调用方注入 hooks.samplePattern(pattern, points)
 // → (number|null)[]（与 points 等长同序）。见 electron/ipc/register.js 的 link:sweep2D。
-const EARTH_R_KM = 6378.137;
-
-// 站点 (lon,lat) 对给定卫星的仰角（度）。cosγ 为站-星地心夹角余弦，
-// tan(el) = (cosγ − Re/(Re+h)) / sinγ——GEO 高度下 Re/(Re+h)=0.15127，与 GEO 引擎同式同常数。
-function _elevDeg(lonDeg, latDeg, sat) {
-  const alt = _num(sat.alt), sLon = _num(sat.lon), sLat = _num(sat.lat) || 0;
-  if (sLon === null || alt === null || !(alt > 0)) return null;
-  const d2r = Math.PI / 180;
-  const la1 = latDeg * d2r, la2 = sLat * d2r;
-  let cg = Math.sin(la1) * Math.sin(la2) + Math.cos(la1) * Math.cos(la2) * Math.cos((lonDeg - sLon) * d2r);
-  cg = cg > 1 ? 1 : (cg < -1 ? -1 : cg);
-  const sg = Math.sqrt(Math.max(0, 1 - cg * cg));
-  return Math.atan2(cg - EARTH_R_KM / (EARTH_R_KM + alt), sg) * 180 / Math.PI;
+// 与链路引擎共用 WGS84。0=可算，1=不可见，3=几何或站址数据缺失，4=求解错误。
+const { resultNumber } = require('./budgetMetrics.js');
+const { lookAngles, isSpaceTerminal, spaceRay } = require('./stationGeometry.js');
+function _coverage(spec, hooks, side, count, coords) {
+  const geo = spec.geo, match = geo?.pattern?.[side], sat = geo?.sat;
+  // 兼容旧窗口发来的不可用匹配，仍保留卫星可见性筛选。
+  const pattern = match?.file && match.key && !match.unavailable ? match : null;
+  const status = new Uint8Array(count);
+  // GEO 引擎会自行按轨位重算。NGSO 和再生式引擎直接读取被扫站的瞬时几何。
+  const actual = side && sat && (spec.engine === 'ngso' || spec.engine === 'regen-up' || spec.engine === 'regen-down');
+  const paths = actual ? new Array(count) : null;
+  let values = null;
+  const out = {
+    status, message: '',
+    apply(link, i) {
+      // 手填值不绑定 pattern。自动取值失败则清掉基准点增益，由引擎取无图默认值。
+      if (pattern) link[pattern.key] = Number.isFinite(values?.[i]) ? String(values[i]) : '';
+      if (paths) Object.assign(link, paths[i]);
+    }
+  };
+  if (!side || (!sat && !pattern)) return out;
+  const base = spec.linkParams || {};
+  const height = side === 'rx' ? base.rxAltitude : base.altitude;
+  const pts = new Array(count);
+  const minEl = _num(geo.minElev?.[side]) ?? 0;
+  const altKm = _num(sat?.alt), slon = _num(sat?.lon), slat = _num(actual ? sat.lat : sat?.lat ?? 0);
+  for (let i=0; i<count; i++) {
+    const { lon, lat } = coords(i);
+    const pt = pts[i] = { lon, lat };
+    try {
+      if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 90 || lon < -180 || lon > 360) throw new Error('站址无效');
+      pt.hKm = altitudeAt(spec.autoGeo ? null : height, lat, lon, base.altitudeUnit) / (base.altitudeUnit === 'km' ? 1 : 1000);
+      if (sat) {
+        if (slon === null || slat === null || !(altKm > 0) || Math.abs(slat)>90) throw new Error('星位无效');
+        const obs = {lon, lat, altKm:pt.hKm}, dest = {lon:slon,lat:slat,altKm};
+        const {elevation:el, azimuth, rangeKm} = lookAngles(obs, dest);
+        if (!(rangeKm > 1e-8)) throw new Error('链路两端位置重合');
+        if (isSpaceTerminal(pt.hKm)) {
+          // 与 ngsoGeometry.inView 一致：空间终端按两端之间的有限线段判地球遮挡。
+          // 仅穿大气的路径交给预算引擎返回模型范围错误，不能按地球遮挡计数。
+          if (spaceRay({lon,lat,hsKm:pt.hKm,el,azimuth,rangeKm}) === 'blocked') status[i] = 1;
+        } else if (el <= 0 || el < minEl - (actual ? 1e-6 : 0)) {
+          // 最低工作仰角比较与 ngsoGeometry.inView 同容差，传播模型只接受正仰角。
+          status[i] = 1;
+        }
+        if (paths && !status[i]) {
+          paths[i] = side === 'rx'
+            ? {rxDistanceMode:'slantRange',rxSlantRange:rangeKm,rxMinElevation:el,rxPathAzimuth:azimuth}
+            : {distanceMode:'slantRange',slantRange:rangeKm,minElevation:el,pathAzimuth:azimuth};
+        }
+      }
+    } catch (error) {
+      status[i] = 3;
+      if (!out.message) out.message = error.message;
+    }
+  }
+  if (!pattern) return out;
+  try {
+    const samples = hooks?.samplePattern?.(pattern, pts);
+    if (Array.isArray(samples) && samples.length === count) values = samples;
+  } catch (error) {
+    console.warn('方向图采样失败', pattern.file, error.message);
+  }
+  let outside = 0, unavailable = 0;
+  for (let i=0; i<count; i++) {
+    if (status[i]) continue;
+    if (values?.[i] === null) outside++;
+    else if (!Number.isFinite(values?.[i])) unavailable++;
+  }
+  out.message ||= [outside && `超出波束覆盖 ${outside} 点`, unavailable && '方向图不可用'].filter(Boolean).join('，');
+  return out;
 }
 
 // 两根轴是否构成「同一端站址的经纬平面」；是则返回 { side:'tx'|'rx', lonOnX:boolean }。
@@ -276,7 +336,7 @@ function _pinnedOpt(engine, solve, sat, link, opt) {
  *   autoGeo    经纬度轴是否联动重取降雨率/海拔（默认否）
  * @returns { xs, series, ok, fail, message, axis }
  */
-function sweepLink(spec) {
+function sweepLink(spec, hooks) {
   spec = spec || {};
   const x = spec.x || {};
   const min = _num(x.min), max = _num(x.max);
@@ -317,6 +377,13 @@ function sweepLink(spec) {
 
   let ok = 0, fail = 0, firstMsg = '';
   const applyAutoGeo = _autoGeo(spec.autoGeo, [ax]);
+  const rx = ax.geoKey?.startsWith('rx');
+  const cover = _coverage(spec, hooks, ax.geoKey && (rx ? 'rx' : 'tx'), steps, i => {
+    const link = {...baseLink};
+    ax.write({}, link, min + (max - min)*i/(steps-1));
+    return {lon:_coordinate(rx ? link.rxLongitude : link.longitude, DEFAULT_SITE.lon),
+      lat:_coordinate(rx ? link.rxLatitude : link.latitude, DEFAULT_SITE.lat)};
+  });
   _quiet(() => _precise(() => {
     for (let i = 0; i < steps; i++) {
       const xv = min + (max - min) * i / (steps - 1);
@@ -327,6 +394,8 @@ function sweepLink(spec) {
       ax.write(sat, link, xv);
       let r = null;
       try {
+        if (cover.status[i]) throw new Error(cover.status[i] === 1 ? '卫星不可见' : cover.message);
+        cover.apply(link, i);
         if (applyAutoGeo) applyAutoGeo(link);
         r = solve(sat, link, baseOpt);
       } catch (e) { r = { success: false, message: e && e.message }; }
@@ -335,9 +404,10 @@ function sweepLink(spec) {
       if (r && r.success && r.data && _invisible(r.data)) r = { success: false, message: '卫星不可见（仰角为负）' };
       if (r && r.success && r.data) {
         ok++;
-        for (const k of keys) series[k].push(_num(r.data.exact?.[k] ?? r.data[k]));
+        for (const k of keys) series[k].push(resultNumber(r.data, k));
       } else {
         fail++;
+        if (!cover.status[i]) cover.status[i] = /仰角超出范围|卫星不可见|地球遮挡/.test(r?.message) ? 1 : 4;
         if (!firstMsg) firstMsg = (r && r.message) || '计算失败';
         for (const k of keys) series[k].push(null);   // 断点，前端断线不连
       }
@@ -351,13 +421,14 @@ function sweepLink(spec) {
 
   return {
     xs,
+    status:cover.status,
     series,
     // 本次扫描实际用的工作点：{kind:'pa',powerW} / {kind:'gt'} = 钉住（常态）；
     // null = 逐格重解，只在「目标余量」这类自身即在扫工作点的轴、或基准链路算不出时出现
     pin,
     ok,
     fail,
-    message: fail ? ('有 ' + fail + ' 个取值点计算失败：' + firstMsg) : pinMsg,
+    message: fail ? ('有 ' + fail + ' 个取值点计算失败：' + firstMsg) : cover.message || pinMsg,
     axis: { key: ax.key, label: ax.label, unit: ax.unit }
   };
 }
@@ -445,41 +516,14 @@ function sweepLink2D(spec, hooks) {
   // 两件事都在进循环前一次算完：几何仰角是逐格闭式、方向图是一次批量采样（bicubic O(1)/点），
   // 比在循环里逐格发采样请求省下几千次往返；被门掉的格连引擎都不用跑（半个地球的格白算最亏）。
   const plane = _geoPlane(axX, axY);
-  const geoCtx = (spec.geo && plane) ? spec.geo : null;
   const cellLon = (i, j) => (plane && plane.lonOnX ? xs[i] : ys[j]);
   const cellLat = (i, j) => (plane && plane.lonOnX ? ys[j] : xs[i]);
-  let mask = null;              // Uint8Array：1 = 不在覆盖内，整格留白
-  let patVals = null, patKey = '';   // 方向图逐格取值（dB）与要写的引擎入参键
-  let maskGeom = 0, maskBeam = 0;    // 分别记两重门掉的格数，供界面说清是哪一种
-  if (geoCtx) {
-    mask = new Uint8Array(n);
-    const sat = geoCtx.sat || null;
-    const minEl = _num((geoCtx.minElev || {})[plane.side]) || 0;
-    if (sat) {
-      for (let j = 0; j < ny; j++) {
-        for (let i = 0; i < nx; i++) {
-          const el = _elevDeg(cellLon(i, j), cellLat(i, j), sat);
-          if (el === null || el < minEl) { mask[j * nx + i] = 1; maskGeom++; }
-        }
-      }
-    }
-    const pat = (geoCtx.pattern || {})[plane.side];
-    if (pat && pat.key && pat.file && hooks && typeof hooks.samplePattern === 'function') {
-      const pts = new Array(n);
-      for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) pts[j * nx + i] = { lon: cellLon(i, j), lat: cellLat(i, j) };
-      let vals = null;
-      try { vals = hooks.samplePattern(pat, pts); } catch (e) { vals = null; }
-      if (Array.isArray(vals) && vals.length === n) {
-        patVals = vals; patKey = pat.key;
-        for (let t = 0; t < n; t++) {
-          if (_num(vals[t]) !== null) continue;
-          if (!mask[t]) maskBeam++;      // 已被几何门掉的不重复记
-          mask[t] = 1;
-        }
-      }
-    }
-  }
-
+  const cover = _coverage(spec, hooks, plane?.side, n, k => {
+    const i = k % nx, j = Math.floor(k/nx);
+    return {lon:cellLon(i,j), lat:cellLat(i,j)};
+  });
+  const { status } = cover;
+  let missing = 0;
   let ok = 0, fail = 0, masked = 0, firstMsg = '';
   const applyAutoGeo = _autoGeo(spec.autoGeo, [axX, axY]);
   _quiet(() => _precise(() => {
@@ -495,7 +539,7 @@ function sweepLink2D(spec, hooks) {
         // 哪一侧的站由轴键决定（rx* 即收信站）；没开联动时保持 NaN，图上自然留空。
         if (applyAutoGeo) {
           try { applyAutoGeo(link); } catch (e) {
-            fail++;
+            status[idx] = 3; missing++; fail++;
             if (!firstMsg) firstMsg = e.message;
             continue;
           }
@@ -511,27 +555,26 @@ function sweepLink2D(spec, hooks) {
         }
         // 不在覆盖内：整格留白，连引擎都不跑。放在站址地理量写入之后——降雨率/海拔是纯地理场，
         // 与卫星见不见得着无关，覆盖区外照样该看得见（图上选这两个量时仍是完整的一张地图）。
-        if (mask && mask[idx]) { masked++; continue; }
-        // 方向图联动：卫星天线对本格站址方向的增益（多波束最大 Parameter，绝对 dB），
-        // 写回卫星 EIRP / G·T——与站表回填同一口径（见各窗 refreshGrdFill），只是逐格重采
-        if (patVals) link[patKey] = String(patVals[idx]);
+        if (status[idx] === 3) { fail++; missing++; if (!firstMsg) firstMsg = cover.message; continue; }
+        if (status[idx] === 1) { masked++; continue; }
+        cover.apply(link, idx);
 
         let r = null;
         try { r = solve(sat, link, baseOpt); } catch (e) { r = { success: false, message: e && e.message }; }
         // 引擎自报「卫星不可见」（GEO 按轨位算出负仰角）→ 与链路表同口径拦下，按不在覆盖内留白。
         // 这一重与上面的几何门互为兜底：没给 spec.geo 的旧调用点也不会再画出穿地球的 C/N。
-        if (r && (r.message === '链路仰角超出范围' || (r.success && r.data && _invisible(r.data)))) { masked++; maskGeom++; continue; }
+        if (r && (/链路仰角超出范围|地球遮挡/.test(r.message) || (r.success && r.data && _invisible(r.data)))) { status[idx] = 1; masked++; continue; }
         if (r && r.success && r.data) {
           ok++;
           for (const k of keys) {
             if (k === 'siteRainRate' || k === 'siteAltitude') continue;   // 已按联动结果写入，引擎出参里没有这两个键
-            const v = _num(r.data.exact?.[k] ?? r.data[k]);
+            const v = resultNumber(r.data, k);
             series[k][idx] = (v === null) ? NaN : v;
           }
           const fm = _feasMargin(r.data.exact || r.data, baseOpt.mode);
           feas[idx] = (fm === null) ? NaN : fm;
         } else {
-          fail++;
+          status[idx] = 4; fail++;
           if (!firstMsg) firstMsg = (r && r.message) || '计算失败';
           // 该格保持 NaN：等值线遇 NaN 的格直接跳过，不会跨着无解区连出假边界
         }
@@ -558,9 +601,8 @@ function sweepLink2D(spec, hooks) {
     // 不在覆盖内的格：与「算不出」分开报，二者留白的理由完全不同（一个是物理上没有链路，
     // 一个是这一格的计算出了岔子），混成一个数会让人以为图缺了一块是程序出错
     masked,
-    maskGeom,
-    maskBeam,
-    message: fail ? ('有 ' + fail + ' 个网格点计算失败：' + firstMsg) : pinMsg,
+    maskGeom: masked, maskBeam: 0, missing, status,
+    message: fail ? ('有 ' + fail + ' 个网格点计算失败：' + firstMsg) : cover.message || pinMsg,
     axisX: { key: axX.key, label: axX.label, unit: axX.unit },
     axisY: { key: axY.key, label: axY.label, unit: axY.unit }
   };
@@ -599,7 +641,7 @@ function scanSlaTiers(spec) {
 
   const pick = (d) => {
     const o = {};
-    for (const k of keys) o[k] = _num(d[k]);
+    for (const k of keys) o[k] = resultNumber(d, k);
     return o;
   };
   const push = (rec) => { if (rec.tag === 'clear') out.clear = rec; else out.rows.push(rec); };

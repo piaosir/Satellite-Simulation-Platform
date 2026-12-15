@@ -1,4 +1,5 @@
 <script setup>
+import { stateInKm } from '../shared/altitudeUnits.js'
 // 分享 / 导入弹窗（GEO / NGSO / 再生式 / 端到端四窗共用）。
 //
 // 与旧版（三份各自为政的弹窗）的区别：
@@ -140,7 +141,7 @@ const nAuto = computed(() => LIB_KINDS.reduce((n, k) => n + [...locked.value[k]]
 
 // 打包前把空引用「钉死」成显式 id：链路表里 stationId:'' 的意思是「用库里第一份」，原样发过去
 // 到了对端就变成「用【他】库里第一份」——同一个包在两台机器上算出不同的数，还是那类静默错误。
-const pin = (st) => (props.ctx.pinRefs ? props.ctx.pinRefs(st) : st)
+const pin = (st) => stateInKm(props.ctx.pinRefs ? props.ctx.pinRefs(st) : st)
 const bundle = computed(() => {
   if (!nCfg.value && !nLib.value) return null
   const configs = []
@@ -276,7 +277,7 @@ async function doImport() {
     }
     let last = null                                              // ③ 配置：行引用按 idMap 改写后存为新配置
     for (const c of plan.configs) {
-      const state = JSON.parse(JSON.stringify(c.config.state))
+      const state = stateInKm(JSON.parse(JSON.stringify(c.config.state)))
       if (props.ctx.remapState) props.ctx.remapState(state, idMap)
       const it = await props.ctx.saveConfig({ name: c.finalName, state, parentId: (c.folderKey ? fid.get(c.folderKey) : null) || null })
       if (it) last = { id: it.id, state }

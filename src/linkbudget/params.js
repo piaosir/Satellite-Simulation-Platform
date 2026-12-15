@@ -41,7 +41,7 @@ export const FIELD_GROUPS = [
     key: 'station', title: '地球站', icon: 'dish',
     fields: [
       { key: 'antennaDiameter', rxKey: 'rxAntennaDiameter', label: '天线口径', tip: '收发共用天线的物理口径', side: 'common', unit: 'm', type: 'num', min: 0.1, max: 50, def: '6.2', target: 'link' },
-      { key: 'antennaEfficiency', label: '天线口径效率', side: 'tx', unit: '%', type: 'num', min: 0, minEx: true, max: 100, def: '65', target: 'link' },
+      { key: 'antennaEfficiency', label: '天线口径效率', side: 'tx', unit: '%', type: 'num', min: 0, minEx: true, softMax: 100, def: '65', target: 'link' },
       // 功放功率是发射链硬件属性，随站型入库（对齐再生式工作点 opPowerW 的归属）：
       // 「设置功放功率」计算方式逐行取所选站型的此值反推余量。target:'op' 不进引擎参数，App 换算成 opt.powerW。
       // hero:true 仅指渲染位置——与口径并列排在配置面板顶部主参数条（功放是站型的另一个定性指标），side 仍为 'tx'。
@@ -51,7 +51,7 @@ export const FIELD_GROUPS = [
       { key: 'uplinkPowerControl', label: '上行功率控制', tip: '上行功率控制 (Uplink Power Control)', side: 'tx', type: 'select', options: ['否', '是', '自定义'], def: '否', target: 'link' },
       { key: 'upcValue', label: '上行功率补偿量', tip: '上行功率控制的自定义补偿量', side: 'tx', unit: 'dB', type: 'num', def: '0', target: 'link' },
       { key: 'uplinkOtherLoss', label: '上行其他路径损耗', alias: ['其他损耗', 'Other losses'], tip: '未单列的上行指向损耗、极化失配损耗、天线罩和连接器损耗', side: 'tx', unit: 'dB', type: 'num', min: 0, def: '0.3', target: 'link' },
-      { key: 'rxAntennaEfficiency', label: '天线口径效率', side: 'rx', unit: '%', type: 'num', min: 0, minEx: true, max: 100, def: '65', target: 'link' },
+      { key: 'rxAntennaEfficiency', label: '天线口径效率', side: 'rx', unit: '%', type: 'num', min: 0, minEx: true, softMax: 100, def: '65', target: 'link' },
       { key: 'rxAntennaNoiseTempMode', label: '天线噪声温度模式', tip: '自动采用 ITU-R P.618-14 §3 晴空天空噪声温度，另计 25 K 地面拾取工程估值。自定义值以晴空为基准。', side: 'rx', type: 'select', options: ['自动', '自定义'], def: '自动', target: 'link' },
       { key: 'rxAntennaNoiseTemp', label: '天线噪声温度', tip: '接收天线输出端的晴空噪声温度', side: 'rx', unit: 'K', type: 'num', min: 0, def: '35', target: 'link' },
       { key: 'rxReceiverNoiseTemp', label: '接收机等效噪声温度', side: 'rx', tip: '折算至接收机输入端的等效噪声温度', unit: 'K', type: 'num', min: 0, def: '75', target: 'link' },
@@ -65,9 +65,9 @@ export const FIELD_GROUPS = [
       { key: 'satelliteName', label: '卫星名称', type: 'text', def: 'Satellite', target: 'sat' },
       // 上/下行频率与极化：一颗星天然有上/下行两套载频，是空间段属性（同一颗星服务的各链路共用），故在卫星侧设定。
       // target:'link' → 组装进 linkParams（引擎口径不变，见 buildParams 的 SAT_FIELDS 分流）。
-      { key: 'centerFrequency', label: '上行中心频率', tip: '上行中心频率（发信站→卫星）', unit: 'GHz', type: 'num', min: 0.1, max: 100, def: '14.25', target: 'link' },
+      { key: 'centerFrequency', label: '上行中心频率', tip: '上行中心频率（发信站→卫星）', unit: 'GHz', type: 'num', min: 0.1, softMax: 100, def: '14.25', target: 'link' },
       { key: 'uplinkPolarization', label: '上行极化方式', tip: '上行极化方式', type: 'select', options: ['V', 'H', 'L', 'R'], def: 'V', target: 'link' },
-      { key: 'rxCenterFrequency', label: '下行中心频率', tip: '下行中心频率（卫星→收信站）', unit: 'GHz', type: 'num', min: 0.1, max: 100, def: '12.5', target: 'link' },
+      { key: 'rxCenterFrequency', label: '下行中心频率', tip: '下行中心频率（卫星→收信站）', unit: 'GHz', type: 'num', min: 0.1, softMax: 100, def: '12.5', target: 'link' },
       { key: 'downlinkPolarization', label: '下行极化方式', tip: '下行极化方式', type: 'select', options: ['V', 'H', 'L', 'R'], def: 'H', target: 'link' },
       { key: 'orbitPosition', hero: true, label: '卫星轨位经度', tip: '卫星定点轨道经度', unit: '°E', type: 'num', min: -180, max: 360, def: '110.5', target: 'sat' },
       { key: 'sfdRef', label: '参考 SFD', tip: '参考 G/T 对应的饱和功率通量密度', unit: 'dBW/m²', type: 'num', def: '-84', target: 'sat' },
@@ -108,7 +108,7 @@ export const FIELD_GROUPS = [
       { key: 'altitude', label: '海拔高度', alias: ['海拔', 'Altitude', 'Tx station · Altitude'], tip: '相对于平均海平面的地球站高度', unit: 'km', type: 'num', def: '', target: 'link', auto: 'elev' },
       { key: 'G_Ts', label: '卫星接收 G/T', alias: ['卫星G/T', 'Satellite G/T'], tip: '地球站方向的卫星接收系统品质因数 G/T', unit: 'dB/K', type: 'num', def: '2', target: 'link' },
       { key: 'rainRate', label: '降雨率 R₀.₀₁', alias: ['R0.01%', 'Tx station · R0.01%'], tip: 'ITU-R P.837-8 平均年内超越 0.01% 时间的 1 分钟点降雨率', unit: 'mm/h', type: 'num', min: 0, def: '', target: 'link', auto: 'rain' },
-      { key: 'uplinkAvailability', label: '年可用度', tip: '超过 99.999% 为雨衰外推估算，最高 99.99999%，100% 为晴空', alias: ['可用度', 'Availability', 'Tx station · Availability'], unit: '%', type: 'num', min: 0, max: 100, def: '100', target: 'link' }   // 出厂 100%＝晴天（p=0：雨衰 / 云衰 / XPD 全不计入，2026-09-16 用户拍板）
+      { key: 'uplinkAvailability', label: '年可用度', tip: '超过 99.999% 为雨衰外推估算，最高 99.99999%，100% 为晴空', alias: ['可用度', 'Availability', 'Tx station · Availability'], unit: '%', type: 'num', min: 0, max: 100, availabilityAltitude: 'altitude', def: '100', target: 'link' }   // 出厂 100%＝晴天（p=0：雨衰 / 云衰 / XPD 全不计入，2026-09-16 用户拍板）
     ]
   },
   {
@@ -123,7 +123,7 @@ export const FIELD_GROUPS = [
       { key: 'rxAltitude', label: '海拔高度', alias: ['海拔', 'Altitude', 'Rx station · Altitude'], tip: '相对于平均海平面的地球站高度', unit: 'km', type: 'num', def: '', target: 'link', auto: 'elev' },
       { key: 'rxEIRP', label: '卫星饱和 EIRP', tip: '收信站方向的转发器饱和等效全向辐射功率', unit: 'dBW', type: 'num', def: '46', target: 'link' },
       { key: 'rxRainRate', label: '降雨率 R₀.₀₁', alias: ['R0.01%', 'Rx station · R0.01%'], tip: 'ITU-R P.837-8 平均年内超越 0.01% 时间的 1 分钟点降雨率', unit: 'mm/h', type: 'num', min: 0, def: '', target: 'link', auto: 'rain' },
-      { key: 'rxDownlinkAvailability', label: '年可用度', tip: '超过 99.999% 为雨衰外推估算，最高 99.99999%，100% 为晴空', alias: ['可用度', 'Availability', 'Rx station · Availability'], unit: '%', type: 'num', min: 0, max: 100, def: '100', target: 'link' }   // 出厂 100%＝晴天（p=0：雨衰 / 云衰 / XPD 全不计入，2026-09-16 用户拍板）
+      { key: 'rxDownlinkAvailability', label: '年可用度', tip: '超过 99.999% 为雨衰外推估算，最高 99.99999%，100% 为晴空', alias: ['可用度', 'Availability', 'Rx station · Availability'], unit: '%', type: 'num', min: 0, max: 100, availabilityAltitude: 'rxAltitude', def: '100', target: 'link' }   // 出厂 100%＝晴天（p=0：雨衰 / 云衰 / XPD 全不计入，2026-09-16 用户拍板）
     ]
   }
 ]

@@ -1,4 +1,5 @@
 <script setup>
+import { numStrict } from '../shared/num.js'
 // 地理场图面板（GSO / NGSO / 再生式三窗共用）：两根轴逐格重跑引擎，交给 LbSurfacePlot 出场图。
 //
 // 轴不让用户任意挑，钉死在「站址经纬度」这一组——链路预算里真正值得铺成平面的就是它：
@@ -212,7 +213,7 @@ const errMsg = ref('')
 // 图上画的还是上一条链路的场。批量出图（报告导出逐条取图）必须能分辨这一刻，否则取到的是前一条的图。
 const pending = ref(false)
 let _t = null, _seq = 0
-function schedule() { pending.value = true; clearTimeout(_t); _t = setTimeout(run, 400) }
+function schedule() { _seq++; running.value = false; pending.value = true; result.value = null; errMsg.value = ''; clearTimeout(_t); _t = setTimeout(run, 400) }
 
 // 入参过 IPC 前先脱掉 Vue 的响应式外衣：留底的引擎入参存在 ref 里，取出来是 reactive
 // Proxy，而结构化克隆不认 Proxy（会以「An object could not be cloned.」告败）
@@ -238,9 +239,9 @@ async function run() {
   clearTimeout(_t)
   if (props.unavailable || !props.sweep2D || !props.params) { result.value = null; pending.value = false; return }
   const ax = axes.value
-  const x0 = parseFloat(xMin.value), x1 = parseFloat(xMax.value)
-  const y0 = parseFloat(yMin.value), y1 = parseFloat(yMax.value)
-  if (!(x1 > x0) || !(y1 > y0)) { errMsg.value = '区间无效（上限须大于下限）'; pending.value = false; return }
+  const x0 = numStrict(xMin.value), x1 = numStrict(xMax.value)
+  const y0 = numStrict(yMin.value), y1 = numStrict(yMax.value)
+  if (![x0,x1,y0,y1].every(Number.isFinite) || !(x1 > x0) || !(y1 > y0)) { result.value = null; errMsg.value = '区间无效（上限须大于下限）'; pending.value = false; return }
   const seq = ++_seq
   running.value = true
   try {
@@ -285,7 +286,7 @@ const field = computed(() => {
 // 整片区间都在覆盖外：一个格都没算成，series 里的键被主进程整条剔干净了（全 NaN 的量不留）
 const allMasked = computed(() => {
   const r = result.value
-  return !!(r && r.masked && !r.ok)
+  return !!(r && r.masked && !r.ok && !r.fail)
 })
 // 当前链路在图上的落点
 const markX = computed(() => {
@@ -451,7 +452,7 @@ defineExpose({
     <!-- errMsg 存的是中文原文，在此按语言翻；引擎抛回来的消息不在字典里，原样透出。
          整片区间都在覆盖外时一个数也算不出来，此时说「暂无扫描结果」会被当成程序出错 -->
     <div v-else-if="!field && !running" class="sp-ph">
-      {{ allMasked ? t('本区间全部不在卫星覆盖内') : t(errMsg || '暂无扫描结果') }}
+      {{ allMasked ? t('卫星不可见') : t(errMsg || '暂无扫描结果') }}
     </div>
     <template v-else>
       <LbSurfacePlot v-if="field" ref="plotEl"

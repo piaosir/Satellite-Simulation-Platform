@@ -6,15 +6,19 @@ const { createHash } = require('node:crypto');
 
 let folder = join(__dirname, '../../../resources/itu');
 let manifest;
+let revision = 0;
 const cache = new Map();
+const mapRevision = () => revision;
 
 function setMapDirectory(dir) {
+  revision++;
   folder = dir;
   manifest = null;
   cache.clear();
 }
 
 function getMap(name, buffer) {
+  if (buffer !== undefined) revision++;
   if (buffer === undefined && cache.has(name)) return cache.get(name);
   try {
     manifest ??= JSON.parse(readFileSync(join(folder, 'maps.json'), 'utf8')).files;
@@ -60,4 +64,4 @@ function blend(left, right, weight) {
   return weight === 0 ? left : weight === 1 ? right : left * (1 - weight) + right * weight;
 }
 
-module.exports = { setMapDirectory, getMap, longitude, bilinear };
+module.exports = { setMapDirectory, getMap, longitude, bilinear, mapRevision };

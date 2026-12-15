@@ -31,7 +31,7 @@ function slaMetricTable(model) {
     title: en ? 'Key metric summary' : '关键指标摘要',
     head: [labels.slaTerm || (en ? 'Metric' : '指标'), labels.slaBasis || (en ? 'Calculation basis' : '计算依据'),
       labels.period || (en ? 'Assessment period' : '考核周期'), en ? 'Suggested' : labels.slaSuggest || '建议值',
-      en ? 'Applied value' : '采用值', labels.unit || (en ? 'Unit' : '单位')],
+      en ? 'Applied value' : '采用值', labels.unit || (en ? 'Dimension' : '量纲')],
     rows
   }
 }

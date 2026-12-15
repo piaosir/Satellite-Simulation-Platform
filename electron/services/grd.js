@@ -5,6 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const sampler = require('../../packages/core/utils/grdSampler.js');
+const { strictNum } = require('../../packages/core/utils/strictNum.js');
 
 // saveDir：用户导入 GRD 的持久化目录（与 coverageGrd 同源，userData/coverage-grd-imported）。
 module.exports = function createGrd(saveDir) {
@@ -20,26 +21,34 @@ module.exports = function createGrd(saveDir) {
     return fp;
   }
 
-  // 确保 .grdbin 存在且不旧于原文件，返回其路径（首次/原文件更新时解析一次）
-  function ensureBin(rawPath) {
+  // 同名替换的原始文件可能保留更早的 mtime。把源文件身份和变更时间写入二进制头，
+  // 跨进程重启仍可核对。旧缓存缺少这项时从原始文本重建一次。
+  function loadedOf(file) {
+    const rawPath = resolveRaw(file);
     const binPath = rawPath + '.grdbin';
-    const rawStat = fs.statSync(rawPath);            // 原文件不存在 → 抛错（上层兜底 null）
-    let binStat = null; try { binStat = fs.statSync(binPath); } catch { /* 尚未生成 */ }
-    if (!binStat || binStat.mtimeMs < rawStat.mtimeMs) {
-      const text = fs.readFileSync(rawPath, 'latin1');
-      const buf = sampler.buildBin(text);
-      const tmp = binPath + '.tmp';
-      fs.writeFileSync(tmp, buf);
-      fs.renameSync(tmp, binPath);                   // 原子落盘，避免半成品
-      // overwrite 会删除旧二进制。即使新文件与旧文件处在同一时间片，预编译和直接采样都必须丢弃旧内存视图。
-      cache.delete(binPath);
+    const st = fs.statSync(rawPath, { bigint: true });
+    const source = [st.dev,st.ino,st.size,st.ctimeNs,st.mtimeNs].join('/');
+    const bin = fs.statSync(binPath, { bigint: true, throwIfNoEntry: false });
+    if (bin && bin.mtimeNs >= st.mtimeNs) {
+      try {
+        const loaded = loadCached(binPath, bin);
+        if (loaded.source === source) return loaded;
+      } catch (e) {
+        // 派生缓存截断时仍可从原始数据再解析。原始文件的错误由调用方处理。
+        console.warn('[GRD] 重建方向图缓存', file, e.message);
+      }
     }
-    return binPath;
+    cache.delete(binPath);
+    const text = fs.readFileSync(rawPath, 'latin1');
+    const buf = sampler.buildBin(text, source);
+    const tmp = binPath + '.tmp';
+    fs.writeFileSync(tmp, buf);
+    fs.renameSync(tmp, binPath);
+    return loadCached(binPath, fs.statSync(binPath, { bigint: true }), buf);
   }
 
   // 载入 .grdbin（LRU 缓存）。注意保留 buf 引用，使 typed-array 视图有效。
-  function loadCached(binPath) {
-    const st = fs.statSync(binPath, { bigint: true });
+  function loadCached(binPath, st, compiled) {
     const hit = cache.get(binPath);
     // 其他实例原子替换了同一路径时，还需核对文件身份及变更时间。
     const old = hit && hit.stat;
@@ -47,7 +56,7 @@ module.exports = function createGrd(saveDir) {
         old.ctimeNs === st.ctimeNs && old.mtimeNs === st.mtimeNs) {
       cache.delete(binPath); cache.set(binPath, hit); return hit.loaded;
     }
-    const buf = fs.readFileSync(binPath);
+    const buf = compiled || fs.readFileSync(binPath);
     const loaded = sampler.loadBin(buf);
     cache.set(binPath, { stat: st, loaded, buf });
     while (cache.size > CACHE_CAP) { const k = cache.keys().next().value; cache.delete(k); }
@@ -55,18 +64,29 @@ module.exports = function createGrd(saveDir) {
   }
 
   // 主入口：req = { file, sat:{lon,lat,alt}, cfg, points:[{lon,lat,alt?}…] } → (number|null)[]（与 points 等长同序）
-  // 点上的 alt（km）> 0 表示目标在【空间】而非地表——星间链路对另一颗星取值时用（见 grdSampler.sampleBeamAt）。
+  // alt 专用于星间目标，hKm 用于对地站或航点（含负高程）。strict 区分数据源失效与逐点域外。
   function sample(req) {
     req = req || {};
     const points = Array.isArray(req.points) ? req.points : [];
     try {
-      const rawPath = resolveRaw(req.file);
-      const loaded = loadCached(ensureBin(rawPath));
-      return points.map((p) => {
-        try { return sampler.sampleMax(loaded, req.sat || {}, req.cfg || {}, Number(p.lon), Number(p.lat), Number(p.alt) || 0); }
-        catch { return null; }
+      const loaded = loadedOf(req.file);
+      const ctx = sampler.makeSampleCtx(loaded, req.sat, req.cfg);
+      if (req.strict) {
+        if (!ctx) throw new Error('天线几何或指向不可用');
+        if (!ctx.beams.length) throw new Error('方向图无可用波束');
+        if (![1,4,5,6,7,9,10].includes(ctx.igrid)) throw new Error('不支持的方向图网格');
+        const eq = req.cfg?.attEquiv;
+        if (req.cfg?.boreType === 'att' && ![eq?.boreAz, eq?.boreEl, eq?.yaw].every(Number.isFinite)) {
+          throw new Error('天线姿态不可用');
+        }
+      }
+      if (!ctx) return points.map(() => null);
+      return points.map(p => {
+        const ground = p?.hKm !== undefined;
+        return sampler.sampleMaxCtx(ctx, strictNum(p?.lon), strictNum(p?.lat), ground ? p.hKm : p?.alt, ground);
       });
     } catch (e) {
+      if (req.strict) throw e;
       console.warn('[GRD] 采样失败', req.file, e && e.message);
       return points.map(() => null);
     }
@@ -79,15 +99,12 @@ module.exports = function createGrd(saveDir) {
     req = req || {};
     const points = Array.isArray(req.points) ? req.points : [];
     try {
-      const loaded = loadCached(ensureBin(resolveRaw(req.file)));
+      const loaded = loadedOf(req.file);
       const ctx = sampler.makeSampleCtx(loaded, req.sat || {}, req.cfg || {});
       if (!ctx) return { beamIdx: [], values: points.map(() => []) };
       return {
         beamIdx: ctx.beamIdx.slice(),
-        values: points.map((p) => {
-          try { return sampler.sampleAllCtx(ctx, Number(p.lon), Number(p.lat)); }
-          catch { return []; }
-        })
+        values: points.map(p => sampler.sampleAllCtx(ctx, strictNum(p?.lon), strictNum(p?.lat), p?.hKm))
       };
     } catch (e) {
       console.warn('[GRD] 逐波束采样失败', req.file, e && e.message);
@@ -101,25 +118,19 @@ module.exports = function createGrd(saveDir) {
     req = req || {};
     const points = Array.isArray(req.points) ? req.points : [];
     try {
-      const loaded = loadCached(ensureBin(resolveRaw(req.file)));
+      const loaded = loadedOf(req.file);
       const ctx = sampler.makeSampleCtx(loaded, req.sat || {}, req.cfg || {});
       if (!ctx) return { ok: false, error: '天线几何无效', values: points.map(() => null) };
       return {
         ok: true,
         icomp: loaded.icomp,
-        values: points.map((p) => {
-          try { return sampler.sampleXpdCtx(ctx, Number(p.lon), Number(p.lat)); }
-          catch { return null; }
-        })
+        values: points.map(p => sampler.sampleXpdCtx(ctx, strictNum(p?.lon), strictNum(p?.lat), p?.hKm))
       };
     } catch (e) {
       console.warn('[GRD] XPD 采样失败', req.file, e && e.message);
       return { ok: false, error: e && e.message, values: points.map(() => null) };
     }
   }
-
-  // C/CCI（electron/services/interference.js 的 CCI 段）要的：已载入的方向图（同 LRU 缓存，首次取值才解析落 .grdbin）
-  function loadedOf(file) { return loadCached(ensureBin(resolveRaw(file))); }
 
   /**
    * NGSO 时变干扰用的「准备一次、逐次取值」采样器。
@@ -141,7 +152,7 @@ module.exports = function createGrd(saveDir) {
    * 返回的对象直接喂给 interference/patternsSat.js 的 mode:'grd'。
    */
   function ngsoSampler(file, cfg, beamIndex) {
-    const loaded = loadCached(ensureBin(resolveRaw(file)));
+    const loaded = loadedOf(file);
     const base = cfg || {};
     const beamCount = (loaded.beams || []).length;
     const pick = Number.isInteger(beamIndex) ? beamIndex : null;
@@ -168,7 +179,7 @@ module.exports = function createGrd(saveDir) {
 
   // 预编译（可选预热）：仅确保 .grdbin 生成，不采样。
   function precompile(file) {
-    try { ensureBin(resolveRaw(file)); return { ok: true }; }
+    try { loadedOf(file); return { ok: true }; }
     catch (e) { return { ok: false, error: e && e.message }; }
   }
 
@@ -176,7 +187,7 @@ module.exports = function createGrd(saveDir) {
   // 顺带把 .grdbin 预编译出来（首次采样就不用等解析）。渲染端不必读原始文本。
   function meta(file) {
     try {
-      const loaded = loadCached(ensureBin(resolveRaw(file)));
+      const loaded = loadedOf(file);
       const b0 = loaded.beams && loaded.beams[0];
       return {
         ok: true, beams: (loaded.beams || []).length,

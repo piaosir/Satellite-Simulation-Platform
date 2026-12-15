@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { useLbReport } from '../../../src/shared/useLbReport.js'
 import { buildCapModel, CAP_PBW } from '../../../src/shared/lbCapacity.js'
-import { pinReportTitle, resolveReportTitle, reportTitle, reportTitlePinKey } from '../../../src/shared/lbReport.js'
+import { methodology, pinReportTitle, resolveReportTitle, reportTitle, reportTitlePinKey } from '../../../src/shared/lbReport.js'
 import { reportDiagnosticTranslator, localizeReportLinkDiagnostics, reportClassification } from '../../../src/shared/lbReportDiagnostics.js'
 import { createRequire } from 'node:module'
 
@@ -96,6 +96,10 @@ pins = pinReportTitle(pins, enTitle, 'Customer A solution')
 assert.equal(resolveReportTitle(pins, zhTitle), '客户甲方案')
 assert.equal(resolveReportTitle(pins, enTitle), 'Customer A solution')
 
+const e2eBasis = lang => methodology({ orbitType: 'E2E' }, lang).basis.map(b => b.text).join(' ')
+assert.match(e2eBasis('zh'), /上行段和下行段同属一跳/)
+assert.match(e2eBasis('en'), /uplink and downlink segments form one hop/)
+
 const diagnostic = await reportDiagnosticTranslator('en')
 const require = createRequire(import.meta.url)
 const solver = require('../utils/modeSolver.js')
@@ -107,6 +111,11 @@ assert.ok(!/[\u4e00-\u9fff]/.test(diagnostic(geoError)))
 assert.deepEqual(diagnostic(geoError).match(/-?\d+(?:\.\d+)?/g), geoError.match(/-?\d+(?:\.\d+)?/g), 'Geometry diagnostic details retain all numeric values')
 const visibilityError = '卫星不可见（发端仰角 -3.25°，收端仰角 -0.04°）'
 assert.equal(diagnostic(visibilityError), 'Satellite not visible (Tx elevation -3.25°, Rx elevation -0.04°)')
+assert.equal(diagnostic('第 3 段几何无解：SGP4 初始化失败（error=6）'), 'Segment 3: no geometry solution: SGP4 initialization failed (error=6)')
+assert.equal(diagnostic('计算失败（第 2 段）：' + engineError), 'Computation failed (segment 2): Amplifier power (W) is invalid')
+assert.equal(diagnostic('第 2 段地球站「计算失败」缺经纬度'), 'Segment 2 station “计算失败” has no coordinates')
+assert.equal(diagnostic('第 1 跳载噪比无效'), 'Hop 1 has an invalid C/N')
+// Legacy reports can contain the original diagnostic text.
 assert.equal(diagnostic('第 3 跳几何无解：SGP4 初始化失败（error=6）'), 'Hop 3: no geometry solution: SGP4 initialization failed (error=6)')
 assert.equal(diagnostic('计算失败（第 2 跳）：' + engineError), 'Computation failed (hop 2): Amplifier power (W) is invalid')
 assert.equal(diagnostic('天线口径：超出范围 (0, 100]；轨道高度：不是数值'), 'Antenna Diameter: Out of range (0, 100]; Orbital Altitude: Not numeric')

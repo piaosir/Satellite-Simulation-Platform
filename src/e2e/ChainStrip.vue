@@ -1,11 +1,12 @@
 <script setup>
 // 链路条：一条端到端链路的水平信号流编辑器（本窗口的核心控件）。
 // 三层，从上到下：
-//   ① 链路行——节点卡片与 hop 连线交替。卡片点选进检查器、右键改类型/删；连线上标频率（星间加距离）、
-//      中央「＋」在此处插入节点、下标该跳算后回填的 C/N。
-//   ② 段标尺——按再生类节点自动切分的色带，与上方近似对齐（flex 比例）；最弱段 2px accent 描边。
+//   ① 链路行——节点卡片与链路段交替。卡片点选进检查器、右键改类型/删；连线上标频率（星间加距离）、
+//      中央「＋」在此处插入节点、下标该段算后回填的 C/N。
+//   ② 跳标尺——按再生类节点自动切分的色带，与上方近似对齐（flex 比例）；最弱跳 2px accent 描边。
 //   ③ 端到端汇总条——三个数字卡：端到端余量 / 系统可用度 / 端到端时延。
 // 链过长在本容器内横向滚动。纯展示 + 事件，不碰数据：增删改都 emit 给宿主。
+import { numStrict } from '../shared/num.js'
 import { computed, ref } from 'vue'
 import LbResourceIcon from '../components/LbResourceIcon.vue'
 import { hopTypeOf, isSpaceHop, segmentsOf } from './e2eParams.js'
@@ -18,8 +19,8 @@ const props = defineProps({
   satName: { type: Function, default: null },     // (node) => 卫星库条目名（解析引用）
   satVal: { type: Function, default: null },      // (node, key) => 该卫星参数有效值（ov 优先、库兜底）
   esName: { type: Function, default: null },      // (node) => 地球站库条目名
-  segCarrier: { type: Function, default: null },  // (段号) => 该段载波体制名（逐段可换）
-  solved: { type: Array, default: null }          // 自动几何解出的逐跳几何（手动档为 null）
+  segCarrier: { type: Function, default: null },  // (跳号) => 该跳载波体制名（逐跳可换）
+  solved: { type: Array, default: null }          // 自动几何解出的逐段几何（手动档为 null）
 })
 const emit = defineEmits(['select', 'insert', 'remove', 'toggle-kind', 'toggle-link', 'toggle-endpoint', 'extend-end'])
 
@@ -29,12 +30,12 @@ const segs = computed(() => segmentsOf(nodes.value))
 const hopType = (i) => hopTypeOf(nodes.value[i], nodes.value[i + 1], hops.value[i])
 const HOP_LBL = { up: '上行', down: '下行', isl: '星间微波', laser: '星间激光' }
 
-// 引擎回填：逐跳 C/N、逐段结果、逐颗透明星的转发器占用
+// 引擎回填：逐段 C/N、逐跳结果、逐颗透明星的转发器占用
 const hopRes = (i) => (props.result && props.result.hops && props.result.hops[i]) || null
 const segRes = (i) => (props.result && props.result.segments && props.result.segments[i]) || null
 const txpRes = (i) => ((props.result && props.result.transponders) || []).find((t) => t.nodeIndex === i) || null
 // 占比条：0–100% 按值铺宽，超发（>100%）铺满并转红。纯数字口径——条只是把数画出来，不下结论。
-const pctNum = (v) => { const n = parseFloat(v); return isFinite(n) ? n : null }
+const pctNum = (v) => { const n = numStrict(v); return Number.isFinite(n) ? n : null }
 const barW = (v) => { const n = pctNum(v); return n === null ? '0%' : Math.max(0, Math.min(100, n)) + '%' }
 const barOver = (v) => { const n = pctNum(v); return n !== null && n > 100 }
 const isEnd = (i) => i === 0 || i === nodes.value.length - 1
@@ -42,18 +43,18 @@ const isEnd = (i) => i === 0 || i === nodes.value.length - 1
 // 节点摘要（第三行小字）：地球站报站址，卫星报 EIRP 与 G/T（ov 优先、库兜底——一眼看清工作点，
 // 不必点进检查器；透明星报饱和 EIRPs、再生星报载波直发 EIRP）
 function nodeSummary(nd) {
-  if (!nd) return ''
+  if (!nd) return []
   if (nd.kind === 'es') {
-    const lat = nd.latitude, lon = nd.longitude
-    return (lat !== '' && lat != null && lon !== '' && lon != null) ? `${(+lat).toFixed(1)}°N ${(+lon).toFixed(1)}°E` : ''
+    const lat = numStrict(nd.latitude), lon = numStrict(nd.longitude)
+    return Number.isFinite(lat) && Number.isFinite(lon) ? [[null, lat.toFixed(1) + '°N ' + lon.toFixed(1) + '°E']] : []
   }
   const v = (k) => (props.satVal ? props.satVal(nd, k) : null)
   const eirp = nd.kind === 'regen' ? v('eirp') : v('eirpSat')
   const gt = v('gt')
   return [
-    eirp != null ? `${nd.kind === 'regen' ? 'EIRP' : 'EIRPs'} ${eirp} dBW` : '',
-    gt != null ? `G/T ${gt} dB/K` : ''
-  ].filter(Boolean).join(' · ')
+    [nd.kind === 'regen' ? 'EIRP' : 'EIRPs', eirp, 'dBW'],
+    ['G/T', gt, 'dB/K']
+  ].filter(([, value]) => value != null && value !== '').map(([label, value, unit]) => [label, value + ' ' + unit])
 }
 const nodeTypeLabel = (nd) => (nd.kind === 'es' ? '地球站' : '卫星')
 function nodeBadge(nd, i) {
@@ -64,11 +65,11 @@ function nodeBadge(nd, i) {
   return (i > 0 && i < nodes.value.length - 1) ? { t: '转接', cls: 'bg-accent' } : null
 }
 function nodeTitle(nd, i) {
-  if (nd.kind === 'es') return isEnd(i) ? '端点地球站' : '地面转接站（落地解调再上星，切段）'
+  if (nd.kind === 'es') return isEnd(i) ? '端点地球站' : '地面转接站（落地解调后开始下一跳）'
   if (isEnd(i)) return i === 0 ? '起点卫星（载波在星上发起，按载荷直发 EIRP 起算）' : '终点卫星（载波在星上解调结算）'
-  return nd.kind === 'regen' ? '再生卫星（解调-重调，切段）' : '透明卫星（变频放大转发，不切段）'
+  return nd.kind === 'regen' ? '再生卫星（解调后开始下一跳）' : '透明卫星（同一跳内变频放大转发）'
 }
-// 跳上标的距离：手动档报单元格里的数，自动档报解出来的那份（送进引擎的就是它）
+// 段上标的距离：手动档报单元格里的数，自动档报解出来的那份（送进引擎的就是它）
 function hopDist(i) {
   const s = (props.solved || [])[i]
   if (s) return s.rangeKm || s.slantRange || ''
@@ -86,17 +87,17 @@ function ctxDo(fn) { closeCtx(); fn() }
 // 插入菜单（「＋」圆钮）
 const ins = ref({ open: false, x: 0, y: 0, index: -1 })
 function openIns(e, i) { ins.value = { open: true, x: e.clientX, y: e.clientY, index: i } }
-// 地面转接站的入跳是星地下行、出跳是星地上行 ⇒ 只能插在星间跳上（插在星地跳上会造出「站→站」）
+// 地面转接站的入段是星地下行、出段是星地上行 ⇒ 只能插在星间段上（插在星地段上会造出「站→站」）
 const insCanRelay = computed(() => ins.value.index >= 0 && isSpaceHop(hopType(ins.value.index)))
 function doInsert(kind) { const i = ins.value.index; ins.value.open = false; emit('insert', i, kind) }
 
 const num = (v) => { const n = parseFloat(v); return isFinite(n) ? n : null }
 const marginCls = (v) => { const n = num(v); return n !== null && n < 0 ? 'bad' : '' }   // 只有负余量转危险色，正值中性
-// hop 下标的读数：射频跳报本跳 C/(N+I)，激光跳没有 C/N（光功率链只出 P_rx / P_req）⇒ 报光链余量
+// hop 下标的读数：射频段报本段 C/(N+I)，激光段没有 C/N（光功率链只出 P_rx / P_req）⇒ 报光链余量
 const hopBot = (i) => {
   const r = hopRes(i)
   if (!r) return { v: '', t: null }
-  if (r.cnResult) return { v: r.cnResult, t: '本跳 C/(N+I)' }
+  if (r.cnResult) return { v: r.cnResult, t: '本段 C/(N+I)' }
   return r.laserMarginResult ? { v: r.laserMarginResult, t: '光链余量 P_rx − P_req' } : { v: '', t: null }
 }
 </script>
@@ -118,7 +119,9 @@ const hopBot = (i) => {
                 <span v-if="nodeBadge(nd, i)" class="cs-badge" :class="nodeBadge(nd, i).cls">{{ nodeBadge(nd, i).t }}</span>
               </div>
               <div class="cs-n-name" data-i18n-skip :title="nd.name || (nd.kind === 'es' ? esName?.(nd) : satName?.(nd)) || ''">{{ nd.name || (nd.kind === 'es' ? esName?.(nd) : satName?.(nd)) || byLang('未命名', 'Unnamed') }}</div>
-              <div class="cs-n-sum" :title="nodeSummary(nd)">{{ nodeSummary(nd) }}</div>
+              <div v-for="([label, value], j) in nodeSummary(nd)" :key="j" class="cs-n-sum">
+                <span v-if="label">{{ label }}</span><span>{{ value }}</span>
+              </div>
               <!-- 透明星的转发器占用：这一条载波吃掉多少功率、多少带宽（>100% 铺满转红＝超发） -->
               <div v-if="txpRes(i)" class="cs-occ">
                 <!-- 提示语写成两条整串而非插值：界面翻译按整串查表，插值会把中文劈成查不到的碎片 -->
@@ -152,15 +155,15 @@ const hopBot = (i) => {
           </template>
         </div>
 
-        <!-- ② 段标尺 -->
+        <!-- ② 跳标尺 -->
         <div class="cs-ruler">
           <div v-for="(sg, si) in segs" :key="si" class="cs-band"
                :class="{ weak: segRes(si) && segRes(si).weakest }"
                :style="{ flex: (sg.to - sg.from) }"
-               :title="segRes(si)?.laser ? '接收光功率与光链路余量' : '本段 C/(N+I) 与链路余量'">
-            <span class="cs-b-n">段<em class="cs-b-i">{{ si + 1 }}</em></span>
-            <span v-if="segCarrier?.(si)" class="cs-b-c" data-i18n-skip title="本段载波体制（段起点节点可换）"><LbResourceIcon kind="carrier" />{{ segCarrier(si) }}</span>
-            <!-- 纯激光段没有 C/(N+I)：这一格改报接收光功率（段余量格照旧） -->
+               :title="segRes(si)?.laser ? '接收光功率与光链路余量' : '本跳 C/(N+I) 与链路余量'">
+            <span class="cs-b-n" data-i18n-skip>{{ byLang('跳', 'Hop') }}<em class="cs-b-i">{{ si + 1 }}</em></span>
+            <span v-if="segCarrier?.(si)" class="cs-b-c" :title="byLang('本跳载波体制', 'Carrier scheme for this hop')" data-i18n-skip><LbResourceIcon kind="carrier" />{{ segCarrier(si) }}</span>
+            <!-- 纯激光段没有 C/(N+I)：这一格改报接收光功率（跳余量格照旧） -->
             <span v-if="segRes(si) && segRes(si).laser" class="cs-b-v" title="接收光功率 P_rx">{{ segRes(si).prxResult }}<i>dBm</i></span>
             <span v-else-if="segRes(si)" class="cs-b-v">{{ segRes(si).cnResult }}<i>dB</i></span>
             <span v-if="segRes(si)" class="cs-b-m" :class="marginCls(segRes(si).marginResult)">{{ segRes(si).marginResult }}<i>dB</i></span>
@@ -175,15 +178,15 @@ const hopBot = (i) => {
           <span class="cs-c-v" :class="marginCls(result && result.e2eMarginResult)">{{ (result && result.e2eMarginResult) || '—' }}<i>dB</i></span>
         </div>
         <div class="cs-card">
-          <span class="cs-c-l" title="在各跳独立假设下，系统可用度为各跳可用度之积">系统可用度</span>
+          <span class="cs-c-l" title="在各段独立假设下，系统可用度为各段可用度之积">系统可用度</span>
           <span class="cs-c-v">{{ (result && result.systemAvailabilityResult) || '—' }}<i>%</i></span>
         </div>
         <div class="cs-card">
-          <span class="cs-c-l" title="低误比特率下以各段设计误比特率之和近似">端到端 BER</span>
+          <span class="cs-c-l" title="低误比特率下以各跳设计误比特率之和近似">端到端 BER</span>
           <span class="cs-c-v">{{ (result && result.e2eBerResult) || '—' }}</span>
         </div>
         <div class="cs-card">
-          <span class="cs-c-l" title="Σ hop 传播时延（距离/c）+ Σ 再生类节点处理时延">端到端时延</span>
+          <span class="cs-c-l" title="各段传播时延与再生类节点处理时延之和">端到端时延</span>
           <span class="cs-c-v">{{ (result && result.e2eDelayResult) || '—' }}<i>ms</i></span>
         </div>
       </div>
@@ -219,7 +222,7 @@ const hopBot = (i) => {
                   @click="ctxDo(() => emit('toggle-link', ctx.index))">切换为星间微波</button>
           <button v-else-if="isSpaceHop(hopType(ctx.index))" class="lb-ctx-i menu-item" role="menuitem"
                   @click="ctxDo(() => emit('toggle-link', ctx.index))">切换为星间激光</button>
-          <button class="lb-ctx-i menu-item" role="menuitem" @click="ctxDo(() => emit('select', { type: 'hop', index: ctx.index }))">编辑本跳参数</button>
+          <button class="lb-ctx-i menu-item" role="menuitem" @click="ctxDo(() => emit('select', { type: 'hop', index: ctx.index }))">编辑本段参数</button>
         </template>
       </div>
     </div>
@@ -245,11 +248,9 @@ const hopBot = (i) => {
 .cs-scroll { overflow-x: auto; overflow-y: hidden; padding-bottom: 2px; }
 .cs-flow { display: flex; align-items: stretch; gap: 0; min-width: min-content; }
 
-/* 节点卡片。宽度按【最长的常见星名】定：卫星编目名（STARLINK-1123 / ZHONGXING-6D）在 118px 下
-   一律被省略号砍掉，而卡片上最该一眼认出的就是这个名字。放到 158px 后常见星名整名可见；
-   再长的（NAVSTAR 那种带括号 PRN 的）折成两行，仍认得出前半段。 */
+/* 读数按指标分行。卡片随字号增长，超长名称自然折行，整链由 cs-scroll 横向滚动。 */
 .cs-node {
-  flex: none; width: 158px; padding: 5px 8px 6px; cursor: pointer; user-select: none;
+  flex: none; width: max(158px, calc(13 * var(--fs-3))); padding: 5px 8px 6px; cursor: pointer; user-select: none;
   background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-box, 3px);
 }
 .cs-node:hover { border-color: var(--border-strong); }
@@ -260,13 +261,16 @@ const hopBot = (i) => {
 .cs-badge { font-size: var(--fs-1); line-height: 1.5; padding: 0 4px; border-radius: var(--r-ctl); white-space: nowrap; }
 .cs-badge.bg-accent { background: var(--sel-fill); color: var(--sel-on); }
 .cs-badge.bg-out { background: transparent; color: var(--text-muted); border: 1px solid var(--border-strong); }
-/* 名字最多折两行（超长再省略）：整名比「一行齐平」重要 */
 .cs-n-name {
-  font-size: var(--fs-5); font-weight: 500; color: var(--text); margin-top: 1px; line-height: 1.25;
-  overflow: hidden; word-break: break-word;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  font-size: var(--fs-5); font-weight: 500; color: var(--text); margin: 1px 0 2px; line-height: 1.25;
+  overflow-wrap: anywhere; white-space: normal;
 }
-.cs-n-sum { font-size: var(--fs-3); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cs-n-sum {
+  display: flex; justify-content: space-between; flex-wrap: wrap; column-gap: 5px;
+  font-size: var(--fs-3); color: var(--text-muted); font-variant-numeric: tabular-nums;
+  white-space: normal; overflow-wrap: anywhere; line-height: 1.35;
+}
+.cs-n-sum span + span { color: var(--text); }
 
 /* 透明星的转发器占用条：细带 + 读数，两行（功率 / 带宽）。数轴恒为 0–100%，超发铺满转红——
    条只是把数画出来，判定仍交给读数本身（纯数字口径）。 */
@@ -280,14 +284,14 @@ const hopBot = (i) => {
 .cs-occ-v.over { color: var(--danger); font-weight: 600; }
 .cs-occ-v em { font-style: normal; color: var(--text-muted); margin-left: 1px; }
 
-/* hop 连线：线与箭头走 --cs-wire，深色主题下 --border-strong 只有 1.6:1，
+/* 链路段：线与箭头走 --cs-wire，深色主题下 --border-strong 只有 1.6:1，
    而这根线是「信号往哪儿流」的唯一视觉线索，不能退成分隔线的分量 */
-.cs-hop { flex: 1 1 96px; min-width: 96px; display: flex; flex-direction: column; justify-content: center; cursor: pointer; padding: 0 2px; }
-/* 选中跳与选中节点同一机位色；箭头是 0×0 的边框三角，只染左边框（背景色画不出来） */
+.cs-hop { flex: 1 1 96px; min-width: max-content; display: flex; flex-direction: column; justify-content: center; cursor: pointer; padding: 0 2px; }
+/* 选中段与选中节点同一机位色；箭头是 0×0 的边框三角，只染左边框（背景色画不出来） */
 .cs-hop.on .cs-h-wire { background: var(--accent-ui); }
 .cs-hop.on .cs-h-arrow { border-left-color: var(--accent-ui); }
 .cs-hop.on .cs-h-top { color: var(--text); }
-/* 悬停未选中的跳：读数与连线各加深一档，示意整段都是可点的命中区 */
+/* 悬停未选中的段：读数与连线各加深一档，示意整段都是可点的命中区 */
 .cs-hop:hover:not(.on) .cs-h-top { color: var(--text); }
 .cs-hop:hover:not(.on) .cs-h-wire { background: color-mix(in srgb, var(--text) 78%, var(--bg)); }
 .cs-hop:hover:not(.on) .cs-h-arrow { border-left-color: color-mix(in srgb, var(--text) 78%, var(--bg)); }
@@ -305,9 +309,9 @@ const hopBot = (i) => {
 .cs-h-bot { text-align: center; font-size: var(--fs-2); color: var(--text); font-variant-numeric: tabular-nums; min-height: 15px; }
 .cs-h-bot i { font-style: normal; font-size: var(--fs-1); color: var(--text-faint); margin-left: 2px; }
 
-/* ② 段标尺 */
+/* ② 跳标尺 */
 .cs-ruler { display: flex; align-items: stretch; gap: 3px; margin-top: 6px; min-width: min-content; }
-/* ★ min-width 取 max-content：段宽本按跳数分（flex 比例），一跳的段分不到几个像素，
+/* ★ min-width 取 max-content：每跳宽度按段数分（flex 比例），只有一段的跳分不到几个像素，
    体制名先被挤成「2…」——读数卡上的数被裁掉就等于没有。下界钉在内容宽后，多出来的
    空间照旧按比例分，与上方链路行仍近似对齐；实在放不下就整条标尺随 .cs-scroll 横滚。 */
 .cs-band {
@@ -316,12 +320,11 @@ const hopBot = (i) => {
 }
 .cs-band.weak { border: 2px solid var(--accent); padding: 1.5px 5.5px; }
 .cs-b-n { font-size: var(--fs-2); color: var(--text-muted); }
-/* 段号与「段」字拆成两个节点：界面翻译按整串查表，「段 1」这种带数字的串没法进词典
+/* 跳号与「跳」字拆成两个节点：界面翻译按整串查表，「跳 1」这种带数字的串没法进词典
    （只靠一个汉字打头的模式会命中一大片，见 test/uiDict.test.mjs 的「锚定过弱」）。 */
 .cs-b-i { font-style: normal; margin-left: 3px; font-variant-numeric: tabular-nums; }
-/* 段的载波体制名：段与段之间可换（再生节点重新调制），故名字挂在段上 */
-/* 体制名上界给到 210px：「155.520 Mbps · 16APSK 5/6」这种整名在 130px 下要掉尾巴 */
-.cs-b-c { font-size: var(--fs-2); color: var(--text-muted); max-width: 210px; overflow: hidden; text-overflow: ellipsis; }
+/* 每跳的载波体制名：再生节点可重新调制 */
+.cs-b-c { font-size: var(--fs-2); color: var(--text-muted); white-space: nowrap; }
 .cs-b-v, .cs-b-m { font-size: var(--fs-3); font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
 .cs-b-m.bad { color: var(--danger); }
 .cs-b-v i, .cs-b-m i { font-style: normal; font-size: var(--fs-1); font-weight: 400; color: var(--text-faint); margin-left: 1px; }

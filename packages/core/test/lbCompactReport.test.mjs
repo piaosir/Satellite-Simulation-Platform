@@ -171,7 +171,7 @@ const resultSheet = async (bytes, name, tables) => {
   assert.equal(ws.columns.length, columns, 'Size the sheet to the widest table without reserving blank link columns')
   assert.equal(ws.columnCount, columns)
   ws.columns.forEach((column, i) => {
-    const max = i === 0 ? 28 : name === 'SLA_result' && i === 1 ? 8.875 : 14
+    const max = i === 0 ? 28 : name === 'SLA_result' && i === 1 ? 13 : 14
     assert.ok(column.width > 0 && column.width <= max, name + ' column ' + column.letter + ' width ' + column.width)
   })
   assert.equal(ws.pageSetup.printArea, 'A1:' + ws.getColumn(ws.columnCount).letter + ws.rowCount)
@@ -199,7 +199,7 @@ const resultSheet = async (bytes, name, tables) => {
   })) }
   const ws = await resultSheet(await buildSlaWorkbook(mixed), 'SLA_result', buildCompactReport(mixed).tables)
   assert.deepEqual(ws.getRow(6).values.slice(3), ['#11', '#12'])
-  assert.deepEqual(ws.getRow(7).values.slice(1), ['指标', '单位', '站 0 → B', '站 1 → B'])
+  assert.deepEqual(ws.getRow(7).values.slice(1), ['指标', '量纲', '站 0 → B', '站 1 → B'])
   assert.deepEqual(ws.getRow(8).values.slice(1), ['系统可用度', '%', 0, 99.95])
   assert.equal(ws.getCell('C8').numFmt, '0.000')
   assert.deepEqual(ws.getRows(9, 2).map(r => r.values.slice(1)), [['时延 P95', 'ms', 12, 12], ['时延 P95', 'ms', 15, 15]])

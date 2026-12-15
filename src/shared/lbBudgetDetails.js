@@ -1,4 +1,4 @@
-// 预算行只做编排与显示精度选择。单位转换、工况及统计均来自 buildDetailedSegments。
+// 只编排预算快照和可选的轨道快照。工况、门限及统计来自 buildDetailedSegments。
 import { waterfallHeads } from './lbWaterfallTsv.js'
 import { lbDocT } from './lbDocI18n.js'
 
@@ -8,6 +8,18 @@ const blank = { text: '', title: '' }
 const overuse = new Set(['powerUsageRatio', 'bandwidthUsageRatio', 'uplinkPowerRatioResult', 'downlinkPowerRatioResult'])
 const count = new Set(['powerCarrierLimit', 'bandwidthCarrierLimit', 'maxCarrierCount'])
 const margin = new Set(['balanceMargin', 'linkmargin', 'e2eMarginResult', 'ituPfdMarginResult', 'weatherMargin'])
+
+function highlight(r, index, n) {
+  // 中文字段键不随显示语言变化。可容纳载波数在部分快照中只有 num。
+  if (r.labelZh === '可容纳同类载波数') return (n ?? r.num) === 0
+  if (!Number.isFinite(n)) return false
+  if (overuse.has(r.id) || r.labelZh === '转发器功率占比' || r.labelZh === '转发器带宽占比') return n > 100
+  if (count.has(r.id)) return n === 0
+  if (r.segNo != null) return index === 2 && n < -1e-10
+  // 工况差值为负不等于余量为负。
+  return index !== 2 && n < -1e-10 &&
+    (margin.has(r.id) || r.labelZh === '跳余量' || /^hop\d+\.ituPfd.*MarginResult$/.test(r.id))
+}
 
 function cell(r, index, digits, signed = false) {
   if (!r) return blank
@@ -20,8 +32,7 @@ function cell(r, index, digits, signed = false) {
     if (signed && Number(text) > 0) text = '+' + text
   }
   if (text === '' || text == null || text === '-') text = '—'
-  const bad = present && (overuse.has(r.id) && n > 100 || count.has(r.id) && n === 0 ||
-    (margin.has(r.id) && index !== 2 || r.segNo != null && index === 2) && n < -1e-10)
+  const bad = highlight(r, index, n)
   return { text, title: [r.label, present ? n : text, r.colUnits?.[index] || r.unit].filter(v => v !== '' && v != null).join(' '), bad }
 }
 
@@ -41,7 +52,113 @@ function pairs(title, left, right, meta, no) {
   return { title, halves: [a, b], meta, no }
 }
 
-export function budgetLayout(segments, lang = 'zh', orbitType = 'GEO') {
+// 新增字段按快照顺序保留在首尾两组之间。
+function orderFields(fields, first, last = []) {
+  return [...first, ...[...fields].filter(k => !first.includes(k) && !last.includes(k)), ...last]
+}
+// 每张表独立按跳号、段号或转发器号建列。段号可能不连续，且各列的可用字段不同。
+// groupOf 的 labelZh 不受界面语言和单位换档影响，后补的 hopN.* 行用字段键对齐。
+const chainField = r => r.labelZh || r.id.replace(/^hop\d+\./, '')
+function chainTable(source, title, include = () => true, firstKeys = [], lastKeys = []) {
+  if (!source) return null
+  const groups = new Map(), fields = new Map()
+  for (const r of source.rows) {
+    if (r.kind === 'shead') {
+      groups.set(r.groupNo, r.label)
+      continue
+    }
+    const key = chainField(r)
+    if (!include(key, r)) continue
+    if (!fields.has(key)) fields.set(key, new Map())
+    fields.get(key).set(r.groupNo, r)
+  }
+  const cols = [...groups.keys()].filter(no => [...fields.values()].some(field => field.has(no)))
+  if (!cols.length) cols.push(undefined) // 同体制射频链共用一份载波参数，没有分组头。
+  const body = []
+  for (const key of orderFields(fields.keys(), firstKeys, lastKeys)) {
+    const field = fields.get(key)
+    if (!field) continue
+    const first = field.values().next().value
+    const mixed = new Set([...field.values()].map(unit)).size > 1
+    const cells = cols.map(no => {
+      const r = field.get(no)
+      if (!r) return { text: '—' }
+      const c = cell(r, 0)
+      if (mixed && finiteCell(c) && unit(r)) c.text += ' ' + unit(r)
+      return { ...c, id: r.id }
+    })
+    const strong = ['总路径损耗', '本段 C/(N+I)', '可容纳同类载波数', '跳余量', '工作点 G/T'].includes(key)
+    const label = key === '功放输出功率(W)' ? first.label.replace(/\s*\((m?W|kW)\)$/, '') : first.label
+    body.push(row(label, cells, mixed ? '' : unit(first), strong, first.id))
+  }
+  const full = cols.map(no => groups.get(no)).filter(Boolean)
+  // 保留方向和真实序号，完整的站星名称由悬停、逐跳汇总和级联主表给出。
+  if (full.length < 2) return table(title || source.title, body, [], full[0] || '', source.no)
+  const heads = full.map(h => source.id === 'transponder' ? h : h.split(/：|: /, 1)[0])
+  return { ...table(title || source.title, body, heads, '', source.no), grouped: true, headTitles: full }
+}
+
+function chainLayout(byId, t, availability, head, common, add) {
+  const perf = byId.get('performance')
+  const stats = new Map(perf?.rows.map(r => [r.id, r]))
+  const timing = new Set(['systemAvailabilityResult', 'interruptionMinutes', 'interruptionHours', 'propDelayResult', 'procDelayResult', 'e2eDelayResult', 'estimatedRTT'])
+  const counts = ['#节点数', '#跳数', '#段数']
+  const meta = counts.map(id => stats.get(id)).filter(Boolean).map(r => r.label + ' ' + r.up).join('　·　')
+  const perfRow = r => {
+    const label = r.id === 'thresholdCN' ? t('最小余量跳门限 C/N', 'C/N threshold at minimum margin') : r.label
+    return row(label, [cell(r, 0)], unit(r), ['e2eMarginResult', 'e2eDelayResult', 'systemAvailabilityResult'].includes(r.id), r.id)
+  }
+  if (perf) {
+    const order = ['#最弱跳', 'weakestReceived', 'thresholdCN', 'weakestDemodLoss', 'weakestThreshold', 'e2eBerResult']
+    const primary = orderFields(stats.keys(), order, ['e2eMarginResult'])
+      .filter(id => stats.has(id) && !counts.includes(id) && !timing.has(id)).map(id => stats.get(id))
+    head.push(table(perf.title, primary.map(perfRow), [], meta, perf.no),
+      table(availability, perf.rows.filter(r => timing.has(r.id)).map(perfRow)))
+  }
+
+  // 有效门限已经包含实现损失。跳余量直接取计算快照，不用已舍入的显示值反算。
+  const sg = byId.get('segments')
+  if (sg?.rows.length) {
+    const mixed = new Set(sg.rows.map(r => !!r.laser)).size > 1
+    const quantity = r => r.laser ? 'P_rx' : 'C/(N+I)'
+    const receivedHead = t('实收', 'Received') + (mixed ? '' : ' ' + quantity(sg.rows[0]))
+    const summary = table(sg.title, sg.rows.map(r => {
+      const received = [0, 1].map(i => {
+        const c = cell(r, i)
+        if (finiteCell(c)) c.text += ' ' + (r.colUnits?.[i] || r.unit)
+        return c
+      })
+      const loss = { text: Number.isFinite(r.implLoss) ? r.implLoss.toFixed(2) : '—' }
+      const label = r.label + (mixed ? '　' + quantity(r) : '')
+      return row(label, [...received, loss, { ...cell(r, 2), emphasis: true }], '', false, r.id)
+    }), [receivedHead, t('有效门限', 'Effective threshold'), t('实现损失 (dB)', 'Impl. loss (dB)'), t('跳余量 (dB)', 'Margin (dB)')], '', sg.no)
+    if (summary) common.push({ ...summary, wide: true })
+  }
+  const geometry = byId.get('geometry')
+  const txp = chainTable(byId.get('transponder'))
+  const carrier = chainTable(byId.get('carrier'))
+  const demod = chainTable(byId.get('demod'))
+  const rf = chainTable(byId.get('rfchain'))
+  const position = ['频率', '星地距离', '星间距离', '对卫星仰角', '链路时延(单程·分段)', '自由空间损耗']
+  const basics = [...position, '总大气衰减', '总路径损耗', '载波 EIRP', '到达端通量密度', '入射光功率通量密度',
+    '本段 C/N（热噪声）', '本段 C/(N+I)']
+  const withInterference = new Set(geometry?.rows.filter(r => r.labelZh === '本段 C/(N+I)').map(r => r.groupNo))
+  const overview = (key, r) => basics.includes(key) && !(key === '本段 C/N（热噪声）' && withInterference.has(r.groupNo))
+  common.push(chainTable(geometry, t('逐段关键参数', 'Segment overview'), overview, basics), txp || carrier || demod)
+  // 互补筛选保证新增的逐段字段仍能在明细找到。
+  const path = [...position, '晴空气体吸收', '氧气吸收衰减', '水汽吸收衰减', '大气气体吸收衰减',
+    '降雨衰减', '云雾衰减', '对流层闪烁衰落深度', '其他路径损耗', '总大气衰减', '总路径损耗']
+  const reception = ['载波 EIRP', '载波占用带宽', '发射端功率谱密度', '自由空间到达 PFD', '到达通量密度（晴天）',
+    '到达端通量密度', '自由空间光功率通量密度', '入射光功率通量密度']
+  const ratios = ['本段 C/N（热噪声）', '本段 C/I', '本段 C/(N+I)']
+  add('carrier', carrier ? t('载波与解调', 'Carrier & demodulation') : t('逐跳解调', 'Demodulation'), [carrier], [demod])
+  add('propagation', t('传播与接收', 'Propagation & Rx'),
+    [chainTable(geometry, t('几何与传播损耗', 'Geometry & path loss'), key => path.includes(key), path)],
+    [chainTable(geometry, t('功率、通量与接收', 'Power, flux & reception'), key => !path.includes(key), reception, ratios)])
+  add('power', rf && txp ? t('收发与转发器', 'RF & transponders') : (rf || txp)?.title, [rf], [txp])
+}
+
+export function budgetLayout(segments, lang = 'zh', orbitType = 'GEO', orbit = []) {
   const t = (zh, en) => lang === 'en' ? en : zh
   const heading = lbDocT(lang)
   const byId = new Map(segments.map(s => [s.id, s]))
@@ -80,14 +197,14 @@ export function budgetLayout(segments, lang = 'zh', orbitType = 'GEO') {
     }
     return row(label, [x, y], ua || ub, strong, a || b)
   }
-  const original = (id, list = rows(id), title, prefix = true) => {
-    const s = byId.get(id)
+  const asTable = (s, list = s?.rows, title, prefix = true) => {
     if (!s) return null
     return table(title || s.title, list.map(r => ({
-      ...row(r.label, columns.slice(0, s.cols).map((_, i) => cell(r, i)), r.unit, false, r.id),
-      section: r.kind === 'shead' || r.kind === 'head'
-    })), waterfallHeads(s).map(heading), '', prefix && s.no)
+      ...row(r.label, columns.slice(0, s.cols).map((_, i) => cell(r, i)), unit(r), false, r.id),
+      section: r.kind === 'shead' || r.kind === 'head', title: r.title, timestamp: r.timestamp
+    })), waterfallHeads(s).map(heading), s.meta || '', prefix && s.no)
   }
+  const original = (id, ...args) => asTable(byId.get(id), ...args)
   const ud = [t('上行', 'Uplink'), t('下行', 'Downlink')]
   const tabs = [{ id: 'common', label: t('常用', 'Common') }]
   const pages = {}
@@ -97,7 +214,34 @@ export function budgetLayout(segments, lang = 'zh', orbitType = 'GEO') {
     tabs.push({ id, label })
     pages[id] = groups
   }
+  const intersat = type === 'isl' || type === 'laser'
   const availability = t('可用度与时延', 'Availability & delay')
+  const head = [], common = []
+  const finish = () => ({ head: head.filter(Boolean), common: common.filter(Boolean), pages, tabs, type })
+  if (type === 'chain') {
+    chainLayout(byId, t, availability, head, common, add)
+    return finish()
+  }
+  const ngso = orbitType === 'NGSO'
+  const orbitFields = new Set(orbit.flat().flatMap(s => s.rows.map(r => r.id)))
+  if (orbit.length) {
+    const groups = orbit.map(group => group.map(s => {
+      const block = asTable(s)
+      // 上、下行传播时延按方向并列。RTT 属于整条链路，沿用预算快照的值。
+      if (block && (ngso || ground)) {
+        const extra = ngso && s.id === 'orbitStation' ? dual('linkDelayUpResult', null, null)
+          : s.id === (ngso ? 'orbitMotion' : 'orbitStation') ? one('estimatedRTT', null, null) : null
+        if (extra) {
+          block.rows.push(extra)
+          orbitFields.add(extra.id)
+        }
+      }
+      return block && { ...block, id: s.id, refMs: s.refMs, tzLabel: s.tzLabel, locate: s.locate }
+    }))
+    // 多选图表模式传入的是原始瀑布段，未必带 performance.linkType。
+    const isl = intersat || orbit.flat().some(s => s.id === 'orbitRange')
+    add('orbit', isl ? t('星间几何', 'ISL geometry') : t('卫星几何', 'Satellite geometry'), ...groups)
+  }
   const delay = one('linkDelayResult', t('单程传播', 'One way'), 2, 0, true)
   const rtt = one('estimatedRTT', t('估算 RTT', 'Est. RTT'))
   const single = !!get('visibilityPct')
@@ -112,7 +256,7 @@ export function budgetLayout(segments, lang = 'zh', orbitType = 'GEO') {
   const carrierName = t('载波与调制参数', 'Carrier & modulation')
   const geoName = t('几何与天线', 'Geometry & antenna')
   const powerName = t('功率与通量', 'Power & flux')
-  const carrierTab = t('载波与几何', 'Carrier & geometry')
+  const carrierTab = pages.orbit ? t('载波与天线', 'Carrier & antenna') : t('载波与几何', 'Carrier & geometry')
   const rxName = t('接收机输入', 'Receiver input')
   const opThreshold = [t('工作点', 'Operating'), t('门限', 'Threshold')]
   const mode = perf?.solveMode
@@ -134,41 +278,6 @@ export function budgetLayout(segments, lang = 'zh', orbitType = 'GEO') {
       [given && !get('targetMargin') ? blank : v('linkmargin', ground ? 4 : 2), given && !get('targetMargin') ? v('linkmargin') : blank], 'dB', true, 'linkmargin')
   ]
   const performance = table(ground ? t((down ? '下行' : '上行') + '性能与余量', (down ? 'Downlink' : 'Uplink') + ' performance') : performanceName, perfRows, opThreshold, '', no('performance'))
-  const head = [], common = []
-  const finish = () => ({ head: head.filter(Boolean), common: common.filter(Boolean), pages, tabs, type })
-  if (type === 'chain') {
-    const timing = new Set(['systemAvailabilityResult', 'interruptionMinutes', 'interruptionHours', 'propDelayResult', 'procDelayResult', 'e2eDelayResult', 'estimatedRTT'])
-    head.push(original('performance', rows('performance').filter(r => !timing.has(r.id))),
-      original('performance', rows('performance').filter(r => timing.has(r.id)), availability, false))
-    // 激光的实收和有效门限为 dBm，射频为 dB。两个差值列均用 dB。
-    const sg = byId.get('segments')
-    const summary = sg && table(sg.title, sg.rows.map(r => {
-      const received = [0, 1].map(i => {
-        const value = cell(r, i)
-        return finiteCell(value) ? { ...value, text: value.text + ' ' + (r.colUnits?.[i] || r.unit) } : value
-      })
-      const loss = { text: Number.isFinite(r.implLoss) ? r.implLoss.toFixed(2) : '—' }
-      return row(r.label, [...received, loss, cell(r, 2)], '', false, r.id)
-    }), [t('实收', 'Received'), t('有效门限', 'Effective threshold'), t('实现损失 (dB)', 'Loss (dB)'), t('段余量 (dB)', 'Margin (dB)')], '', sg.no)
-    if (summary) common.push({ ...summary, wide: true })
-    common.push(original('transponder'))
-    add('carrier', carrierTab, [original('carrier')], [original('geometry')])
-    add('power', t('收发与转发器', 'RF & transponders'), [original('rfchain')], [original('transponder')])
-    add('path', t('逐段解调', 'Demodulation'), [original('demod')], [original('performance')])
-    return finish()
-  }
-  if (type === 'laser' || type === 'isl') {
-    const laser = type === 'laser'
-    const timers = new Set(['islVisibleFracResult', 'systemAvailabilityResult', 'interruptionMinutes', 'interruptionHours', 'estimatedRTT'])
-    head.push(laser ? original('performance', rows('performance').filter(r => !timers.has(r.id))) : performance,
-      table(availability, [one('islVisibleFracResult', null, 5), annual, outage, one('islDelayResult', t('单程传播', 'One way'), 3) || delay, rtt]))
-    common.push(original('carrier'), original('geometry'), original('resources'))
-    if (!laser) common.push(original('performance', rows('performance').filter(r => /isl.*(Thermal|CI|IN|Loss)/.test(r.id)), t('噪声与干扰', 'Noise & interference')))
-    add('carrier', laser ? t('光学与几何', 'Optics & geometry') : carrierTab, [original('carrier')], [original('geometry')])
-    add('power', laser ? t('光功率与通量', 'Optical power & flux') : powerName, [original('performance')], [original('resources')])
-    return finish()
-  }
-  head.push(performance)
   const fixed = t('固定 EIRP、C/I', 'Fixed EIRP, C/I')
   const weatherName = t('工况对照', 'Weather comparison')
   const modulation = text('modulationResult', null)
@@ -191,6 +300,31 @@ export function budgetLayout(segments, lang = 'zh', orbitType = 'GEO') {
     ntn ? [alloc, bw, one('phyScsResult', null, null), one('phyMcsResult', null, null) || one('phyMcsEnResult', null, null), one('phyTbsResult', null, null), efficiency]
       : ground ? [alloc, bw, factor] : [alloc, bw, one('PowerBWResult', t('功率等效带宽', 'PEB')), factor, one('netBitsPerSymbol', t('净比特/符号', 'Net bits/sym'), 4), efficiency],
     carrierMeta, no('carrier'))
+  const outsideOrbit = id => rows(id).filter(r => !orbitFields.has(r.id))
+  if (intersat) {
+    const laser = type === 'laser'
+    const timers = new Set(['islVisibleFracResult', 'systemAvailabilityResult', 'interruptionMinutes', 'interruptionHours', 'estimatedRTT'])
+    const signal = rows('performance').filter(r => !timers.has(r.id))
+    head.push(laser ? original('performance', signal) : performance,
+      table(availability, [one('islVisibleFracResult', null, 5), annual, outage, one('islDelayResult', t('单程传播', 'One way'), 3) || delay, rtt]))
+    const path = original('geometry', outsideOrbit('geometry'), pages.orbit ? t('链路参数', 'Link parameters') : undefined)
+    if (laser) {
+      common.push(original('carrier'), original('geometry'))
+      add('carrier', t('光学终端与功率', 'Optical terminals & power'), [original('carrier')], [path, original('performance')])
+    } else {
+      const geometry = pairs(byId.get('geometry')?.title,
+        [one('islRfDistResult', null, null), one('islTxAltResult'), one('islRxAltResult'), one('islCentralAngleResult')],
+        [one('islDelayResult', null, 3) || delay, one('islGrazAltResult'), one('islRangeRateResult', null, 4), one('islDopplerResult', null, 3)],
+        text('islRfFreqResult', null, 0, true), no('geometry'))
+      const noiseIds = new Set(['islPerHopThermalCNResult', 'islCIResult', 'islIN', 'islInterferenceLossResult'])
+      const noise = original('performance', signal.filter(r => noiseIds.has(r.id)), t('噪声与干扰', 'Noise & interference'))
+      common.push(carrier, original('resources'), geometry, noise)
+      add('carrier', t('载波与收发', 'Carrier & terminals'), [original('carrier'), path, noise],
+        [original('resources'), original('performance', rows('performance').filter(r => !noiseIds.has(r.id)))])
+    }
+    return finish()
+  }
+  head.push(performance)
   const receiver = table(rxName, [
     one('appliedGTResult', t('工作点 G/T', 'Operating G/T')),
     one('appliedNoiseTempKResult', t('工作点系统噪声温度', 'System temperature')),
@@ -203,7 +337,7 @@ export function budgetLayout(segments, lang = 'zh', orbitType = 'GEO') {
     const key = r.id === 'ituPfdMarginResult'
     return row(r.label, [cell(r, 0, r.id === 'ituPfdRefBandwidth' ? null : 2, key)], unit(r), key, r.id)
   }), [], join(t('单载波', 'Per carrier'), text('ituPfdRowResult', null)))
-  const geometry = original('geometry', undefined, geoName)
+  const geometry = original('geometry', outsideOrbit('geometry'), pages.orbit ? t('站址与天线', 'Site & antenna') : geoName)
   const prop = t('传播损耗', 'Propagation loss')
   const rain = new Set(['ExceedanceResult', 'RainRateResult', 'EffectiveLengthResult', 'Rain001Result'].map(id => (down ? 'downlink' : 'uplink') + id))
   const precipitation = original('propagation', rows('propagation').filter(r => rain.has(r.id)), t('降雨路径', 'Rain path'), false)
@@ -211,7 +345,7 @@ export function budgetLayout(segments, lang = 'zh', orbitType = 'GEO') {
   const weatherDelta = table(t('工况增量', 'Change from clear sky'), rows('weather').filter(r => r.id.endsWith('Cost')).map(r => one(r.id, r.label, 2, 1)), [], t('相对晴空', 'vs. clear sky'), no('weather'))
   const propagationTab = t(down || !ground ? '传播与接收' : '传播', down || !ground ? 'Propagation & Rx' : 'Propagation')
   const interferenceTab = t('干扰与极化', 'Interference & pol.')
-  const satellite = original('satellite')
+  const satellite = original('satellite', outsideOrbit('satellite'))
   const frequency = (down ? 'downlink' : 'uplink') + 'FrequencyResult'
   if (ground) {
     const dir = t(down ? '下行' : '上行', down ? 'DL ' : 'UL ')
@@ -248,7 +382,6 @@ export function budgetLayout(segments, lang = 'zh', orbitType = 'GEO') {
     return finish()
   }
 
-  const ngso = orbitType === 'NGSO'
   const ratio = one('powerBandwidthRatio', t('功带比', 'Power/BW ratio'))
   function scalar(id, label, digits, right = false, bold = false) {
     const r = one(id, label, digits)
@@ -293,7 +426,8 @@ export function budgetLayout(segments, lang = 'zh', orbitType = 'GEO') {
     dual('beamWidthResult', t('半功率波束宽度', 'HPBW'), 3), dual('txAntennaGainResult', t('天线增益', 'Gain'), 2, true)
   ], geoHeads, '', no('geometry'))
   const prediction = get('downlinkTotalAttenuationResult')
-  const applied = get('uplinkTotalAttenuationResult')
+  const applied = get('uplinkAppliedAttenuationResult') || get('uplinkTotalAttenuationResult')
+  const appliedPath = get('uplinkAppliedPathLossResult') || get('uplinkTotalPathLossResult')
   const propagation = table(prop, [
     dual('uplinkFSLResult', t('自由空间损耗', 'Free-space loss')), dual('uplinkRainRateResult', t('降雨率 R₀.₀₁', 'Rain rate R₀.₀₁')),
     dual('uplinkAtmosphericAttenuationResult', t('气体吸收', 'Gas absorption')),
@@ -301,7 +435,7 @@ export function budgetLayout(segments, lang = 'zh', orbitType = 'GEO') {
     dual('uplinkScintillationResult', t('对流层闪烁', 'Scintillation')), dual('uplinkMiscLossResult', t('其他路径损耗', 'Other path loss')),
     prediction && dual(prediction.id, t('总大气衰减（预测）', 'Atmos. (predicted)')),
     applied && dual(applied.id, t('总大气衰减（工作点）', 'Atmos. (applied)'), 2, true),
-    dual('uplinkTotalPathLossResult', get('downlinkTotalPathLossResult') ? t('总路径损耗（工作点）', 'Path loss (applied)') : undefined, 2, true)
+    appliedPath && dual(appliedPath.id, get('downlinkTotalPathLossResult') ? t('总路径损耗（工作点）', 'Path loss (applied)') : undefined, 2, true)
   ], ud, '', no('propagation'))
   const ref = text('ituPfdRefBandwidth', null, 0, true)
   const flux = table(t('功率谱与通量密度', 'PSD & flux density'), [
@@ -314,8 +448,9 @@ export function budgetLayout(segments, lang = 'zh', orbitType = 'GEO') {
   if (ngso) common.push(original('isl'), original('propagation', rows('propagation').filter(r => /StatAttenuation|StatDifference|MinAttenuation/.test(r.id)), t('总大气衰减', 'Atmospheric loss'), false))
 
   const powerBalance = table(t('功带平衡', 'Power & bandwidth balance'), [one('PowerBWResult'), alloc, ratio, balance, one('balancePower')], [], t('单载波', 'Per carrier'))
-  const control = table(t('上行功率控制', 'Uplink power control'), [upFade, upc, residual && { ...residual, strong: true }], [], '', no('weather'))
-  add('carrier', carrierTab, [original('carrier'), powerBalance], [geometry, control])
+  const control = table(t('上行功率控制', 'Uplink power control'), [upFade, upc, one('appliedUpcResult'), residual && { ...residual, strong: true }], [], '', no('weather'))
+  const separateOrbit = ngso && pages.orbit
+  add('carrier', carrierTab, [original('carrier'), !separateOrbit && powerBalance], [geometry, control])
   add('propagation', propagationTab, [loss, precipitation], [original('noise'), weatherDelta, original('isl')])
   const thermal = table(t('噪声与干扰', 'Noise & interference'), [
     compare('uplinkThermalCN', 'downlinkThermalCN', t('热噪声 C/N', 'Thermal C/N')), compare('uplinkInterferenceCN', 'downlinkInterferenceCN', t('等效 C/I', 'Equiv. C/I')),
@@ -330,12 +465,16 @@ export function budgetLayout(segments, lang = 'zh', orbitType = 'GEO') {
     compare('xpolUplinkCN0Result', 'xpolDownlinkCN0Result', t('交叉极化 XPI C/I₀', 'XPI C/I₀')),
     compare('hpaIntermodCN0Result', 'xpdrIntermodCN0Result', t('互调 IM C/I₀', 'IM C/I₀'))
   ], ud, t('转发器参考', 'Transponder ref.'), no('interference'))
+  const estimated = [get('uplinkRainXPDResult'), get('downlinkRainXPDResult')].some(r => /估算|estimated/i.test(r?.label))
   const pol = table(t('极化', 'Polarization'), [dual('uplinkPolarizationResult', null, null), dual('uplinkTiltResult', t('极化倾角', 'Tilt')),
-    compare('uplinkRainXPDResult', 'downlinkRainXPDResult', t('雨致 XPD（预测）', 'Predicted rain XPD')),
+    compare('uplinkRainXPDResult', 'downlinkRainXPDResult', estimated
+      ? t('雨致 XPD（含估算）', 'Rain XPD (includes estimates)') : t('雨致 XPD（预测）', 'Predicted rain XPD')),
+    compare('appliedUplinkRainXpd', 'appliedDownlinkRainXpd', t('XPD（工作点）', 'Applied XPD')),
+    compare('wetXpolUplinkFactorResult', 'wetXpolDownlinkFactorResult', t('有效 XPI（预测）', 'Predicted effective XPI')),
     compare('effectiveXpolUplinkFactorResult', 'effectiveXpolDownlinkFactorResult', t('有效 XPI（工作点）', 'Effective XPI'))], ud)
   const appliedDown = table(t('下行传播与接收', 'Downlink propagation & Rx'), [
     prediction && row(t('总大气衰减', 'Atmospheric loss'), [cell(prediction, 1, 2), cell(applied, 1, 2)], 'dB'),
-    get('downlinkTotalPathLossResult') && row(t('总路径损耗', 'Path loss'), [v('downlinkTotalPathLossResult', 2, 1), v('uplinkTotalPathLossResult', 2, 1)], 'dB'),
+    get('downlinkTotalPathLossResult') && row(t('总路径损耗', 'Path loss'), [v('downlinkTotalPathLossResult', 2, 1), v(appliedPath?.id, 2, 1)], 'dB'),
     compare('gOverTdegradationResult', 'appliedGtLossResult', t('接收 G/T 劣化', 'G/T degradation')),
     compare('wetGTResult', 'appliedGTResult', t('接收 G/T', 'Receiver G/T')),
     compare('wetSystemNoiseTempKResult', 'appliedNoiseTempKResult', t('系统噪声温度', 'System temperature')),
@@ -355,7 +494,7 @@ export function budgetLayout(segments, lang = 'zh', orbitType = 'GEO') {
     powerRow('selectedPowerResult', 'selectedPowerWResult', t('工作输出', 'HPA output'))
   ], [t('电平', 'Level') + (uniform ? ' / ' + [...levels][0] : ''),
     t('功率', 'Power') + (uniform ? ' / ' + [...watts][0] : '')])
-  add('power', powerName, [satellite, powers], [original('psd'), pfd, receiver])
+  add('power', powerName, [satellite, powers, separateOrbit && powerBalance], [original('psd'), pfd, receiver])
   return finish()
 }
 
@@ -386,10 +525,14 @@ const aliases = [
   [/工作点|applied|operating/i, '工作点 operating'],
   [/干扰|interference/i, '干扰 interference']
 ]
-export function budgetIndex(segments, lang) {
+export function budgetIndex(segments, lang, orbit = []) {
   const t = lbDocT(lang)
   const index = []
-  for (const s of segments) {
+  const geometry = orbit.flat()
+  const geometryNames = geometry.some(s => s.id === 'orbitRange') ? ['星间几何', 'ISL geometry'] : ['卫星几何', 'Satellite geometry']
+  const originals = new Map()
+  for (const s of [...segments, ...geometry]) {
+    const extraGeometry = geometry.includes(s)
     const heads = waterfallHeads(s).map(t)
     const source = (s.no ? '§' + s.no + ' ' : '') + s.title
     let section = ''
@@ -399,14 +542,22 @@ export function budgetIndex(segments, lang) {
       const names = [r.key, r.label, r.labelEn].filter(Boolean).join(' ')
       const extra = aliases.filter(([re]) => re.test(names + ' ' + r.id)).map(([, a]) => a)
       const keys = [names, ...extra, section, s.title, s.titleZh, s.titleEn, ...heads].map(normalize)
+      if (extraGeometry) {
+        keys.push(...geometryNames.map(normalize))
+        // 与预算重复的量只追加查找别名，保留原表编号和列义。
+        const existing = originals.get(r.id)
+        if (existing) { existing.keys.push(...keys); continue }
+      }
+      const u = unit(r) || (r.timestamp && s.tzLabel) || ''
       const values = columns.slice(0, s.cols).map((name, i) => ({
-        ...cell(r, i), head: heads[i], unit: r.colUnits?.[i] || r.unit, empty: r[name] == null || r[name] === ''
+        ...cell(r, i), head: heads[i], unit: r.colUnits?.[i] || u, empty: r[name] == null || r[name] === ''
       }))
       const location = [s.no && '§' + s.no, s.title.replace(/[（(].*$/, '').trim(), section].filter(Boolean).join(' ')
       index.push({
-        keys, id: r.id, label: r.label, source, location, values, unit: unit(r), gt: /g\/t|gOverT/i.test(names),
+        keys, id: r.id, label: r.label, source, location, values, unit: u, gt: /g\/t|gOverT/i.test(names),
         directional: s.cols === 2 && !s.heads?.length
       })
+      if (geometry.length && !extraGeometry && s.role !== 'cascade') originals.set(r.id, index.at(-1))
     }
   }
   return index
@@ -424,7 +575,10 @@ export function searchRows(hits, lang) {
   const down = hits.find(r => r.id === 'downlinkRainXPDResult')
   if (!up || !down || up.source !== down.source || up.unit !== down.unit) return hits
   const t = lbDocT(lang)
-  const pair = { ...up, label: lang === 'en' ? 'Predicted rain XPD' : '雨致 XPD（预测）',
+  const estimated = [up, down].some(r => /估算|estimated/i.test(r.label))
+  const pair = { ...up, label: estimated
+    ? (lang === 'en' ? 'Rain XPD (includes estimates)' : '雨致 XPD（含估算）')
+    : (lang === 'en' ? 'Predicted rain XPD' : '雨致 XPD（预测）'),
     directional: true, values: [{ ...up.values[0], head: t('上行') }, { ...down.values[0], head: t('下行') }] }
   return hits.filter(r => r !== down).map(r => {
     if (r === up) return pair

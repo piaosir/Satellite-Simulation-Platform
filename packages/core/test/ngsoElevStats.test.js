@@ -160,6 +160,15 @@ for (const c of S8CASES) {
 
 // ───────────────────────── ③ calculateRainAttenuation 接线 ─────────────────────────
 console.log('\n-- ③ 雨衰计算器 NGSO 统计口径接线 --');
+{
+  const q = {latDeg:0,altKm:550,inclDeg:0,minElevDeg:89.99};
+  const zen = stats.circularElevDistribution(q);
+  ok('近天顶门限不改写为 89°',zen.minElevDeg===89.99 && zen.bins.length===1 && zen.bins[0].elDeg>89.99);
+  for (const bad of [{inclDeg:null},{inclDeg:''},{latDeg:null},{minElevDeg:-1},{minElevDeg:91},{binDeg:Infinity}])
+    ok('缺测和超域几何量拒绝进入分布 '+JSON.stringify(bad),stats.circularElevDistribution({...q,...bad}).error===true);
+  const missing = stats.solveP618S8({bins:zen.bins,p:.1,minElevDeg:q.minElevDeg,attenAt:(el,p)=>el===q.minElevDeg?null:1/p});
+  ok('最低仰角单点缺测保留边缘分位数',missing.atten>0 && missing.attenAtMinElev===null && missing.elevEq===null);
+}
 const NG = {
   lat: 23.1291, lon: 113.2644, altitude: 0, freq: 14.25, pol: 'V', diameter: 1.2, efficiency: 60,
   availability: 99.9, systemNoiseTemp: 150, feederLoss: 0.2, direction: 'down',
@@ -192,13 +201,19 @@ ok('派生量同向：气体吸收更小（仰角抬高）', rn.gasAtten < old.g
 // 退化情形
 {
   const noRain = core.calculateRainAttenuation(Object.assign({}, NG, { rainRate: 0, rainRateExact: true }));
-  ok('R0.01%=0 时继续积分云、气、闪烁', !noRain.error && noRain.rainAtten === 0 && noRain.totalAtten === null && noRain.elevation === null && noRain.s8.at.lower > 0 && noRain.s8.at.unknownWeight > 0);
+  ok('R0.01%=0 时按工程尾部规则积分云、气、闪烁', !noRain.error && noRain.rainAtten === 0 &&
+    noRain.totalAtten > 0 && noRain.elevation >= NG.minElevDeg && noRain.s8.at.status === 'ok' && noRain.dnd>0);
+  for (const target of ['totalAtten','dnd']) {
+    const inv=core.solveAvailabilityForAtten({...NG,rainRate:0},noRain[target],{target});
+    approx('无雨正反算闭合 '+target,inv.availability,NG.availability,1e-8);
+  }
   // 极小但非零的降雨率：正常走求解分支，得到近零雨衰（不应报错、也不该被当成退化）
   const tiny = core.calculateRainAttenuation(Object.assign({}, NG, { rainRate: 1e-7, rainRateExact: true }));
   ok('R0.01%≈0（极小非零）→ 正常求解、雨衰近零', !tiny.error && tiny.s8.degenerate == null && tiny.rainAtten < 1e-4, tiny.message || '');
-  // 站址高于雨高（P.618-14 Step 2 判 A=0）：各仰角衰减恒 0 → 优雅退化 noatten，不报错
+  // 机高超过雨层和云顶，分层气体仅随仰角变化。
   const aloft = core.calculateRainAttenuation(Object.assign({}, NG, { altitude: 9000 }));
-  ok('站址高于雨高仍有大气衰减', !aloft.error && aloft.totalAtten === null && aloft.s8.at.lower > 0 && aloft.rainAtten === 0, aloft.message || '');
+  ok('站址高于雨高仍有气体吸收', !aloft.error && aloft.totalAtten>0 && Math.abs(aloft.totalAtten-aloft.gasAtten)<1e-9 &&
+    aloft.rainAtten === 0 && aloft.cloudAtten===0 && aloft.scintillation===0, aloft.message || '');
   const clear = core.calculateRainAttenuation(Object.assign({}, NG, { availability: 100 }));
   ok('可用度 100% → 退化标记 clearsky + 雨衰 0', !clear.error && clear.s8.degenerate === 'clearsky' && clear.rainAtten === 0);
 }

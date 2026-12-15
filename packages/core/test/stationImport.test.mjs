@@ -7,7 +7,8 @@ import { selectedSites, stationImportPlan, stationSiteGroups, stationSources } f
 import { createSiteLookup } from '../../../src/e2e/e2eSites.js'
 import { buildRainCase, defaultRow, rainFields } from '../../../src/rain/rainParams.js'
 import { buildSpec, normState } from '../../../src/suntool/sunParams.js'
-import { fillStationGeo } from '../../../src/shared/lbDefaultSite.js'
+import core from '../index.js'
+import { waitForStationGeo, fillStationGeo } from '../../../src/shared/lbDefaultSite.js'
 
 const markers = {
   points: [{ lon: '', lat: 0 }, { lon: 0, lat: 0, color: '#123456' }],
@@ -279,6 +280,29 @@ assert.equal(stations[0].altitude, '-0.04')
 await sun.applyToolContext({ sites: [station, flight[0]] })
 sun.N.clearNotice()
 assert.deepEqual(stations.map(row => row.altitude), ['-0.04', '-0.04', '1'])
+// 真实预算双站表。换站后立即开算仍需等当前站址的查图，不得把 10 km 留给地面站。
+for (const path of ['linkbudget/StationGrid.vue','ngso/StationGrid.vue']) {
+  const row = { _id:'a' }
+  const paired = await setupComponent(path, {
+    stations: [row], fields: [{key:'altitude'},{key:'rxAltitude'}],
+    autoGeo(r,skip,side) {
+      const keys = side === 'rx' ? ['rxLongitude','rxLatitude','rxRainRate','rxAltitude'] : ['longitude','latitude','rainRate','altitude']
+      fillStationGeo({linkBudget:{geoFill:async (lat,lon)=>core.geoAutoFill(lat,lon,'km')}},r,...keys,skip)
+    }
+  })
+  for (const kind of ['tx','rx']) {
+    const g = kind === 'tx' ? {kind,lon:'longitude',lat:'latitude',name:'earthStationLocation'} : {kind,lon:'rxLongitude',lat:'rxLatitude',name:'rxEarthStationLocation'}
+    const alt = kind === 'tx' ? 'altitude' : 'rxAltitude'
+    paired.writeSite(row,g,{name:'航点',lon:100,lat:10,altM:10000})
+    assert.equal(row[alt],'10')
+    paired.writeSite(row,g,{name:'北京',lon:116.4074,lat:39.9042})
+    assert.equal(row[alt],'')
+    await waitForStationGeo([row])
+    assert.equal(Number(row[alt]).toFixed(6),'0.047911')
+  }
+  assert.equal(row.altitude,row.rxAltitude)
+  assert.equal(row.rainRate,row.rxRainRate)
+}
 delete globalThis.window
 delete globalThis.localStorage
 console.log('PASS station import sources, legends, pairing and destination rows')

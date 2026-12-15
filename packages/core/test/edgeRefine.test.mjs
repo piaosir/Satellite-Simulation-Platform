@@ -478,7 +478,7 @@ const geoL = bandGeometry(fieldI, levels, true, null, null, 1, null)
 
 // ============ ⑥ 真实 GRD（本机若有） ============
 {
-  const file = 'C:/Users/85256/AppData/Roaming/satellite-sim-platform/coverage-grd-imported/CS26GT_OK1_.grd'
+  const file = (process.env.SATSIM_GRD_FIXTURES || 'C:/Users/85256/AppData/Roaming/satellite-sim-platform/coverage-grd-imported')+'/CS26GT_OK1_.grd'
   if (existsSync(file)) {
     const { parseGrd } = await import('../../../src/viz/grd/parse.js')
     const g = parseGrd(readFileSync(file, 'utf8'))

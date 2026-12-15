@@ -32,9 +32,9 @@ import { groundTrackOffset } from '../../shared/groundTrackBore.js'
 import { sourceSatellite, antennaName, satelliteAngles, performanceMetrics, visiblePerfColumns } from './perfColumns.js'
 import sat from '../constellation/satellite.js'
 import { posAt } from '../constellation/satPos.js'
-import { sampleBeamAtEcef, sampleBeamAtParam, invGridDir, perturbSpacecraft, antennaBasis, axialRatioDb, beamBasisFrom, boreSettingsAtPos, azElGround, pointRevOf, refinedPeakDb as covRefinedPeakDb } from './coverage.js'
+import { sampleBeamAtEcef, sampleBeamAtParam, invGridDir, perturbSpacecraft, antennaBasis, axialRatioDb, beamBasisFrom, boreSettingsAtPos, azElGround, pointRevOf, isAxis, refinedPeakDb as covRefinedPeakDb } from './coverage.js'
 import { losBlocked } from './shellProj.js'
-import { perfXpolDb, scalarPattern } from './usePerfTable.js'   // Xpol C/I 与对地表同一口径（极化内核，E-03）
+import { perfXpolDb, scalarPattern, timedPattern } from './usePerfTable.js'   // Xpol C/I 与对地表同一口径（极化内核，E-03）
 import { scanWindows, summarize } from './satcovScan.js'
 import { A } from '../wgs84.js'
 
@@ -176,9 +176,10 @@ export function perfGeomOf(ctx, times, env = {}) {
       const pv = posAt(srcRec, d, 0)
       if (!pv || !pv.position) return null
       const g = pvGeo(pv, sat.gstime(d))
+      if (![g.lon, g.lat, g.alt].every(Number.isFinite) || g.alt <= 0) return null
       return { satLon: g.lon, satLat: g.lat, satAlt: g.alt }
     }
-    : () => baseMeta
+    : () => (ctx.noEph || (ctx.dynamic && 'srcRec' in env) ? null : baseMeta)
   const geoAt = (rec, tMs) => {
     const d = new Date(tMs)
     const pv = posAt(rec, d, 0)
@@ -190,12 +191,16 @@ export function perfGeomOf(ctx, times, env = {}) {
   const boreRec = env.boreRec || null
   const needBore = st0.boreType === 'sat' || st0.boreType === 'satoff'
   const boreAt = (tMs) => (boreRec ? ecefAt(boreRec, tMs + (boreRec._cc ? ccOff : 0)) : null)
-  // 姿态 + 挂点：挂点轴随时刻由宿主给（与实时路 hooks.getAttAxes 同一口径，只是时刻由扫描定）；缺钩子 / 解不到 → 退天底
+  // 姿态 + 挂点：挂点轴随时刻由宿主给。老调用方完全不支持姿态时保留缺省天底约定。
   const needAtt = st0.boreType === 'att'
   const attFn = needAtt && typeof env.attAt === 'function' ? env.attAt : null
   const attAt = (tMs) => { if (!attFn) return null; try { return attFn(tMs, tMs + srcOff) } catch { return null } }
   // 某时刻的天线基底：源星走到哪 → 指向字段按各自语义重算 → 基底
-  const basisAt = (tMs, m) => beamBasisFrom(m, boreSettingsAtPos(st0, baseMeta, { lon: m.satLon, lat: m.satLat }), needBore ? boreAt(tMs) : null, needAtt ? attAt(tMs) : null)
+  const basisAt = (tMs, m) => {
+    const target = needBore ? boreAt(tMs) : null, axes = needAtt ? attAt(tMs) : null
+    if ((needBore && !isAxis(target)) || (needAtt && (attFn || env.strictPointing) && !isAxis(axes?.z))) return null
+    return beamBasisFrom(m, boreSettingsAtPos(st0, baseMeta, { lon: m.satLon, lat: m.satLat }), target, axes)
+  }
   return { ccOff, srcMetaAt, geoAt, ecefAt, basisAt }
 }
 
@@ -493,7 +498,7 @@ export function useSatPerfTable() {
     }
     // 某时刻、某目标星的完整指标（几何 + 方向图取值）。填进 row，返回胜出波束；取不到值即 null。
     function fillRow(row, basis, P, meta, want) {
-      parOpts.hNadir = meta?.satAlt ?? ctx.meta?.satAlt
+      parOpts.hNadir = meta?.satAlt
       const am = fillGeom(row, basis, P, meta, want)
       if (!am) return null
       if (!inDomain(am.xy)) { row.state = am.xy ? '超出方向图范围' : '超出天线前半球'; return null }
@@ -508,7 +513,7 @@ export function useSatPerfTable() {
       const wantPt = want('minPt') || want('maxPt')
       const p = (want('param') || wantPt) ? sampleBeamAtParam(beam, am.xy, am.rs, parOpts) : null
       let param = p ? p.db : null
-      if (param != null && rel) { const pk = refinedPeakDb(beam, polD); if (pk != null) param -= pk }
+      if (param != null && rel) { const pk = refinedPeakDb(beam, polD); param = Number.isFinite(pk) ? param-pk : null }
       row.param = param
       if (wantPt) { const pt = pointMinMax(beam, ctx.igrid, basis, P, parOpts, param, o.pointAz / 2, o.pointEl / 2, o.pointYaw / 2); row.minPt = pt.min; row.maxPt = pt.max }
       if (!scalar && want('xpol')) {
@@ -696,7 +701,10 @@ export function useSatPerfTable() {
     const s = sess(key)
     const token = ++s.winToken
     const clear = () => { s.winInfo.value = null; s.winEnv = null; s.win.msg = ''; s.winNote.value = ''; s.win.cursorMs = null; clearRows(key) }
-    if (ctx.noEph) { clear(); s.winFp.value = ''; s.winPt = null; s.win.msg = '关联卫星当前无星历'; return }   // 源星无星历：没有可扫的起点星位
+    if (ctx.noEph || (ctx.dynamic && 'srcRec' in env)) {
+      ctx = timedPattern(ctx)
+      if (!env.srcRec || !ctx.beams?.length) { clear(); s.winFp.value = ''; s.winPt = null; s.win.msg = '关联卫星当前无星历'; return }
+    }
     const o = opts || defaultOpts()
     s.ctxBeams.value = ctx.beams.map((b) => ({ bi: b.bi, seq: b.seq || b.bi + 1, name: b.name, peakDb: b.peakDb }))
     s.ctxInfo.value = { satName: ctx.satName, antName: ctx.antName, beams: ctx.beams.length }
@@ -726,7 +734,7 @@ export function useSatPerfTable() {
       // 判据 = 落在方向图域内 && 视线没被地球挡。val 只用来找窗内峰值时刻（拖游标的落点），不参与判据。
       const evalAt = (tMs) => {
         const m = geom.srcMetaAt(tMs); if (!m) return null
-        const basis = geom.basisAt(tMs, m)
+        const basis = geom.basisAt(tMs, m); if (!basis) return null
         const P = geom.ecefAt(e, tMs + tOff); if (!P) return null
         const am = calc.aim(basis, P); if (!am) return null
         let val = null, inDom = false
@@ -805,6 +813,7 @@ export function useSatPerfTable() {
     const calc = perfCalc(ctx, o, shells, hExKm)
     const want = (kk) => o.cols[kk]
     const basis = geom.basisAt(t, m)
+    if (!basis) { s.rows.value = []; s.note.value = '天线指向不可用'; s.stampMs.value = t; return }
     const posOf = (e) => geom.geoAt(e, t + (e._cc ? geom.ccOff : 0))
     const r = buildRows(ctx, o, calc, want, basis, m, targets, posOf, hExKm)
     s.rows.value = r.out

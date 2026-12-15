@@ -2,11 +2,11 @@
 //
 //   → src/viz/geo/tz/tz-{10m,50m,110m}.json   时区面平面剖分（TopoJSON；量化网格与同档底图逐位相同，
 //                                             国界段坐标与底图弧逐点相等，两条线严丝合缝）
-//   → src/viz/geo/tz/tzRules.json              tzdb 2026e 规则表（rearguard 正夏令时语义；显式跃迁 + POSIX 脚注）
+//   → src/viz/geo/tz/tzRules.json              tzdb 2026f 规则表（rearguard 正夏令时语义；显式跃迁 + POSIX 脚注）
 //
 // 数据源（全部钉版本与 sha256；原始件缓存 .tz-src/，不进仓库）：
-//   · timezone-boundary-builder 2026e「1970 合并版」陆地时区面 —— ODbL 1.0，© OpenStreetMap contributors
-//   · PyPI tzdata 2026.5（= IANA tzdb 2026e）的 TZif 编译件 + zone1970.tab / iso3166.tab —— 公有领域
+//   · timezone-boundary-builder 2026f「1970 合并版」陆地时区面 —— ODbL 1.0，© OpenStreetMap contributors
+//   · PyPI tzdata 2026.6（= IANA tzdb 2026f）的 TZif 编译件 + zone1970.tab / iso3166.tab —— 公有领域
 //   · Natural Earth 10m time_zones（日界线凸区的海面分块）/ geographic_lines（日界线）—— 公有领域，走 scripts/_ne/ 缓存
 //   · 本平台底图 src/viz/globe3d/data/basemap-{10m,50m,110m}.json —— 公有领域（NE）
 //
@@ -21,8 +21,8 @@ import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { topology } from 'topojson-server'
-import { download, neLayer, CACHE as NE_CACHE } from './lib/neFetch.mjs'
-import { unzip, shapefileFromZip } from './lib/shapefile.mjs'
+import { download, neLayer } from './lib/neFetch.mjs'
+import { unzip } from './lib/shapefile.mjs'
 import { parseTzif, zonePeriods, rearguard } from './lib/tzif.mjs'
 import { FROZEN, CUSTOMIZABLE_DISPUTES } from '../src/viz/geo/frozen.js'
 import { POV_FILES, normOwner } from '../src/viz/geo/povList.js'
@@ -35,16 +35,16 @@ const OUTDIR = path.join(ROOT, 'src', 'viz', 'geo', 'tz')
 const BASEDIR = path.join(ROOT, 'src', 'viz', 'globe3d', 'data')
 
 const TBB = {
-  ver: '2026e',
-  url: 'https://github.com/evansiroky/timezone-boundary-builder/releases/download/2026e/timezones-1970.geojson.zip',
-  file: 'timezones-1970.geojson.zip',
-  sha256: '3de9301809f44d0ac5ca902b40835d85d9980a35497f0ffda293e98955dc3fb7'
+  ver: '2026f',
+  url: 'https://github.com/evansiroky/timezone-boundary-builder/releases/download/2026f/timezones-1970.geojson.zip',
+  file: 'timezones-1970-2026f.geojson.zip',
+  sha256: '68e52c459f6d5c71566a92e7a451680ca4ce2ac026953c4e5dc6b2411a3b717f'
 }
 const TZDATA = {
-  ver: '2026.5', iana: '2026e',
-  url: 'https://files.pythonhosted.org/packages/94/21/1e5995a1c920cce14e4bffae20c665ec10e7ed03ab25e006cd741092b718/tzdata-2026.5-py2.py3-none-any.whl',
-  file: 'tzdata-2026.5-py2.py3-none-any.whl',
-  sha256: 'b683bd1b6659ddcd810ff02ad09ba821d4bf1065072805063eb35c49617905ac'
+  ver: '2026.6', iana: '2026f',
+  url: 'https://files.pythonhosted.org/packages/0a/66/9a06c2227fedfd4919f0eaaa8b94377d9730882a7e4f95823c9a331ab5e1/tzdata-2026.6-py2.py3-none-any.whl',
+  file: 'tzdata-2026.6-py2.py3-none-any.whl',
+  sha256: '0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec'
 }
 // 中国全境北京时间：tzdb 的 Asia/Urumqi（UTC+6，新疆民间习惯）当别名并入 Asia/Shanghai，任何归属下都不出现。
 // 台港澳三个冻结单元归 CHN 时仍用自己的 tzdb 时区（1992 年以来与北京时间逐时刻相同，只在 1986–1991 年夏令时期间如实不同）。
@@ -109,7 +109,7 @@ function zoneClasses(wheel, names) {
   return cls
 }
 
-function buildMeta(wheel, tbbIds) {
+function buildMeta(wheel, tbbIds, mu) {
   const zoneCodes = {}, principal = {}
   for (const [codes, , zone] of tabRows(wheel['tzdata/zoneinfo/zone1970.tab'].toString('utf8'))) {
     zoneCodes[zone] = codes.split(',')
@@ -117,7 +117,6 @@ function buildMeta(wheel, tbbIds) {
   }
   // ISO3 / SU_A3 / ADM0_A3 → ISO2：取 NE map_units 的 ISO_A2_EH（-99 的不要）
   const iso2 = { ...UNIT_ISO2 }
-  const mu = shapefileFromZip(fs.readFileSync(path.join(NE_CACHE, 'ne_10m_admin_0_map_units.zip')))
   const ok = (v) => v && v !== '-99' && /^[A-Z]{2}$/.test(v)
   for (const f of mu.features) {
     const p = f.properties
@@ -277,7 +276,7 @@ async function main() {
   console.log('[1/5] 取数 ' + lap())
   const tbbZip = await pinned(TBB)
   const wheel = unzip(await pinned(TZDATA))
-  const tbbJson = path.join(WORK, 'tbb-1970.json')
+  const tbbJson = path.join(WORK, `tbb-1970-${TBB.ver}.json`)
   if (!fs.existsSync(tbbJson)) {
     const files = unzip(tbbZip)
     const name = Object.keys(files).find((k) => /\.json$/i.test(k))
@@ -296,7 +295,8 @@ async function main() {
 
   console.log('[2/5] 口径表 ' + lap())
   const tbbIds = new Set(JSON.parse(fs.readFileSync(tbbJson, 'utf8')).features.map((f) => f.properties.tzid))
-  const meta = buildMeta(wheel, tbbIds)
+  const mu = await neLayer('10m', 'admin_0_map_units', 'cultural')
+  const meta = buildMeta(wheel, tbbIds, mu)
   const notTab = [...tbbIds].filter((z) => !meta.zoneCodes[z] && !ALIAS[z])
   if (notTab.length) console.warn('  ⚠ 这些 TBB 时区不在 zone1970.tab：' + notTab.join(' '))
 

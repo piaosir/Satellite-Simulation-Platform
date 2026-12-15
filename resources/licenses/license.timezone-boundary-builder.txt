@@ -2,8 +2,8 @@ Time zone boundaries
 ====================
 
 Source database
-  timezone-boundary-builder, release 2026e, "timezones-1970" (zones identical since 1970 merged)
-  https://github.com/evansiroky/timezone-boundary-builder/releases/tag/2026e
+  timezone-boundary-builder, release 2026f, "timezones-1970" (zones identical since 1970 merged)
+  https://github.com/evansiroky/timezone-boundary-builder/releases/tag/2026f
   Data (c) OpenStreetMap contributors, made available under the Open Database License (ODbL) 1.0:
   https://opendatacommons.org/licenses/odbl/1-0/
 
@@ -25,6 +25,6 @@ Derivative Database
     5. Coordinates are quantized to the base map's TopoJSON transform.
 
 Rules
-  Offsets and daylight-saving rules come from the IANA Time Zone Database 2026e (public domain),
-  read from the compiled TZif files of the PyPI package tzdata 2026.5. No attribution is required;
+  Offsets and daylight-saving rules come from the IANA Time Zone Database 2026f (public domain),
+  read from the compiled TZif files of the PyPI package tzdata 2026.6. No attribution is required;
   the version is listed for reference.

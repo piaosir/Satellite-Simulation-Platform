@@ -3,8 +3,15 @@
 const { MIN_RAIN_P } = require('./probability.js');
 function distribution(bins, nodes, evaluate, tailForBin) {
   const mass = bins.reduce((s, b) => s + b.w, 0);
+  if (!Number.isFinite(mass) || mass <= 0 || bins.some(b => !Number.isFinite(b.w) || b.w<0) ||
+      nodes.length < 2 || nodes.some((p,i) => !Number.isFinite(p) || p<=0 || p>100 || (i>0 && p<=nodes[i-1])))
+    throw new RangeError('仰角分布权重或概率节点无效');
   const rows = bins.map(b => {
-    const values = Float64Array.from(nodes, (p,j) => evaluate(b, p, j));
+    const values = Float64Array.from(nodes, (p,j) => {
+      const db = evaluate(b,p,j);
+      if (!Number.isFinite(db)) throw new RangeError('仰角箱损伤量缺测');
+      return db;
+    });
     const tail = tailForBin?.(b);
     // Some low-angle curves turn back before the last tabulated point.
     // Bridge just the overhang in log(p), keeping both endpoints and all
@@ -18,15 +25,21 @@ function distribution(bins, nodes, evaluate, tailForBin) {
           values[j] = values[0] + (values[bridge] - values[0]) * Math.log(nodes[j]/nodes[0]) / span;
       }
     }
-    return { w: b.w / mass, values, tail, bridge };
+    return { w: b.w / mass, values, tail, bridge, constant:b.deterministic && values.every(v => v===values[0]) };
   });
   const n = nodes.length - 1;
   const logs = nodes.map(Math.log);
   const one = nodes.indexOf(1), five = nodes.indexOf(5);
   function probability(x) {
+    if (!Number.isFinite(x)) throw new RangeError('损伤门限无效');
     let lower = 0, upper = 0, unknownWeight = 0;
     let extrapolated = false;
-    for (const { w, values: a, tail, bridge } of rows) {
+    for (const { w, values: a, tail, bridge, constant } of rows) {
+      // 无雨云闪烁的高空路径，分层气体只随仰角变化。此箱的 CCDF 是阶跃。
+      if (constant) {
+        if (x < a[0]) { lower += w*100; upper += w*100; }
+        continue;
+      }
       // A capped loss has zero probability of strictly exceeding its maximum.
       if (tail?.capped && x >= tail.max) continue;
       if (x > a[0] && tail) {
@@ -73,7 +86,7 @@ function distribution(bins, nodes, evaluate, tailForBin) {
   }
   const ceiling = Math.max(...rows.map(r => r.tail?.max ?? r.values[0]));
   function quantile(p) {
-    if (p < (tailForBin ? MIN_RAIN_P : nodes[0]) || p > nodes[n]) return { value: null, status: 'range' };
+    if (!Number.isFinite(p) || p < (tailForBin ? MIN_RAIN_P : nodes[0]) || p > nodes[n]) return { value: null, status: 'range' };
     if (ceiling === 0) return { value: 0, status: 'dry' };
     function solve(key) {
       let l = 0, h = ceiling;

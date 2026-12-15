@@ -21,7 +21,7 @@ function inputTable(link, L) {
   return rows.length ? [P(L.inputs, 'RptH2'), docTable([L.param, L.value, L.unit], rows,
     { widths: [53, 31, 16], align: ['left', 'right', 'left'], keyRows: groups, groupRows: groups })] : []
 }
-function segmentTable(seg, L) {
+function segmentTable(seg, L, en) {
   const cols = seg.cols || 1
   const fallback = cols === 3 ? [L.uplink, L.downlink, L.total] : cols === 2 ? [L.uplink, L.downlink] : [L.value]
   const heads = Array.isArray(seg.heads) && seg.heads.length === cols ? seg.heads : fallback
@@ -30,7 +30,7 @@ function segmentTable(seg, L) {
   if (!rows.length) return []
   const keys = seg.rows.map((r) => ['head', 'shead', 'base', 'sub', 'chk', 'kpi', 'margin'].includes(r.kind))
   const groups = seg.rows.map((r) => ['head', 'shead'].includes(r.kind)), valueWidth = cols === 3 ? 16 : cols === 2 ? 21 : 30
-  const unitWidth = seg.unitHeading ? 19 : 13
+  const unitWidth = seg.unitHeading ? 19 : en ? 16 : 13
   return [P((seg.no ? '§' + seg.no + ' ' : '') + (seg.title || ''), 'RptCaption'),
     docTable([L.param, ...heads, seg.unitHeading || L.unit], rows, { widths: [100 - cols * valueWidth - unitWidth, ...heads.map(() => valueWidth), unitWidth],
       align: ['left', ...heads.map(() => 'right'), 'left'], keyRows: keys, groupRows: groups })]
@@ -102,7 +102,7 @@ async function buildReportDocx(model) {
     children.push(P('#' + l.no + ' ' + [l.txName, l.rxName].map(S).join(' → ') + (section ? ' · ' + section : ''), 'RptH2'))
     if (l.error || !l.data) { children.push(P(l.error || L.noResult, 'RptNote')); continue }
     children.push(...inputTable(l, L), P(L.results, 'RptH2'))
-    for (const seg of l.segments || []) children.push(...segmentTable(seg, L))
+    for (const seg of l.segments || []) children.push(...segmentTable(seg, L, en))
     for (const f of l.figures || []) {
       if (!f.dataUrl) continue
       const size = pngSizeOf(f.dataUrl)

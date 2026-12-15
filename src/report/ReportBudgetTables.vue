@@ -5,7 +5,8 @@ import { computed } from 'vue'
 import { lbDocT } from '../shared/lbDocI18n.js'
 
 const props = defineProps({ inputs: { type: Array, default: () => [] }, segments: { type: Array, default: () => [] },
-  lang: { type: String, default: 'zh' }, inputTitle: { type: String, default: '' }, resultTitle: { type: String, default: '' } })
+  lang: { type: String, default: 'zh' }, inputTitle: { type: String, default: '' }, resultTitle: { type: String, default: '' },
+  unitHeading: { type: String, required: true } })
 const en = computed(() => props.lang === 'en')
 const t = computed(() => lbDocT(props.lang))
 const S = (v) => v === null || v === undefined || v === '' ? '—' : String(v)
@@ -13,7 +14,12 @@ const heads = (segment) => Array.isArray(segment.heads) && segment.heads.length 
   : segment.cols === 3 ? (en.value ? ['Uplink', 'Downlink', 'Total'] : ['上行', '下行', '合计'])
     : segment.cols === 2 ? (en.value ? ['Uplink', 'Downlink'] : ['上行', '下行']) : [en.value ? 'Value' : '数值']
 const valueFields = (segment) => ['up', 'down', 'total'].slice(0, segment.cols || 1)
-const widths = (s) => s.unitHeading ? [36, 15, 15, 15, 19] : s.cols === 3 ? [43, 15, 15, 15, 12] : s.cols === 2 ? [52, 18, 18, 12] : [65, 23, 12]
+const widths = (s) => {
+  const cols = s.cols || 1
+  const valueWidth = cols === 3 ? 15 : cols === 2 ? 18 : 23
+  const unitWidth = s.unitHeading ? 19 : en.value ? 14 : 12
+  return [100 - cols * valueWidth - unitWidth, ...Array(cols).fill(valueWidth), unitWidth]
+}
 const isGroup = (row) => ['head', 'shead'].includes(row.kind)
 const isKey = (row) => ['base', 'sub', 'chk', 'kpi', 'margin'].includes(row.kind)
 const negative = (row, field) => row.kind === 'margin' && S(row[field]) !== '—' && Number(row[field]) < 0
@@ -54,7 +60,7 @@ const tables = computed(() => [...inputTables.value.map((s) => ({ ...s, input: t
       <thead><tr>
         <th class="rp-budget-heading"><h3><span v-if="segment.no" class="rp-group-no">§{{ segment.no }} </span>{{ segment.title }}</h3></th>
         <th v-for="(head, hi) in heads(segment)" :key="hi" class="num">{{ head }}</th>
-        <th class="unit">{{ segment.unitHeading || (en ? 'Units' : '单位') }}</th>
+        <th class="unit">{{ segment.unitHeading || unitHeading }}</th>
       </tr></thead>
       <tbody>
         <tr v-for="(row, ri) in segment.rows || []" :key="ri" :class="{ 'rp-budget-subgroup': isGroup(row), 'rp-budget-key': isKey(row), 'rp-budget-margin': row.kind === 'margin' }">

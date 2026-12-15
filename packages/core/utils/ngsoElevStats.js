@@ -26,6 +26,11 @@ const RE_KM = 6378.137;          // WGS-84 赤道半径（与 constants.EARTH_RA
 const P_MIN = 0.001;
 const P_MAX = 5;
 
+function numeric(value) {
+  if (typeof value === 'string') return value.trim() ? Number(value) : NaN;
+  return typeof value === 'number' ? value : NaN;
+}
+
 /**
  * 仰角 θ → 站-星地心夹角 γ（度）。由 cos(γ + θ) = ρ·cos θ 解出，ρ = Re/(Re+h)。
  * 校验：θ=90° → γ=0；θ=0° → γ=arccos(ρ)（即覆盖半角）。
@@ -64,19 +69,22 @@ function centralAngleDeg(elevDeg, rho) {
  */
 function circularElevDistribution(opt) {
   opt = opt || {};
-  const latDeg = Number(opt.latDeg);
-  const altKm = Number(opt.altKm);
-  const inclDeg = Number(opt.inclDeg);
-  const binDeg = Number(opt.binDeg) > 0 ? Number(opt.binDeg) : 1;
-  const nu = Number(opt.uSamples) > 0 ? Math.round(Number(opt.uSamples)) : 4096;
+  const latDeg = numeric(opt.latDeg);
+  const altKm = numeric(opt.altKm);
+  const inclDeg = numeric(opt.inclDeg);
+  const binDeg = opt.binDeg === undefined ? 1 : numeric(opt.binDeg);
+  const nu = opt.uSamples === undefined ? 4096 : Math.round(numeric(opt.uSamples));
 
   if (!Number.isFinite(latDeg) || Math.abs(latDeg) > 90) return { error: true, message: '站址纬度无效' };
   if (!Number.isFinite(altKm) || altKm <= 0) return { error: true, message: '轨道高度需大于 0 km' };
   if (!Number.isFinite(inclDeg) || inclDeg < 0 || inclDeg > 180) return { error: true, message: '轨道倾角需在 0~180° 之间' };
-  const minElevDeg = Math.max(0, Math.min(89, Number(opt.minElevDeg) || 0));
+  const minElevDeg = opt.minElevDeg === undefined ? 0 : numeric(opt.minElevDeg);
+  if (!(minElevDeg>=0 && minElevDeg<=90)) return { error:true, message:'最低仰角无效' };
 
-  const rho = (RE_KM + (opt.stationKm ?? 0)) / (RE_KM + altKm);
-  if (!(rho > 0 && rho < 1) || binDeg < 0.01) return { error:true, message:'轨道或仰角间隔无效' };
+  const stationKm = opt.stationKm === undefined ? 0 : numeric(opt.stationKm);
+  const rho = (RE_KM + stationKm) / (RE_KM + altKm);
+  if (!(rho > 0 && rho < 1 && binDeg >= 0.01 && Number.isFinite(binDeg) &&
+      Number.isFinite(nu) && nu > 0)) return { error:true, message:'轨道或仰角间隔无效' };
   // 站址大地纬度 → 地心纬度（与 ngsoGeometry.geocentricLatDeg 同式）：星下点纬度 ψ 是地心量，
   // 球面三角须同口径（大地/地心差最大 0.19°@45° 纬度，LEO 低仰角端折仰角偏差 ~0.5°）
   const F2 = (6356.7523142 / RE_KM) * (6356.7523142 / RE_KM); // (1−e²) = (b/a)²
@@ -152,9 +160,10 @@ function circularElevDistribution(opt) {
 function solveP618S8(opt) {
   opt = opt || {};
   const bins = opt.bins || [];
-  const p = normalizeP(Number(opt.p));
+  const p = normalizeP(numeric(opt.p));
   const attenAt = opt.attenAt;
-  const minElevDeg = Math.max(0, Math.min(89, Number(opt.minElevDeg) || 0));
+  const minElevDeg = opt.minElevDeg === undefined ? 0 : numeric(opt.minElevDeg);
+  if (!(minElevDeg>=0 && minElevDeg<=90)) return { error:true, message:'最低仰角无效' };
 
   if (typeof attenAt !== 'function') return { error: true, message: '缺少单仰角衰减函数' };
   if (!bins.length) return { error: true, message: '仰角分布为空（该轨道对本站始终不可见）' };
@@ -171,11 +180,16 @@ function solveP618S8(opt) {
     if (cache && typeof cache === 'object') Object.assign(cache,{ bins, attenAt, curve });
   }
   const bounds = curve.quantile(p);
+  const attenAtMinElev = attenAt(minElevDeg,p);
+  if (!Number.isFinite(attenAtMinElev)) {
+    return { atten:bounds.value, elevEq:null, p, bounds, status:'missing', attenAtMinElev:null,
+      message:'最低仰角衰减缺测' };
+  }
   const atten = bounds.value;
   if (atten == null) return { atten, elevEq:null, p, bounds, status:bounds.status,
-    attenAtMinElev:attenAt(minElevDeg,p), message:'雨衰分位数超出可确定范围' };
+    attenAtMinElev, message:'雨衰分位数超出可确定范围' };
   if (!atten) return { atten:0, elevEq:minElevDeg, clamped:false, argminDeg:minElevDeg,
-    attenAtMinElev:0, p, degenerate:'noatten' };
+    attenAtMinElev, p, degenerate:'noatten' };
 
   // —— 等效仰角 ——
   // ★ A(p, ε) 对 ε **并非全程单调**：气/云/闪烁随仰角单调递减，但雨衰在高仰角回升——式(8) 的
@@ -184,9 +198,8 @@ function solveP618S8(opt) {
   let argminDeg = minElevDeg, aMin = Infinity;
   for (let e = minElevDeg; e <= 90 + 1e-9; e += 1) {
     const v = attenAt(e, p);
-    if (v < aMin) { aMin = v; argminDeg = e; }
+    if (Number.isFinite(v) && v < aMin) { aMin = v; argminDeg = e; }
   }
-  const attenAtMinElev = attenAt(minElevDeg, p);
 
   let elevEq, clamped = false;
   if (atten >= attenAtMinElev) {
@@ -195,7 +208,13 @@ function solveP618S8(opt) {
     elevEq = argminDeg; clamped = true;            // 落在递减段之下 → 钳到极小点并标记
   } else {
     let lo = minElevDeg, hi = argminDeg;
-    for (let k = 0; k < 60; k++) { const m = (lo + hi) / 2; if (attenAt(m, p) > atten) lo = m; else hi = m; }
+    for (let k = 0; k < 60; k++) {
+      const m = (lo + hi) / 2;
+      const trial = attenAt(m,p);
+      if (!Number.isFinite(trial)) return {atten,elevEq:null,p,bounds,status:'missing',attenAtMinElev,message:'等效仰角衰减缺测'};
+      if (trial > atten) lo = m;
+      else hi = m;
+    }
     elevEq = (lo + hi) / 2;
   }
 

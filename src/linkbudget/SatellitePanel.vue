@@ -5,6 +5,7 @@ import { antennaGroups, staleAntOption, folderOfKey } from '../shared/lbGrdImpor
 import { fmtGeoSlot } from '../shared/orbitClass.js'
 import LbPrimaryFields from '../components/LbPrimaryFields.vue'
 import Icon from '../components/Icon.vue'
+import { limitWarning } from '../shared/lbValidate.js'
 
 // 卫星模块（资源库「卫星」库的条目编辑器）：方向图匹配 + 完整卫星参数表单。
 // 方向图＝从「卫星树」选星（星座3D 页导入的 GRD 卫星）→ 给「卫星EIRP / 卫星G/T」各匹配一面天线 →
@@ -209,7 +210,8 @@ onBeforeUnmount(() => { if (typeof _offFp === 'function') _offFp() })
           <select v-if="f.type === 'select'" v-model="form[f.key]" class="sp-i" :disabled="isManaged(f.key)" :class="{ managed: isManaged(f.key) }">
             <option v-for="o in f.options" :key="o" :value="o">{{ o }}</option>
           </select>
-          <input v-else v-model="form[f.key]" class="sp-i mono" :placeholder="f.ph || ''" :readonly="isManaged(f.key)" :class="{ managed: isManaged(f.key) }" />
+          <input v-else v-model="form[f.key]" class="sp-i mono" :placeholder="f.ph || ''" :readonly="isManaged(f.key)" :class="{ managed: isManaged(f.key) }" :title="limitWarning(f, form[f.key]) || null" />
+          <small v-if="limitWarning(f, form[f.key])" class="lb-limit">{{ limitWarning(f, form[f.key]) }}</small>
         </label>
       </template>
     </div>

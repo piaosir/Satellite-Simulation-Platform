@@ -62,6 +62,7 @@ import { computed, ref } from 'vue'
 import { ensureSearchPool } from '../ngso/satSearchPool.js'
 import { classifyOrbit, orbitRegimeLabel } from '../shared/orbitClass.js'
 import { fmtGeoSlot, geoSlotOfOmm } from '../shared/geoSlot.js'
+import { limitWarning } from '../shared/lbValidate.js'
 
 // 再生式「卫星群」单份配置的参数面板 —— 和 NGSO 一样支持「卫星/天线树选择 / 从星历搜索」定轨道。
 // 两种取星都只定【轨道】：卫星 EIRP / G·T 与星间 EIRP / G·T 一律在各表逐行手填
@@ -269,7 +270,8 @@ const rows = computed(() => {
           <select v-if="f.type === 'select'" v-model="form[f.key]" class="rsp-i">
             <option v-for="o in f.options" :key="o" :value="o">{{ o }}</option>
           </select>
-          <input v-else v-model="form[f.key]" class="rsp-i mono" :class="{ auto: isAutoField(f.key) }" :readonly="isAutoField(f.key)" :placeholder="f.ph || ''" />
+          <input v-else v-model="form[f.key]" class="rsp-i mono" :class="{ auto: isAutoField(f.key) }" :readonly="isAutoField(f.key)" :placeholder="f.ph || ''" :title="limitWarning(f, form[f.key]) || null" />
+          <small v-if="limitWarning(f, form[f.key])" class="lb-limit">{{ limitWarning(f, form[f.key]) }}</small>
         </label>
       </template>
     </div>

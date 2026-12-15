@@ -1,4 +1,4 @@
-import { gridDir, project, sampleBeamAtEcef, perturbSpacecraft, refinedPeakDb, axialRatioDb } from '../viz/grd/coverage.js'
+import { gridDir, project, sampleBeamAtEcef, perturbSpacecraft, refinedPeakDb, axialRatioDb, isAxis } from '../viz/grd/coverage.js'
 import { perfXpolDb, scalarPattern } from '../viz/grd/usePerfTable.js'
 import { geodeticToEcef, geodeticUp } from '../viz/wgs84.js'
 import { AP_MODEL } from '../viz/grd/apertureModel.js'
@@ -42,7 +42,20 @@ function peakLocation(beam, ctx, pol) {
 
 // All physical samples intentionally use the original performance-table interpolant.
 // Whittaker oversampling changes the contour mesh, not the underlying measurement.
-export function makeSampler({ beams, metric, options = {}, best, regionMode }) {
+// 不把损坏的网格混入联合覆盖。空白站点可能位于有效方向图之外，与整个波束数据缺失分开判定。
+export function usableBeam(ctx,b) {
+  const g=b?.grid, B=ctx?.basis
+  if (!B || !ctx.meta || typeof ctx.settings?.pol!=='string' || !ctx.settings.pol ||
+      ![B.S,B.x,B.y,B.z].every(isAxis) ||
+      ![1,4,5,6,7,9,10].includes(ctx.igrid) || !g || !Number.isInteger(g.NX) || !Number.isInteger(g.NY) ||
+      g.NX<2 || g.NY<2 || ![g.XS,g.XE,g.YS,g.YE].every(Number.isFinite) || g.XS===g.XE || g.YS===g.YE) return false
+  if (b.an) return true
+  const fields=b.c1re?[b.c1re,b.c1im,b.c2re,b.c2im]:[b.P1,b.P2]
+  return fields.every(a=>a?.length===g.NX*g.NY)
+}
+
+export function makeSampler({ beams, metric, options = {}, best, regionMode, failures }) {
+  if (failures?.length) { best=false; regionMode='individual' }
   let prevLon, prevLat, point, normal
   const singles = beams.map(({id,name,ctx,bm}) => {
     const {basis:B,settings:s,igrid,icomp} = ctx, b = bm.beam
@@ -81,7 +94,7 @@ export function makeSampler({ beams, metric, options = {}, best, regionMode }) {
       let v = dir
       if (metric === 'param') {
         const p = sampleBeamAtEcef(b,igrid,B,point,pOpt)
-        v = p ? p.db - (reference ?? 0) : null
+        v = p && (s.ctype!=='rel'||Number.isFinite(reference)) ? p.db - (reference ?? 0) : null
       } else if (metric === 'rel' || metric === 'atten') {
         v = reference == null ? null : (dir-reference)*(metric === 'rel' ? 1 : -1)
       } else if (polar) {

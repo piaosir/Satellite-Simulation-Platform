@@ -10,6 +10,8 @@
 //     （ExcelGrid 的回调要当场拿到行数），改完把整份城市列表 / 选项发回宿主。
 //   两处共用同一份代码，口径不会岔开；宿主侧靠 stationsOf / setStationsOf / setOptsOf 逐 key 读写桶，
 //   不再借 activeKey 切表。
+import { sheetToRecords } from '../../shared/gridXlsx.js'
+import { numStrict } from '../../shared/num.js'
 import { kmToMetres, metreHeader } from '../../shared/altitudeUnits.js'
 import { ref, computed } from 'vue'
 import { sourceSatellite, antennaName, satelliteAngles, performanceMetrics, visiblePerfColumns } from './perfColumns.js'
@@ -28,16 +30,8 @@ export function scalarPattern(meta,beam) {
 
 let _seq = 1
 const newId = () => 'st' + Date.now().toString(36) + (_seq++)
-// 中文输入法在全角标点模式下会把「-」输成全角减号「－」(U+FF0D)、句点输成「．」，而数字仍是半角——
-// Number() 只认半角，Number('－75')=NaN 会让负数经纬度（西经/南纬）被静默吞掉（症状：正数能填、负数不识别）。
-// 故解析前先把全角数字/减号/句点等常见变体归一到半角。
-const toHalf = (s) => String(s)
-  .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))   // 全角数字 ０-９ → 0-9
-  .replace(/[－−–—―﹣]/g, '-')                             // 全角/数学/破折 减号 → -
-  .replace(/＋/g, '+')                                                             // 全角 ＋ → +
-  .replace(/[．。]/g, '.')                                                     // 全角句点 ．/ 中文句号 。 → .
 // 空串/空白必须判 null：Number('')===0，否则 Excel 复制块里的空单元格会把经纬度悄悄写成 0
-const num = (v) => { if (v == null) return null; const s = toHalf(v).trim(); if (s === '') return null; const n = Number(s); return Number.isFinite(n) ? n : null }
+const num = v => { const n = numStrict(v); return Number.isFinite(n) ? n : null }
 
 // 全列定义（顺序即列序）。num=右对齐数字列，fix=小数位。默认显示集见 defaultOpts。
 const COL_DEFS = [
@@ -74,7 +68,53 @@ const COL_GROUPS = [
 ]
 
 // 城市输入网格的可编辑列（弹窗与粘贴解析共用同一份列序；末两列恒为经纬度）
-const EDIT_COLS = ['country', 'city', 'desig', 'tMs', 'altM', 'lon', 'lat']
+export const STATION_COLS = [
+  { key: 'country', label: '国家' },
+  { key: 'city', label: '城市' },
+  { key: 'desig', label: '代号' },
+  { key: 'tMs', label: '时间' },
+  { key: 'altM', label: '高度', num: true, unit: 'km', alias: ['海拔', '海拔高度', 'Altitude', 'Height'] },
+  { key: 'lon', label: '经度', num: true, unit: '°E', alias: ['longitude'] },
+  { key: 'lat', label: '纬度', num: true, unit: '°N', alias: ['latitude'] }
+]
+const EDIT_COLS = STATION_COLS.map(c => c.key)
+export const validStationCoords = (lon, lat) => validCoord('lon', num(lon)) && validCoord('lat', num(lat))
+const coordinate = (k, value) => validCoord(k, num(value)) ? num(value) : null
+const validCoord = (k, v) => Number.isFinite(v) && (k === 'lon' ? v >= -180 && v <= 360 : Math.abs(v) <= 90)
+
+// TSV 必须先分列后修剪，首尾制表符也占一格。CSV 保留引号内逗号和双引号。
+function stationGrid(text, block) {
+  const lines = String(text ?? '').split(/\r\n?|\n/).filter(line => line.trim())
+  const tsv = lines.some(line => line.includes('\t'))
+  const rows = lines.map(line => {
+    if (tsv) return line.split('\t').map(x => x.trim())
+    if (!line.includes(',')) return block ? [line.trim()] : line.trim().split(/\s+/)
+    const cells = []
+    let field = '', quoted = false
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]
+      if (ch === '"') {
+        if (quoted && line[i+1] === '"') { field += '"'; i++ }
+        else quoted = !quoted
+      } else if (ch === ',' && !quoted) { cells.push(field.trim()); field = '' }
+      else field += ch
+    }
+    cells.push(field.trim())
+    // 定位粘贴单个带逗号的城市名时保留原文。
+    return block && lines.length === 1 && cells.length === 2 && cells.every(Boolean) && cells.some(v => num(v) == null) ? [line.trim()] : cells
+  })
+  const { records, header } = sheetToRecords({ rows }, STATION_COLS)
+  if (!header) {
+    // 只复制高度列时也要认出米制表头。
+    const h = rows[0]?.[0]
+    if (rows[0]?.length === 1 && /^(?:altM|(?:高度|海拔|altitude|height)\s*[(（\[])/i.test(h)) {
+      return { grid: rows.slice(1).map(([v]) => [metreHeader(h) && num(v) != null ? num(v)/1000 : v]), keys: ['altM'] }
+    }
+    return { grid: rows }
+  }
+  const keys = header.keys.filter(Boolean)
+  return { grid: records.map(rec => keys.map(k => rec[k])), keys }
+}
 // 城市行的时刻 / 高度：有限数才留，其余一律 null（老存档、标记导入的行没有这两个字段）
 const finOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 // 两行是否同一点：坐标 ±1e-4° 且时刻一致（都没有，或差 < 1 s）—— 航迹往返经过同一处、时刻不同的两行不算重复
@@ -189,6 +229,16 @@ function xpolAt(beam, igrid, icomp, B, s, hKm, d, o) {
   return perfXpolDb(beam, igrid, icomp, null, [a ? a.db : null, b ? b.db : null], o)
 }
 
+// 瞬时视图中 noEph 保留空波束列表。时标数据仍可独立使用原始方向图，禁止恢复旧星位基底。
+export function timedPattern(ctx) {
+  if (!ctx?.noEph || !ctx.patternNow) return ctx
+  const pattern = ctx.patternNow()
+  if (!pattern) return ctx
+  const timed = { ...ctx, ...pattern, basis: null }
+  Object.defineProperty(timed, 'patternNow', { value: ctx.patternNow })
+  return timed
+}
+
 export function usePerfTable() {
   // 站点库【逐表独立】：天线 key → [{ id, country, city, desig, lon, lat }]。
   // 曾是全表共享的一份，改一处所有天线的表跟着变；现在一根天线一份，各录各的。
@@ -258,7 +308,7 @@ export function usePerfTable() {
       let id = s && s.id ? String(s.id) : ''
       if (!id || seen.has(id)) id = newId()
       seen.add(id)
-      return { id, country: String(s.country == null ? '' : s.country), city: String(s.city == null ? '' : s.city), desig: String(s.desig == null ? '' : s.desig), lon: num(s.lon), lat: num(s.lat), tMs: finOrNull(s.tMs), altM: finOrNull(s.altM) }
+      return { id, country: String(s.country == null ? '' : s.country), city: String(s.city == null ? '' : s.city), desig: String(s.desig == null ? '' : s.desig), lon: coordinate('lon', s.lon), lat: coordinate('lat', s.lat), tMs: finOrNull(s.tMs), altM: finOrNull(s.altM) }
     })
     stationsByAnt.value = { ...stationsByAnt.value, [key]: out }
   }
@@ -266,7 +316,7 @@ export function usePerfTable() {
   function setCityGroups(list) {
     cityGroups.value = (Array.isArray(list) ? list : []).filter((g) => g && Array.isArray(g.cities)).map((g) => ({
       id: g.id || gid(), name: String(g.name || '城市组'),
-      cities: g.cities.map((c) => ({ country: c.country || '', city: c.city || '', desig: c.desig || '', lon: num(c.lon), lat: num(c.lat), tMs: finOrNull(c.tMs), altM: finOrNull(c.altM) }))
+      cities: g.cities.map((c) => ({ country: c.country || '', city: c.city || '', desig: c.desig || '', lon: coordinate('lon', c.lon), lat: coordinate('lat', c.lat), tMs: finOrNull(c.tMs), altM: finOrNull(c.altM) }))
     }))
   }
 
@@ -283,11 +333,9 @@ export function usePerfTable() {
   }
 
   // ===== 站点库 CRUD =====
-  // 经纬度写入：合法数字→写入；空串→清空(null，该行暂不参与取值)；非数字文本→保留原值（坐标列不存文本）
   function setCoord(s, key, val) {
     const v = num(val)
-    if (v != null) s[key] = v
-    else if (String(val == null ? '' : val).trim() === '') s[key] = null
+    s[key] = key === 'altM' || validCoord(key, v) ? v : null
   }
   // Excel/链路预算式「增加行」：在 at 处插入一行空站（经纬度留空，填好后才参与取值）。返回新站。
   function addEmptyStation(at) {
@@ -316,7 +364,8 @@ export function usePerfTable() {
     const add = []
     for (const c of (list || [])) {
       const lon = num(c.lon), lat = num(c.lat)
-      if (!keepCoincident && lon != null && lat != null && (exists(lon, lat) || add.some((a) => Math.abs(a.lon - lon) < 1e-4 && Math.abs(a.lat - lat) < 1e-4))) continue
+      if (!validCoord('lon', lon) || !validCoord('lat', lat)) continue
+      if (!keepCoincident && (exists(lon, lat) || add.some((a) => Math.abs(a.lon - lon) < 1e-4 && Math.abs(a.lat - lat) < 1e-4))) continue
       add.push({ id: newId(), country: String(c.country || ''), city: String(c.city || ''), desig: String(c.desig || ''), lon, lat, tMs: null, altM: null })
     }
     if (add.length) stations.value = [...stations.value, ...add]
@@ -332,7 +381,7 @@ export function usePerfTable() {
     for (const c of (list || [])) {
       if (!c || c.name == null) continue
       const lon = num(c.lon), lat = num(c.lat)
-      if (lon == null || lat == null) continue
+      if (!validCoord('lon', lon) || !validCoord('lat', lat)) continue
       for (const n of cityNameKeys(c)) cityGeo.set(String(n).trim().toLowerCase(), { lon, lat })
     }
   }
@@ -389,21 +438,18 @@ export function usePerfTable() {
     clearHistory()
   }
 
-  // Excel/表格粘贴：每行一站，单元格按 制表符 > 逗号 > 空白 切分；约定【末两列=经度、纬度】，
-  // 之前的列依次填 国家/城市/代号/时间/高度（与网格同序，从本表复制出来的整行原样粘得回去）。
-  // 末两列非数字的行（表头/无效）自动跳过。返回新增条数。
+  // 有表头按列名，无表头兼容旧表的「末两列为经纬度」。
   function parsePasted(text) {
-    let inMetres = false
+    const { grid, keys } = stationGrid(text, false)
     const out = []
-    for (const line of String(text || '').split(/\r?\n/)) {
-      const t = line.trim(); if (!t) continue
-      const c = (t.includes('\t') ? t.split('\t') : (t.includes(',') ? t.split(',') : t.split(/\s+/))).map((x) => x.trim())
-      if (c.length < 2) continue
-      const lon = num(c[c.length - 2]), lat = num(c[c.length - 1])
-      if (lon == null || lat == null) { if (metreHeader(c[4])) inMetres = true; continue }
-      const head = c.slice(0, c.length - 2)
-      const tm = timeOf(head[3])
-      out.push({ country: head[0] || '', city: head[1] || '', desig: head[2] || '', lon, lat, tMs: tm == null ? null : tm, altM: inMetres ? num(head[4]) : kmToMetres(num(head[4])) })
+    for (const cells of grid) {
+      if (!keys && cells.length < 2) continue
+      const map = keys || [...EDIT_COLS.slice(0, cells.length - 2), 'lon', 'lat']
+      const rec = Object.fromEntries(map.map((key, i) => [key, cells[i]]))
+      const lon = num(rec.lon), lat = num(rec.lat)
+      if (!validCoord('lon', lon) || !validCoord('lat', lat)) continue
+      out.push({ country: rec.country || '', city: rec.city || '', desig: rec.desig || '',
+        lon, lat, tMs: timeOf(rec.tMs) ?? null, altM: kmToMetres(rec.altM) })
     }
     return out
   }
@@ -417,12 +463,6 @@ export function usePerfTable() {
 
   // Excel 式「定位粘贴」：以选中单元格为左上锚点，粘贴块按列向右、按行向下填充，
   // 超出现有站点的行自动新建。startKey 决定起始列，列序固定见 EDIT_COLS。
-  // 切列只认制表符（与 Excel 完全一致）——含逗号的单元格值（如 "Washington, DC"）不会被误拆；
-  // CSV 逗号格式仍由「粘贴」按钮/追加导入（parsePasted）支持。
-  function parseGrid(text) {
-    return String(text || '').split(/\r?\n/).filter((l) => l.trim() !== '')
-      .map((l) => l.split('\t').map((x) => x.trim()))
-  }
   function setStationCell(s, key, val) {
     if (key === 'lon' || key === 'lat' || key === 'altM') setCoord(s, key, key === 'altM' ? kmToMetres(val) : val)
     else if (key === 'tMs') { const t = timeOf(val); if (t !== undefined) s.tMs = t }
@@ -430,11 +470,15 @@ export function usePerfTable() {
   }
   function pasteBlock(startId, startKey, text) {
     if (!activeKey.value) return 0
-    const grid = parseGrid(text); if (!grid.length) return 0
+    const { grid, keys: header } = stationGrid(text, true); if (!grid.length) return 0
     const c0 = Math.max(0, EDIT_COLS.indexOf(startKey))
     // 时间 / 高度插在经纬度前：v1.4.13 列序的窄块（「国家 / 城市 / 代号 / 经度 / 纬度」）按「末两格 = 经纬度」落位，
     // 否则纬度进了高度、经纬度留空（覆盖已有行时坐标不换、名字换了）——见 shared/pasteLonLat.js；其余块照旧按位置
-    const keysOf = lonLatPasteKeys(EDIT_COLS, EDIT_COLS[c0], grid, { textKeys: ['country', 'city', 'desig'] }) ||
+    const fullLegacy = c0 <= 2 && grid.every(r => r.length === 5 - c0 &&
+      r.slice(-2).every(v => v === '' || num(v) != null) && r.slice(-2).some(v => num(v) != null))
+    const legacyKeys = [...EDIT_COLS.slice(c0, 3), 'lon', 'lat']
+    const compact = !grid.some(r => !r.at(-1)) && lonLatPasteKeys(EDIT_COLS, EDIT_COLS[c0], grid, { textKeys: ['country', 'city', 'desig'] })
+    const keysOf = header ? () => header : fullLegacy ? () => legacyKeys : compact ||
       ((cells) => cells.map((_, ci) => EDIT_COLS[c0 + ci]))
     const list = [...stations.value]
     let idx = startId ? list.findIndex((s) => s.id === startId) : list.length
@@ -478,7 +522,7 @@ export function usePerfTable() {
   function loadCityGroup(id) {
     if (!activeKey.value) return 0
     const g = findGroup(id); if (!g) return 0
-    stations.value = (g.cities || []).map((c) => ({ id: newId(), country: c.country || '', city: c.city || '', desig: c.desig || '', lon: num(c.lon), lat: num(c.lat), tMs: finOrNull(c.tMs), altM: finOrNull(c.altM) }))
+    stations.value = (g.cities || []).map((c) => ({ id: newId(), country: c.country || '', city: c.city || '', desig: c.desig || '', lon: coordinate('lon', c.lon), lat: coordinate('lat', c.lat), tMs: finOrNull(c.tMs), altM: finOrNull(c.altM) }))
     hidden.value = {}
     return stations.value.length
   }
@@ -490,7 +534,8 @@ export function usePerfTable() {
     const add = []
     for (const c of (g.cities || [])) {
       const lon = num(c.lon), lat = num(c.lat), tMs = finOrNull(c.tMs)
-      if (lon != null && lat != null && stations.value.some((s) => sameSpot(s, lon, lat, tMs))) continue
+      if (!validCoord('lon', lon) || !validCoord('lat', lat)) continue
+      if (stations.value.some((s) => sameSpot(s, lon, lat, tMs))) continue
       add.push({ id: newId(), country: c.country || '', city: c.city || '', desig: c.desig || '', lon, lat, tMs, altM: finOrNull(c.altM) })
     }
     if (add.length) stations.value = [...stations.value, ...add]
@@ -502,8 +547,8 @@ export function usePerfTable() {
     if (!activeKey.value) return 0
     const exists = (lon, lat) => stations.value.some((s) => sameSpot(s, lon, lat, null))
     const add = []
-    for (const p of mkStations) { const lon = num(p.lon), lat = num(p.lat); if (lon == null || lat == null || exists(lon, lat)) continue; add.push({ id: newId(), country: '', city: (p.name || '').trim() || '地球站', desig: '', lon, lat, tMs: null, altM: null }) }
-    for (const p of points) { const lon = num(p.lon), lat = num(p.lat); if (lon == null || lat == null || exists(lon, lat)) continue; add.push({ id: newId(), country: '', city: '', desig: '', lon, lat, tMs: null, altM: null }) }
+    for (const p of mkStations) { const lon = num(p.lon), lat = num(p.lat); if (!validCoord('lon', lon) || !validCoord('lat', lat) || exists(lon, lat)) continue; add.push({ id: newId(), country: '', city: (p.name || '').trim() || '地球站', desig: '', lon, lat, tMs: null, altM: null }) }
+    for (const p of points) { const lon = num(p.lon), lat = num(p.lat); if (!validCoord('lon', lon) || !validCoord('lat', lat) || exists(lon, lat)) continue; add.push({ id: newId(), country: '', city: '', desig: '', lon, lat, tMs: null, altM: null }) }
     if (add.length) stations.value = [...stations.value, ...add]
     return add.length
   }
@@ -518,7 +563,7 @@ export function usePerfTable() {
       const pts = (t && t.pts) || []
       pts.forEach((p, j) => {
         const lon = num(p.lon), lat = num(p.lat), tMs = finOrNull(p.tMs)
-        if (lon == null || lat == null || stations.value.some((s) => sameSpot(s, lon, lat, tMs)) || add.some((s) => sameSpot(s, lon, lat, tMs))) return
+        if (!validCoord('lon', lon) || !validCoord('lat', lat) || stations.value.some((s) => sameSpot(s, lon, lat, tMs)) || add.some((s) => sameSpot(s, lon, lat, tMs))) return
         add.push({ id: newId(), country: '', city: nm + '#' + (j + 1), desig: '', lon, lat, tMs, altM: finOrNull(p.altM) })
       })
     }
@@ -567,6 +612,7 @@ export function usePerfTable() {
   //   指纹变了换新 map；命中的行直接拼行不再采方向图（时钟每拍只重算不带时刻的行）。本次没用到的条目清掉。
   function computeRows(ctx, opts, stationList, ctxAt = null, cache = null) {
     if (!ctx) return { rows: [], ctxInfo: null, ctxBeams: [] }
+    if (ctxAt && !ctx.beams.length) ctx = timedPattern(ctx)
     const o = opts || defaultOpts()
     const ctxBeamsOut = ctx.beams.map((b) => ({ bi: b.bi, seq: b.seq || b.bi + 1, name: b.name, peakDb: b.peakDb }))   // 供选项面板波束筛选列表（含波束名/峰值）；seq=原始波束号（删除波束后不重排）
     const beamAllow = Array.isArray(o.beamSel) ? new Set(o.beamSel) : null                  // null=全部波束（默认，不筛选）；否则仅这些 bi 进表
@@ -584,7 +630,7 @@ export function usePerfTable() {
     const atCache = new Map()                                                               // 时刻 → { basis, meta } | null（一次取值内同一时刻只解一次）
     const rowCache = cache && cache.map instanceof Map ? cache.map : null, used = rowCache ? new Set() : null
     ;(stationList || []).forEach((s, si) => {
-      if (!Number.isFinite(s.lon) || !Number.isFinite(s.lat)) return   // 空行/经纬度未填全：不参与取值（行号 stationNo 仍按输入区行计）
+      if (!validCoord('lon', s.lon) || !validCoord('lat', s.lat)) return   // 空行/经纬度未填全：不参与取值（行号 stationNo 仍按输入区行计）
       const tMs = Number.isFinite(s.tMs) ? s.tMs : null, altM = Number.isFinite(s.altM) ? s.altM : null
       const timed = tMs != null && typeof ctxAt === 'function'
       const head = { satNo: ctx.satNo, satName: ctx.satName, antNo: ctx.antNo, antName: ctx.antName, stationNo: si + 1, country: s.country, city: s.city, desig: s.desig, tMs, altM, lon: s.lon, lat: s.lat }
@@ -596,11 +642,12 @@ export function usePerfTable() {
       }
       const vals = ck ? [] : null
       // 该行的星位 / 基底：带时刻且给了 ctxAt → 那一刻的；否则当前上下文。解不出 → 行照出、值留空
-      let B = basis, M = meta, blank = false
+      let B = basis, M = meta, blank = !basis || !!ctx.noEph
       if (timed) {
         let g = atCache.get(tMs)
         if (g === undefined) { try { g = ctxAt(tMs) || null } catch { g = null } atCache.set(tMs, g) }
-        if (g && g.basis && g.meta) { B = g.basis; M = g.meta } else blank = true
+        blank = !g?.basis || !g.meta
+        if (!blank) { B = g.basis; M = g.meta }
       }
       const hKm = altM != null ? altM / 1000 : 0
       const dOpts = hKm ? { ...dirOpts, hKm } : dirOpts
@@ -614,7 +661,7 @@ export function usePerfTable() {
         if (o.filterOn && (dir == null || dir < o.minDir)) continue                                       // 最低方向性过滤
         const p = !blank && (want('param') || wantPt) ? sampleBeamAt(bm.beam, igrid, B, s.lon, s.lat, pOpts) : null
         let param = p ? p.db : null
-        if (param != null && rel) { const pk = refinedPeakDb(bm.beam, polD); if (pk != null) param -= pk }
+        if (param != null && rel) { const pk = refinedPeakDb(bm.beam, polD); param = Number.isFinite(pk) ? param-pk : null }
         // Min/Max Pointing：误差区上真实重采样取极值（见 pointMinMax），以 param 为中心。
         // 输入按【全幅误差】解释：实际半幅 = 输入/2（与 SATSOFT 一致，输入 0.06 → 用 ±0.03）。
         const pt = wantPt && !blank ? pointMinMax(bm.beam, igrid, B, s.lon, s.lat, pOpts, param, o.pointAz / 2, o.pointEl / 2, o.pointYaw / 2) : { min: null, max: null }
@@ -703,7 +750,7 @@ export function usePerfTable() {
     clearHistory()
     activeKey.value = ''
     hidden.value = {}
-    const mkSt = (s) => ({ id: newId(), country: s.country || '', city: s.city || '', desig: s.desig || '', lon: num(s.lon), lat: num(s.lat), tMs: finOrNull(s.tMs), altM: finOrNull(s.altM) })
+    const mkSt = (s) => ({ id: newId(), country: s.country || '', city: s.city || '', desig: s.desig || '', lon: coordinate('lon', s.lon), lat: coordinate('lat', s.lat), tMs: finOrNull(s.tMs), altM: finOrNull(s.altM) })
     // 老快照（没有 filterDefault 标记）：filterOn:true 是旧出厂默认落下的、分不清是不是用户勾的 → 一次性归零；阈值保留
     const legacyFilter = st.filterDefault !== 'off', legacyCity = st.cityDefault !== 'off'
     const fill = (o) => { const f = fillOpts(o); if (legacyFilter) f.filterOn = false; if (legacyCity) f.cityShow = false; return f }
@@ -729,7 +776,7 @@ export function usePerfTable() {
     cityGroups.value = Array.isArray(st.cityGroups)
       ? st.cityGroups.filter((g) => g && Array.isArray(g.cities)).map((g) => ({
           id: gid(), name: String(g.name || '城市组'),
-          cities: g.cities.map((c) => ({ country: c.country || '', city: c.city || '', desig: c.desig || '', lon: num(c.lon), lat: num(c.lat), tMs: finOrNull(c.tMs), altM: finOrNull(c.altM) }))
+          cities: g.cities.map((c) => ({ country: c.country || '', city: c.city || '', desig: c.desig || '', lon: coordinate('lon', c.lon), lat: coordinate('lat', c.lat), tMs: finOrNull(c.tMs), altM: finOrNull(c.altM) }))
         }))
       : []
   }

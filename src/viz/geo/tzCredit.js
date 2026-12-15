@@ -6,4 +6,4 @@
 // 时区图层开关与关于窗口的悬停提示共用此串。tzdb 是公有领域，列出只为标明规则版本。
 // ★ 整串是 uiDict 的 EXACT 键（英文档靠它）；两个版本号与随包数据一致、词典里有这条，都由 tzLayer.test.mjs 守门 ——
 //   重跑 npm run tz:build 换了版本，这里与词典键一起改。
-export const TZ_CREDIT = '时区边界 © OpenStreetMap 贡献者（ODbL 1.0）· timezone-boundary-builder 2026e · tzdb 2026e'
+export const TZ_CREDIT = '时区边界 © OpenStreetMap 贡献者（ODbL 1.0）· timezone-boundary-builder 2026f · tzdb 2026f'

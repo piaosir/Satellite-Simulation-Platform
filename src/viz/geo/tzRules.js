@@ -1,4 +1,4 @@
-// 时区规则（tzdb 2026e，构建期由 scripts/build-timezones.mjs 从 PyPI tzdata 2026.5 的 TZif 打包成 ./tz/tzRules.json）。
+// 时区规则（tzdb 2026f，构建期由 scripts/build-timezones.mjs 从 PyPI tzdata 2026.6 的 TZif 打包成 ./tz/tzRules.json）。
 //
 // ★ 时区图层一律走这一份，不许用 Intl / Date 取任何地方时区的偏移：Electron 31 自带的 ICU 时区库是 2024a，
 //   巴拉圭、智利艾森、BC / 阿尔伯塔 / 西北地区 / 曼尼托巴、摩洛哥（2026-09-20 回 +00）都算错。

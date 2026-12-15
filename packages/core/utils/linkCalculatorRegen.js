@@ -21,8 +21,7 @@
 //     C/(N+I)=门限+余量」反解所需热噪声线性份额 = 目标线性 − 干扰线性 → 所需热噪声 C/N →
 //     所需功放 W（热噪声与功放 1:1），再以 power 模式重算得到完全自洽的结果。
 //
-// 下行 / 转发器参数在再生口径下数学上相消，但引擎需要一套完整入参才能良定求解——由渲染层
-// buildRegenParams 提供 NGSO 默认占位值（本模块不重复内置默认，保持职责单一）。
+// 通过 groundSide 只解所需星地段。星间单跳仅计算射频路径，无地面探针。
 
 const modeSolver = require('./modeSolver.js');
 const { carrierPfd } = require('./fluxDensity.js');
@@ -53,7 +52,7 @@ function setOutputPrecisionBoost(n) {
   return prev;
 }
 
-function _num(v) { const n = parseFloat(v); return isNaN(n) ? null : n; }
+function _num(v) { const n = strictNumMod.strictNum(v); return Number.isFinite(n) ? n : null; }
 
 // 再生式直接并联干扰时，留空的 ACI / ASI / IM 是「不计入」，与借用的弯管引擎缺省不同。
 // 快照保留这层真实语义；XPI 仍由基础引擎的设备值与雨致去极化求得。
@@ -119,7 +118,7 @@ function _inverseFailure() {
 }
 
 function _matchesTarget(d, targetMargin) {
-  return Number.isFinite(d.exact.linkmargin) && Math.abs(d.exact.linkmargin - targetMargin) <= 1e-9;
+  return Number.isFinite(d?.exact?.linkmargin) && Math.abs(d.exact.linkmargin - targetMargin) <= 1e-9;
 }
 
 // 再生式上行 C/(N+I)（dB）：到达卫星热噪声 C/N 与直接合并干扰并联。热噪声缺失时返回 null。
@@ -146,9 +145,9 @@ function _scopeFlux(d, side) {
 }
 const ART21_NUM_KEYS = ['ituPfdBandMarginResult','ituPfdExceptionMarginResult','pfdFreeSpaceRefBwResult', 'ituPfdLimitResult', 'ituPfdMarginResult', 'ituPfdLimitPerM2', 'ituPfdRefBandwidth'];
 function _art21Clear(d) {
-  for (const k of ART21_NUM_KEYS) if (k in d) d[k] = null;
-  if ('ituPfdRowResult' in d) d.ituPfdRowResult = '';
-  if ('ituPfdMissingResult' in d) d.ituPfdMissingResult = '';
+  for (const k of ART21_NUM_KEYS) d[k] = null;
+  d.ituPfdRowResult = '';
+  d.ituPfdMissingResult = '';
   return d;
 }
 function _hopResult(data) {
@@ -225,9 +224,9 @@ function _finishHop(d, side, sat) {
 function _reframeUplinkOnly(d, sat) {
   _scopeFlux(d, 'up');
   const thr = _num(d.thresholdCN);
-  // 上行 C/(N+I)：直接合并干扰口径重算，覆盖引擎原弯管口径 uplinkCN。热噪声缺失时兜底用引擎值。
-  let upCN = _regenUplinkCN(d, sat);
-  if (upCN == null) upCN = _num(d.uplinkCN);
+  // 本跳缺少热噪声时禁止借用其他口径的合成值。
+  const upCN = _regenUplinkCN(d, sat);
+  if (!Number.isFinite(upCN)) return null;
   if (upCN != null) {
     d.uplinkCN = upCN;
     d.uplinkWithIslCN = upCN;   // 再生无 ISL：含 ISL 值退化为 uplinkCN
@@ -287,6 +286,7 @@ function computeRegenUplinkMode(satParams, inputs, opt) {
     const r = modeSolver.computeLinkModeNGSO(sp, inp, { mode: 'power', powerW: w, captureInputs: opt.captureInputs });
     if (!r || !r.success) return r;
     const d = _reframeUplinkOnly(_hopResult(r.data), sp);
+    if (!Number.isFinite(d?.exact?.linkmargin)) return _inverseFailure();
     return { success: true, data: d, mode: 'power', resolvedMargin: _num(d.exact?.linkmargin ?? d.linkmargin), ..._capturedInputs(r, sp) };
   }
 
@@ -336,8 +336,9 @@ function _regenDownlinkThermalCN(d, gtEff) {
   const noiseBW = _num(d.RXnoiseBW);
   if (eirp == null || fsl == null || noiseBW == null || gtEff == null || !isFinite(gtEff)) return null;
   const atm = _num(d.downlinkTotalAttenuationResult);
-  const misc = _num(d.downlinkMiscLossResult) || 0;
-  const gtDeg = _num(d.gOverTdegradationResult) || 0;             // 雨致 G/T 劣化（噪温模式恒计入）
+  const misc = _num(d.downlinkMiscLossResult);
+  const gtDeg = _num(d.gOverTdegradationResult);             // 雨致 G/T 劣化（噪温模式恒计入）
+  if (![misc, gtDeg, atm].every(Number.isFinite)) return null;
   const cLevelAtGround = eirp - fsl - atm - misc;  // 卫星下行 EIRP 到地面载波电平
   return cLevelAtGround + gtEff - gtDeg + 228.6 - noiseBW;        // −k = +228.6 (dBW/K/Hz)
 }
@@ -346,7 +347,6 @@ function _regenDownlinkThermalCN(d, gtEff) {
 function _reframeDownlinkOnly(d, sat, gtEff) {
   _scopeFlux(d, 'down');
   d.appliedDownlinkRainXpd = d.downlinkRainXpdStatus === 'equipment' ? null : d.downlinkRainXPDResult;
-  d.appliedDownlinkXpdBound = d.wetDownlinkXpdBound ?? null;
   d.downlinkAppliedAttenuationResult = d.downlinkTotalAttenuationResult;
   d.downlinkCarrierLevel = d.EIRPsResult - d.downlinkTotalPathLossResult;
   d.rxInputPowerResult = d.downlinkCarrierLevel + d.rxAntennaGainResult - d.rxFeederLossResult;
@@ -358,9 +358,8 @@ function _reframeDownlinkOnly(d, sat, gtEff) {
   d.appliedGtLossResult = d.gOverTdegradationResult;
   if (gt != null) d.appliedGTResult = d.wetGTResult = gt - d.appliedGtLossResult;
   if (gt != null) d.gOverTeResult = gt;   // 回填「实际所用 G/T」，供瀑布/详情展示
-  // 下行热噪声 C/N（再生口径重算）。缺关键量时兜底用引擎值。
-  let thermal = _regenDownlinkThermalCN(d, gt);
-  if (thermal == null) thermal = _num(d.downlinkThermalCN);
+  const thermal = _regenDownlinkThermalCN(d, gt);
+  if (!Number.isFinite(thermal)) return null;
   if (thermal != null) {
     const intfLin = _regenIntfLinear(d, sat, 'Downlink');
     const dnCN = -10 * Math.log10(Math.pow(10, -thermal / 10) + intfLin);
@@ -414,7 +413,7 @@ function computeRegenDownlinkMode(satParams, inputs, opt) {
   const inp = { ...strictNumMod.strictInputs(inputs || {}, strictNumMod.LINK_INPUT_NUM_KEYS),
     groundSide:'down' };
 
-  // 跑一次 NGSO 引擎拿下行损耗/几何中间量（上行 PA 自动解，不参与）
+  // 只求下行损耗、几何和设备噪温。
   const base = modeSolver.computeLinkModeNGSO(sp, inp, { mode: 'margin', captureInputs: opt.captureInputs });
   if (!base || !base.success) return base;
   const d0 = _hopResult(base.data);
@@ -434,6 +433,7 @@ function computeRegenDownlinkMode(satParams, inputs, opt) {
     const gtPin = _num(opt.gtDb);
     const gt = (gtPin != null && isFinite(gtPin)) ? gtPin : gtEff;
     const d = _reframeDownlinkOnly(d0, sp, gt);
+    if (!Number.isFinite(d?.exact?.linkmargin)) return _inverseFailure();
     return { success: true, data: d, mode: 'power', resolvedMargin: _num(d.exact?.linkmargin ?? d.linkmargin), resolvedGT: gt, ..._capturedInputs(base, sp) };
   }
 
@@ -549,12 +549,17 @@ function _reframeIslOnly(d, availPct) {
 function computeRegenIslMode(satParams, inputs, opt) {
   opt = opt || {};
   if (!_calcNGSO) return { success: false, message: 'NGSO 引擎不可用（linkCalculatorNGSO 加载失败）' };
+  for (const key of ['islHopDistance', 'islFreq', 'islGT', 'islEirp', 'islMiscLoss']) {
+    const v = satParams?.[key];
+    if (v != null && v !== '' && _num(v) == null) return { success: false, message: '微波星间参数无效' };
+  }
   // 强制 ISL RF 单跳（islHopDistance 已由几何最差距离注入 satParams）
   const sp = Object.assign({}, strictNumMod.strictInputs(satParams || {}, strictNumMod.LINK_SAT_NUM_KEYS), { islMode: 'rf', islHops: 1 });
-  const r = _calcNGSO(sp, inputs || {}, opt);
+  const r = _calcNGSO(sp, { ...inputs, groundSide: 'isl' }, opt);
   if (!r || !r.success) return r || { success: false, message: 'ISL 计算失败' };
   const d = _reframeIslOnly(_islIntfMerge(_hopResult(r.data), sp), _num(opt.visibilityPct));
-  return { success: true, data: d, mode: 'isl', resolvedMargin: _num(d.linkmargin),
+  if (!Number.isFinite(d.exact.linkmargin)) return _inverseFailure();
+  return { success: true, data: d, mode: 'isl', resolvedMargin: d.exact.linkmargin,
     ...(r.effectiveInputs ? { effectiveInputs: r.effectiveInputs } : {}) };
 }
 
@@ -571,8 +576,8 @@ function computeRegenIslMode(satParams, inputs, opt) {
 // 简化版：软件只套用上式，各输入值由用户给定；不做 C/N₀·Eb/N₀·光子/bit·指向抖动衰落等派生。
 // 可用度（无雨）：系统可用度 = 几何互视占比（唯一稳态中断 = 丢 LOS）。
 
-// 激光功率链入参取数：空 / 非法 → d（严格口径，「80 mm」不按前缀读成 80）；合法串取值与 parseFloat 逐位同
-function _lnum(v, d) { const n = strictNumMod.strictNum(v); return (isFinite(n)) ? n : d; }
+// 空输入使用字段缺省，非法数值不能按前缀解析或静默替换。
+function _lnum(v, d) { return v == null || v === '' ? d : strictNumMod.strictNum(v); }
 
 // 再生式激光星间计算（MathWorks 简化功率链）。params 为扁平激光入参（见 regenParams.buildRegenLaserParams）；
 // params.islHopDistance（km，几何最差距离）由主计算注入。
@@ -624,6 +629,9 @@ function computeRegenLaserIslMode(params, opt) {
   // —— 接收光功率 & 链路余量 ——
   const pRxDbm = pTxDbm + oeTx + oeRx + gTx + gRx - lpTx - lpRx - lfs - otherLoss;
   const margin = pRxDbm - pReqDbm;
+  if (![pRxDbm, pReqDbm, margin, lfs, lpTx, lpRx].every(Number.isFinite)) {
+    return { success: false, message: '激光星间功率或损耗无效' };
+  }
 
   // —— 系统可用度 = 几何互视占比（无雨）——
   // 没给可见度（手动几何：星间距离由用户直接给定，不解算轨道 ⇒ 无互视统计）就不报可用度：

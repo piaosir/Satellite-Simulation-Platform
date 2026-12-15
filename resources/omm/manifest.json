@@ -1,150 +1,150 @@
 {
-  "generatedAt": "2026-11-26T17:46:39.587Z",
+  "generatedAt": "2026-12-15T13:21:50.120Z",
   "note": "内置 OMM 兜底快照（CelesTrak GP CSV + SATCAT 编目 CSV）",
   "groups": {
     "starlink": {
-      "count": 11191,
-      "bytes": 1673089,
-      "gzBytes": 542588,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "count": 11149,
+      "bytes": 1701447,
+      "gzBytes": 561974,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "oneweb": {
-      "count": 651,
-      "bytes": 94806,
-      "gzBytes": 30898,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "count": 683,
+      "bytes": 101895,
+      "gzBytes": 33581,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "kuiper": {
       "count": 427,
-      "bytes": 62882,
-      "gzBytes": 21143,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "bytes": 64154,
+      "gzBytes": 22245,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "gps": {
       "count": 32,
-      "bytes": 4835,
-      "gzBytes": 1957,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "bytes": 4855,
+      "gzBytes": 1984,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "beidou": {
       "count": 37,
-      "bytes": 5479,
-      "gzBytes": 2111,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "bytes": 5498,
+      "gzBytes": 2119,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "galileo": {
       "count": 32,
-      "bytes": 4857,
-      "gzBytes": 1834,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "bytes": 4846,
+      "gzBytes": 1843,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "qianfan": {
       "count": 275,
-      "bytes": 40075,
-      "gzBytes": 13582,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "bytes": 40804,
+      "gzBytes": 13918,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "guowang": {
       "count": 270,
-      "bytes": 42003,
-      "gzBytes": 13450,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "bytes": 42608,
+      "gzBytes": 13713,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "geo": {
-      "count": 554,
-      "bytes": 74808,
-      "gzBytes": 28083,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "count": 550,
+      "bytes": 74533,
+      "gzBytes": 27545,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "glonass": {
-      "count": 27,
-      "bytes": 4044,
-      "gzBytes": 1626,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "count": 28,
+      "bytes": 4202,
+      "gzBytes": 1710,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "o3b": {
       "count": 33,
-      "bytes": 4676,
-      "gzBytes": 1767,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "bytes": 4675,
+      "gzBytes": 1772,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "iridium": {
       "count": 80,
-      "bytes": 11804,
-      "gzBytes": 4059,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "bytes": 12041,
+      "gzBytes": 4122,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "globalstar": {
       "count": 36,
-      "bytes": 5663,
-      "gzBytes": 2140,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "bytes": 5717,
+      "gzBytes": 2146,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "stations": {
-      "count": 18,
-      "bytes": 2945,
-      "gzBytes": 1001,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "count": 17,
+      "bytes": 2820,
+      "gzBytes": 841,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "planet": {
-      "count": 136,
-      "bytes": 20156,
-      "gzBytes": 7363,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "count": 134,
+      "bytes": 20157,
+      "gzBytes": 7520,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "spire": {
       "count": 72,
-      "bytes": 11216,
-      "gzBytes": 4605,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "bytes": 11402,
+      "gzBytes": 4722,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "active": {
-      "count": 16937,
-      "bytes": 2508695,
-      "gzBytes": 861485,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "count": 16966,
+      "bytes": 2562580,
+      "gzBytes": 892356,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "gnss": {
-      "count": 154,
-      "bytes": 22250,
-      "gzBytes": 8498,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "count": 155,
+      "bytes": 22451,
+      "gzBytes": 8633,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "weather": {
       "count": 75,
-      "bytes": 10860,
-      "gzBytes": 4425,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "bytes": 11054,
+      "gzBytes": 4520,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "earth-resources": {
-      "count": 167,
-      "bytes": 24320,
-      "gzBytes": 10047,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "count": 166,
+      "bytes": 24713,
+      "gzBytes": 10279,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "sar": {
-      "count": 137,
-      "bytes": 20358,
-      "gzBytes": 8189,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "count": 138,
+      "bytes": 20837,
+      "gzBytes": 8385,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "science": {
-      "count": 45,
-      "bytes": 6582,
-      "gzBytes": 2963,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "count": 44,
+      "bytes": 6576,
+      "gzBytes": 2956,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "amateur": {
-      "count": 99,
-      "bytes": 14964,
-      "gzBytes": 6494,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "count": 97,
+      "bytes": 14958,
+      "gzBytes": 6544,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     },
     "satcat": {
-      "count": 71464,
-      "bytes": 6811218,
-      "gzBytes": 1485834,
-      "generatedAt": "2026-11-26T17:46:39.587Z"
+      "count": 71662,
+      "bytes": 6829184,
+      "gzBytes": 1488417,
+      "generatedAt": "2026-12-15T13:21:50.120Z"
     }
   }
 }

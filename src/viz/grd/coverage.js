@@ -87,7 +87,7 @@ export function perturbSpacecraft(basis, azDeg = 0, elDeg = 0, yawDeg = 0) {
   return { S, x: rot(basis.x), y: rot(basis.y), z: rot(basis.z) }
 }
 // 有限、非零的三元数组（本体轴入参的把关：宿主给坏了就当没给，退回现构体轴）
-const isAxis = (v) => !!(v && v.length === 3 && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]) && (v[0] || v[1] || v[2]))
+export const isAxis = (v) => !!(v && v.length === 3 && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]) && (v[0] || v[1] || v[2]))
 
 // 天线姿态基底：默认 boresight=星下点(satLon,boreLat)；可设 boreLon/boreLat/yaw（WGS84）。
 // satLat/altKm = 卫星真实纬度/轨道高度（默认 GEO 赤道）：足迹大小随高度变，LEO 远小于 GEO。
@@ -548,8 +548,8 @@ export function projectGridShared(share, key, set, igrid, basis, box = null, out
 }
 
 // L1：极化取值 + 增益偏置 + 路径损耗 → dB 网格。pol: P1|P2|RSS|P1/P2|P2/P1。
-// pathLoss: 'none' | 'relative'(h/Rs)² | 'absolute' 1/(4πRs²)；hNadir=星地最近距离(=H 近似)。
-export function fieldDb(set, proj, { pol = 'P1', gainOffset = 0, pathLoss = 'none', hNadir = H } = {}) {
+// pathLoss: 'none' | 'relative'(h/Rs)² | 'absolute' 1/(4πRs²)；hNadir 为当前星下高度，与斜距同为 km。
+export function fieldDb(set, proj, { pol = 'P1', gainOffset = 0, pathLoss = 'none', hNadir } = {}) {
   const { P1, P2, NX, NY } = set, N = NX * NY, db = new Float32Array(N)
   let max = -Infinity, maxIdx = 0
   for (let k = 0; k < N; k++) {
@@ -563,10 +563,12 @@ export function fieldDb(set, proj, { pol = 'P1', gainOffset = 0, pathLoss = 'non
     else P = p1
     if (!(P > 0)) { db[k] = NaN; continue }
     let v = 10 * Math.log10(P) + gainOffset
-    if (pathLoss !== 'none' && proj) {
-      const Rs = proj.slant[k]
-      if (Rs > 0) v += pathLoss === 'relative' ? 20 * Math.log10(hNadir / Rs) : -10 * Math.log10(4 * Math.PI * Rs * Rs)
+    if (pathLoss !== 'none') {
+      const Rs = proj?.slant?.[k]
+      if (!(Rs > 0) || (pathLoss === 'relative' && !(hNadir > 0))) { db[k] = NaN; continue }
+      v += pathLoss === 'relative' ? 20 * Math.log10(hNadir / Rs) : -10 * Math.log10(4 * Math.PI * Rs * Rs)
     }
+    if (!Number.isFinite(v)) { db[k] = NaN; continue }
     db[k] = v
     if (v > max) { max = v; maxIdx = k }
   }
@@ -678,7 +680,8 @@ export function axialRatioDb(comp, icomp) {
 export function sampleBeamAt(beam, igrid, basis, lon, lat, opts = {}) {
   const { S } = basis
   // opts.hKm：目标点的大地高（km，航迹航点的实际高度；缺省 0 = 地面，与改前逐位同路）
-  const hKm = Number.isFinite(opts.hKm) ? opts.hKm : 0
+  const hKm = opts.hKm === undefined ? 0 : opts.hKm
+  if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(hKm)) return null
   const P = geodeticToEcef(lon, lat, hKm)
   const ex = P[0] - S[0], ey = P[1] - S[1], ez = P[2] - S[2]
   const rs = Math.hypot(ex, ey, ez); if (!(rs > 0)) return null
@@ -727,7 +730,8 @@ export function sampleBeamAtEcef(beam, igrid, basis, P, opts = {}) {
 // 单独抽出来是为了时段扫描的热路径——一个时刻要问 N 个波束同一个方向，方向→网格坐标的那段
 // （单位化 + 三次点积 + invGridDir）逐波束重算纯属浪费；多波束 GRD 还能先用各波束的网格盒剪枝，
 // 只对「盒子套得住这个方向」的波束插值（盒外本来就返回 null，剪枝不改结果）。
-export function sampleBeamAtParam(beam, xy, rs, { pol = 'RSS', gainOffset = 0, pathLoss = 'none', hNadir = H, wantComp = false } = {}) {
+export function sampleBeamAtParam(beam, xy, rs, { pol = 'RSS', gainOffset = 0, pathLoss = 'none', hNadir, wantComp = false } = {}) {
+  if (pathLoss !== 'none' && (!(rs > 0) || (pathLoss === 'relative' && !(hNadir > 0)))) return null
   const g = beam.grid, NX = g.NX, NY = g.NY
   const fc = (xy[0] - g.XS) / ((g.XE - g.XS) / (NX - 1))
   const fr = (xy[1] - g.YS) / ((g.YE - g.YS) / (NY - 1))
@@ -738,6 +742,7 @@ export function sampleBeamAtParam(beam, xy, rs, { pol = 'RSS', gainOffset = 0, p
   if (!(Pw > 0)) return null
   let v = 10 * Math.log10(Pw) + gainOffset
   if (pathLoss !== 'none') v += pathLoss === 'relative' ? 20 * Math.log10(hNadir / rs) : -10 * Math.log10(4 * Math.PI * rs * rs)
+  if (!Number.isFinite(v)) return null
   return { db: v, comp: (cplx && wantComp) ? { re1: _sp[2], im1: _sp[3], re2: _sp[4], im2: _sp[5] } : null }
 }
 

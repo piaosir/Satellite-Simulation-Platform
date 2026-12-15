@@ -20,9 +20,14 @@ for (const p of [geo, ngso]) {
   const mini = toMiniParams(p, { txStation: tx, rxStation: rx }).linkParams
   assert.deepEqual([mini.altitude, mini.rxAltitude], [30000000, 47])
 }
-for (const [params, h] of [[regen.buildRegenParams({}, {}, tx), 30000], [regen.buildRegenDownlinkParams({}, {}, rx), 0.047]]) {
+for (const [params, active, inactive, height] of [
+  [regen.buildRegenParams({}, {}, tx), 'altitude', 'rxAltitude', 30000],
+  [regen.buildRegenDownlinkParams({}, {}, rx), 'rxAltitude', 'altitude', .047]
+]) {
   const lp = params.linkParams
-  assert.deepEqual([lp.altitudeUnit, +lp.altitude, +lp.rxAltitude], ['km', h, h])
+  assert.deepEqual([lp.altitudeUnit, +lp[active]], ['km', height])
+  // 单向再生没有镜像站。对向站高缺席，防止改回虚拟段。
+  assert.equal(Object.hasOwn(lp, inactive), false)
 }
 assert.equal(buildRainCase(tx).altitudeUnit, 'km')
 assert.equal(NODE_ES_FIELDS.find(f => f.key === 'altitude').unit, 'km')

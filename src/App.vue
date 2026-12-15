@@ -372,7 +372,7 @@ const menus = computed(() => [
     { id: 'menu.calc.0', label: 'GSO 透明转发链路预算', icon: 'calculator', lock: true, hint: '对地静止轨道（GSO）· 透明弯管转发器：打开链路预算工作台（独立窗口）', run: openLinkBudget },
     { id: 'menu.calc.1', label: 'NGSO 透明转发链路预算', icon: 'ngso', lock: true, hint: '非对地静止轨道（NGSO，含 LEO/MEO/HEO）· 透明弯管转发器：打开链路预算工作台（独立窗口）', run: openNgso },
     { id: 'menu.calc.2', label: '再生处理（OBP）链路预算', icon: 'cpu', lock: true, hint: '星上再生处理转发器：上行 / 下行 / 星间微波 / 星间激光，链路预算解耦（独立窗口）', run: openRegen },
-    { id: 'menu.calc.3', label: '端到端链路预算（多跳 / 混合转发）', icon: 'route', lock: true, hint: '任意节点链：多颗透明星 ISL 串联 / 透明与再生混用 / 双跳地面转接，按段结算取最弱段（独立窗口）', run: openE2e },
+    { id: 'menu.calc.3', label: '端到端链路预算（多跳 / 混合转发）', icon: 'route', lock: true, hint: '任意节点链：多颗透明星 ISL 串联 / 透明与再生混用 / 双跳地面转接，按跳结算取最弱跳（独立窗口）', run: openE2e },
     { sep: true },   // 四个链路预算一组，其余计算工具一组
     { id: 'menu.calc.4', label: '日凌预报（GSO）', icon: 'sun', lock: true, hint: '打开日凌预报（独立窗口）', run: openSunOutage },
     { id: 'menu.calc.5', label: '雨衰计算', icon: 'droplets', lock: true, hint: '打开雨衰计算（独立窗口，通用于各类卫星）', run: openRain },
@@ -514,7 +514,7 @@ function appCommands() {
   for (const m of menus.value) {
     if (m.key === 'display') continue   // 视图项下面单独登记（打开而非切换）
     m.items.forEach((it, i) => {
-      if (it.sep || it.hd || it.options) return
+      if (it.sep || it.hd || it.options || it.menuOnly) return
       if (it.scope) {
         for (const opt of scopeOptions) {
           out.push({ id: 'menu.export.scope.' + opt.value, label: opt.value === 'view' ? '截图（当前视图）' : opt.label, icon: opt.icon, group: m.label, hint: opt.hint, check: expScope.value === opt.value, run: () => { expScope.value = opt.value } })
@@ -737,7 +737,7 @@ onBeforeUnmount(() => {
                 </div>
                 <label v-if="it.imagerySettings" class="imagery-bright">
                   <span>亮度</span>
-                  <input type="range" min="0.3" max="1.2" step="0.01" :value="it.bright"
+                  <input type="range" :min="it.brightRange.min" :max="it.brightRange.max" step="0.01" :value="it.bright"
                     :aria-valuetext="Math.round(it.bright * 100) + '%'" @focus="menuHi = i" @input="it.setBright" />
                   <span>{{ Math.round(it.bright * 100) }}%</span>
                 </label>
@@ -956,6 +956,7 @@ onBeforeUnmount(() => {
 .mpanel.export-menu, .mpanel.view-menu { min-width: 232px; max-height: calc(100vh - 38px); }
 .imagery-heading { display: flex; align-items: center; justify-content: space-between; }
 .view-menu .scope-switch { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; }
+.view-menu .imagery-settings .scope-switch,
 .view-menu .scope-switch[aria-labelledby="border-presets"] { grid-auto-columns: auto; }
 .imagery-bright { display: flex; align-items: center; gap: 8px; margin-top: 9px; color: var(--text-muted); font-size: var(--fs-2); }
 .imagery-bright input { flex: 1; min-width: 0; margin: 0; accent-color: var(--accent-ui); }

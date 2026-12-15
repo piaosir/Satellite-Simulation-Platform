@@ -14,7 +14,7 @@ self.onmessage=({data})=>{
       if(row.service?.runnerUp)buffers.push(row.service.runnerUp.buffer)
       self.postMessage({mesh:lastMesh===mesh?null:mesh,row},buffers)
       lastMesh=mesh
-    })
+    },issue=>self.postMessage({issue}))
     self.postMessage({done:true})
   }catch(e){self.postMessage({error:e.message})}
 }
