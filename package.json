@@ -1,6 +1,6 @@
 {
   "name": "satellite-sim-platform",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "卫星仿真平台 — 桌面端卫星链路预算与可视化（Electron + Vue3 + SQLite）",
   "author": "",
   "license": "MIT",
@@ -41,6 +41,8 @@
     "packages/core/test/strictNum.test.mjs",
     "packages/core/test/rainAttenuation.test.js",
     "packages/core/test/rainTail.test.mjs",
+    "packages/core/test/rainSweep.test.mjs",
+    "packages/core/test/rainPlot.test.mjs",
     "packages/core/test/instantAtten.test.js",
     "packages/core/test/grib2.test.js",
     "packages/core/test/qweatherJwt.test.js",

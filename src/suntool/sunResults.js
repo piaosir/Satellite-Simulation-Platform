@@ -1,16 +1,18 @@
-// 计算前冻结所有输入。屏幕、主场景和导出均只消费这次批量的输入及其返回值。
+// 计算前冻结所有输入。屏幕和导出均只消费这次批量的输入及其返回值。
 import { buildSpec, effectiveRow } from './sunParams.js'
 import { numStrict } from '../shared/num.js'
 import { tzParts, tzTag } from '../shared/tz.js'
 import { byLang } from '../shared/i18n/lang.js'
 
-export function sunInputs(sat, year, seasons, criterion, stations) {
-  const g = { satSource: sat.source, slotLon: sat.slotLon, orbit: sat.orbit, year, seasons, criterion }
+export function sunInputs(sat, year, seasons, stations) {
+  const g = { satSource: sat.source, slotLon: sat.slotLon, orbit: sat.orbit, year, seasons }
   const rows = stations.map((r, i) => {
     try {
       return { id: r._id, name: String(effectiveRow(r).stationName), spec: buildSpec(r, g) }
     } catch (e) {
-      throw new RangeError('#' + (i + 1) + ' · ' + e.message)
+      const error = new RangeError('#' + (i + 1) + ' · ' + e.message)
+      error.field = e.field
+      throw error
     }
   })
   const first = rows[0].spec
@@ -19,7 +21,7 @@ export function sunInputs(sat, year, seasons, criterion, stations) {
   const slotText = slotLon == null ? '' : Math.abs(slotLon) + (slotLon < 0 ? '°W' : '°E')
   return {
     rows, year: first.year, seasons: first.seasons,
-    criterion: { mode: first.criterion, degDb: first.degThreshold },
+    criterion: { mode: first.criterion },
     sat: {
       slotLon, slotText, source: first.orbit ? 'ephemeris' : 'slot', name: String(sat.name || '').trim() || slotText,
       orbitType: first.orbit?.type,
@@ -58,7 +60,7 @@ export async function computeSunRows(api, rows, signal, progress) {
   }
 }
 
-// 兼容旧的 UTC 日期 + 秒串。新事件的绝对时间不拼串，定位时不取整。
+// 兼容旧的 UTC 日期 + 秒串。新事件保留原始毫秒。
 export function eventTimes(d) {
   const utc = (k, date) => Number.isFinite(d[k + 'Ms']) ? d[k + 'Ms'] : Date.parse((date || d.date) + 'T' + d[k + 'TimeUTC'] + 'Z')
   const startMs = utc('start')
@@ -70,6 +72,14 @@ export function eventTimes(d) {
 }
 
 const p2 = n => String(n).padStart(2, '0')
+// 时间表用统一的时分秒，亚秒事件保留毫秒。用真实时长，避免跨日或夏令时切换时相减出错。
+export function durationClock(sec) {
+  const short = sec < 1
+  const ms = short ? Math.round(sec * 1000) : Math.round(sec) * 1000
+  return [Math.floor(ms / 3600000), Math.floor(ms / 60000) % 60, Math.floor(ms / 1000) % 60].map(p2).join(':')
+    + (short ? '.' + String(ms % 1000).padStart(3, '0') : '')
+}
+
 function stamp(ms, mode, short) {
   // 在 UTC 轴上统一舍入，再查该时刻的时区偏移（可能刚好是一次 DST 跃迁）。
   const t = short ? Math.round(ms) : Math.round(ms / 1000) * 1000
@@ -98,7 +108,6 @@ export function sunSection(result, mode) {
     const disp = t => (t.date === st.date ? '' : t.date + ' ') + t.time + (zones.size > 1 ? ' ' + t.zone : '')
     const [a, b, c] = mode === 'utc' ? parts : [ms.startMs, ms.peakMs, ms.endMs].map(x => stamp(x, 'utc', short))
     const durSec = d.durationExactSec ?? d.durationSec
-    const flux = Object.hasOwn(d, 'f107') ? d : model
     return {
       ...ms, no: i + 1,
       date: st.date, peakDate: pk.date, endDate: en.date,
@@ -107,16 +116,13 @@ export function sunSection(result, mode) {
       dateDisp: st.date, startDisp: disp(st), peakDisp: disp(pk), endDisp: disp(en),
       startUtc: a.time, peakUtc: b.time, endUtc: c.time,
       startZone: st.zone, peakZone: pk.zone, endZone: en.zone,
-      durSec, durMin: Math.round(durSec / 6) / 10, durStr: short ? durSec.toFixed(3) + 's' : d.durationStr,
-      peakDb: d.peakCNdeg, serviceDb: d.peakServiceDeg, sep: d.peakSeparation, isPeak: !!d.isPeak,
+      durSec, durMin: Math.round(durSec / 6) / 10, durStr: durationClock(durSec),
+      sep: d.peakSeparation, isPeak: !!d.isPeak,
       orbitKind: d.orbitKind,
       orbitLabel: d.orbitKind === 'overlay' ? byLang('叠加星历', 'Ephemeris overlay') :
         d.orbitKind === 'ephem' ? byLang('星历文件', 'Ephemeris file') : d.orbitKind === 'sgp4' ? 'SGP4' : '',
       epochAgeDays: d.epochAgeDays, satAz: d.satAz, satEl: d.satEl, satLon: d.satLon,
-      thresholdAngle: d.thresholdDeg ?? result.thresholdAngle,
-      solarTemp: d.solarTemp ?? model.solarTemp,
-      f107: flux.f107, f107Source: flux.f107Source, f107At: flux.f107At,
-      f107Product: flux.f107Product, f107FetchedAt: flux.f107FetchedAt
+      thresholdAngle: d.thresholdDeg ?? result.thresholdAngle
     }
   })
   return {
@@ -134,10 +140,8 @@ export function sunExport(inputs, results, mode, lang) {
   const { sat, year, seasons, criterion, rows } = inputs
   const zones = new Set()
   const stations = rows.map(({ id, name, spec }) => {
-    const { lat, lon, altitudeM, band, customFreq: freq, diameter, sysTemp, feederLossDb,
-      noiseReference, mainBeamEfficiency, propagationLossDb, marginDb, noiseShare } = spec
-    const st = { name, lat, lon, altitudeM, band, freq, diameter, sysTemp, feederLossDb,
-      noiseReference, mainBeamEfficiency, propagationLossDb, marginDb, noiseShare }
+    const { lat, lon, altitudeM, band, customFreq: freq, diameter } = spec
+    const st = { name, lat, lon, altitudeM, band, freq, diameter }
     for (const s of seasons) {
       const section = sunSection(results[id]?.[s], mode)
       st[s] = section

@@ -12,12 +12,12 @@
 //      一类文字判定 —— 见仓库根 CLAUDE.md。
 //   ⑤ scan.rows / summary 里的数都是【数】，小数位由渲染器定（同瀑布段 fixedDecimals 的做法）。
 
-import { reportSubject, labelBundle, schemeOf, schemeName, schemeSub, defaultDocInfo, translate } from './lbReport.js'
-import { num } from './lbSla.js'
+import { reportSubject, labelBundle, schemeOf, schemeName, schemeSub, defaultDocInfo, translate, propagationUsage } from './lbReport.js'
+import { num, qefOf } from './lbSla.js'
 import { slaRefList } from './stdLedger.js'
 
 /** 报告名：与全报告 §4 的章名一致（「服务等级指标（SLA）」），不叫「服务等级协议技术附件」 */
-export function slaReportTitle(satName, _band, lang, orbitType) {
+export function slaReportTitle(satName, lang, orbitType) {
   const en = lang === 'en'
   if (orbitType === 'E2E') return en ? 'End-to-End Link Service Level Metrics (SLA)' : '端到端链路服务等级指标（SLA）'
   return reportSubject(satName, lang) + (en ? 'Service Level Metrics (SLA)' : '服务等级指标（SLA）')
@@ -59,13 +59,13 @@ const DEFS = {
   cir: {
     def: D('设计可用度下、链路余量不小于零时的信息速率。', 'Information rate at the design availability with a link margin of not less than zero.'),
     fml: 'CIR = 符号速率 × 组合效率', fmlEn: 'CIR = symbol rate × combined efficiency',
-    basis: 'ETSI EN 302 307-1/-2'
+    basis: '—'
   },
   mir: {
     def: D('ACM 在同一符号速率内切到晴空可支撑的最高效率档时的信息速率，保留同样的系统余量。',
       'Information rate when ACM switches, at the same symbol rate, to the highest-efficiency mode the clear-sky condition supports, keeping the same system margin.'),
     fml: 'Es/N₀(晴空) − 系统余量 ≥ 门限(档)', fmlEn: 'Es/N₀(clear sky) − system margin ≥ threshold(mode)',
-    basis: 'ETSI EN 302 307-1/-2'
+    basis: '—'
   },
   owd: {
     def: D('信号自发信端到收信端的单程传输时延，不含地面段与排队。',
@@ -89,16 +89,14 @@ const DEFS = {
   blerTarget: {
     def: D('3GPP 载波配置中设定的目标块差错率；MCS 表的解调门限按它定义（首传，不含 HARQ 重传）。',
       'Target block error ratio set in the 3GPP carrier configuration; the MCS-table demodulation thresholds are defined at it (first transmission, without HARQ retransmission).'),
-    fml: '—', fmlEn: '—', basis: '3GPP TS 38.214 / TS 36.213（首传 BLER 目标）', basisEn: '3GPP TS 38.214 / TS 36.213 (first-transmission BLER target)'
+    fml: '—', fmlEn: '—', basis: '载波配置', basisEn: 'Carrier configuration'
   },
   loss: {
     def: D('可用时间内 IP 分组丢失比例的上限；中断时段不计入本项统计。只对 DVB 家族与未编码载波给出：3GPP NTN 载波的门限是首传 BLER 目标、未建 HARQ 重传模型，不给本项建议值。',
       'Upper bound on the proportion of IP packets lost within the available time; outage periods are excluded from this statistic. Given only for DVB-family and uncoded carriers: 3GPP NTN thresholds are first-transmission BLER targets and no HARQ retransmission model is applied, so no value is suggested.'),
     fml: 'p = 1 − (1 − FER)^N_f，N_f = ⌈8L / K⌉',
     fmlEn: 'p = 1 − (1 − FER)^N_f, N_f = ⌈8L / K⌉',
-    // QEF 判据按门限所在原表：DVB-S2 = EN 302 307-1 §4.1 / 表 13（PER 10⁻⁷），DVB-S2X = EN 302 307-2 第 6 章（FER 10⁻⁵）
-    basis: 'ETSI EN 302 307-1 §4.1 / EN 302 307-2 第 6 章（QEF）/ ITU-R S.1062',
-    basisEn: 'ETSI EN 302 307-1 §4.1 / EN 302 307-2 clause 6 (QEF) / ITU-R S.1062'
+    basis: 'ITU-R S.1062'
   },
   respond: {
     def: D('自故障申告至响应的时限，按合同约定给定。', 'Time limit from fault report to response, given by contract.'),
@@ -111,7 +109,7 @@ const DEFS = {
   sunOutage: {
     def: D('日凌引起下行热噪声 C/N 恶化达到 1 dB 的时间。',
       'Time with downlink thermal C/N degradation of at least 1 dB during solar transit.'),
-    fml: 'ΔT_太阳 / T_系统 → C/N 恶化 ≥ 1 dB', fmlEn: 'ΔT_sun / T_sys → C/N degradation ≥ 1 dB', basis: '—'
+    fml: 'ΔT_太阳 / T_系统 → C/N 恶化 ≥ 1 dB', fmlEn: 'ΔT_sun / T_sys → C/N degradation ≥ 1 dB', basis: 'ITU-R S.1525-1'
   },
   sunService: {
     def: D('日凌引起端到端 C/(N+I) 恶化达到晴空解调余量的时间。',
@@ -120,7 +118,7 @@ const DEFS = {
     basis: 'ITU-R S.1525-1'
   },
   txFreq: {
-    def: D('上行载波中心频率及其占用的频段。', 'Uplink carrier centre frequency and the band it occupies.'),
+    def: D('上行载波的中心频率与占用范围。', 'Uplink carrier centre frequency and occupied frequency range.'),
     fml: 'f_c ± B / 2', fmlEn: 'f_c ± B / 2', basis: '—'
   },
   txBw: {
@@ -151,8 +149,10 @@ const DEFS = {
  * 条款定义表：只列 keys 里真出现过的条款（顺序按 SLA_ITEMS 的排布，由调用方给的 keys 顺序定）。
  * @param keys  出现过的条款 key（端到端的 settledBw:0 这类按基名归并）
  */
-export function slaDefinitions(keys, terms, lang, monthly) {
+export function slaDefinitions(keys, terms, lang, monthly, refs = [], ground = true) {
   const en = lang === 'en'
+  const air = refs.map(r => r.id).filter(id => /^(ETSI EN 302 307|3GPP TS)/.test(id))
+  const dvb = air.filter(id => id.startsWith('ETSI'))
   const period = en ? (monthly ? 'Worst month' : 'Annual mean') : (monthly ? '最坏月' : '年平均')
   const inTime = en ? 'Within available time' : '可用时间内'
   const PERIOD_OF = { propAvail: period, visAvail: period, sysAvail: period, outageMin: period, loss: inTime, sunOutage: en ? 'Annual' : '年', sunService: en ? 'Annual' : '年' }
@@ -160,14 +160,18 @@ export function slaDefinitions(keys, terms, lang, monthly) {
   for (const k of keys) {
     const d = DEFS[k]
     if (!d) continue
+    let basis = en ? (d.basisEn || d.basis) : d.basis
+    if (k === 'cir' || k === 'mir') basis = air.join(' / ') || '—'
+    if (k === 'loss') basis = [...dvb, d.basis].join(' / ')
+    if (k === 'propAvail' && !ground) basis = '—'
     out.push({
       key: k,
       term: terms[k] || k,
       definition: en ? d.def.en : d.def.zh,
-      formula: (monthly && k === 'propAvail'
+      formula: (monthly && ground && k === 'propAvail'
         ? (en ? 'Convert each propagation path with P.841. ' : '按 P.841 逐条换算星地路径。') : '') + (en ? d.fmlEn : d.fml),
       period: PERIOD_OF[k] || '—',
-      basis: en ? (d.basisEn || d.basis) : d.basis
+      basis
     })
   }
   return out
@@ -181,7 +185,7 @@ export function slaExclusions(lang) {
 }
 
 // —— 引用标准 ——
-// 只列这份报告真用到的：传播那几项恒有；月口径才有 P.841；有 DVB / NTN 链路才有各自的标准。
+// 只列这份报告真用到的：星地路径才有大气传播与最坏月换算，空口按各跳载波判定。
 // 编号 / 版本 / 名称 / 用途一律从标准台账出（packages/core/data/standards.json 的 report.sla 与 sla 两栏，
 // 经 shared/stdLedger.js），与链路预算报告的参考文献同一份。
 // DVB 一条拆成 EN 302 307-1 V1.4.1（PER 10⁻⁷）与 -2 V1.4.1（FER 10⁻⁵）两份——两种 QEF 判据出自两份标准。
@@ -191,7 +195,41 @@ export function slaRefs(lang, o) {
   return slaRefList(o || {}, lang)
 }
 
-// —— 逐链路的一句话摘要（卫星 / 频段 / 载波 / 几何）——
+// 用原始出参区分各跳，避免从显示名、站名或不同制式共有的 TBS 值猜测体制。
+function slaUsage(links, scheme) {
+  const used = { ground: false, dvbS2: false, dvbS2x: false, nr: false, nbiot: false }
+  const paths = []
+  for (const l of links) {
+    if (l.ok === false || !l.sla?.rows?.length) continue
+    const d = l.data || {}
+    paths.push(d)
+    const mode = scheme.orbitType === 'REGEN' ? l.regenMode || d.linkType || scheme.regenMode : ''
+    const hops = scheme.orbitType === 'E2E' ? d.hops : null
+    const spaceOnly = hops?.length && hops.every(h => h.type === 'isl' || h.type === 'laser')
+    if (mode !== 'isl' && mode !== 'laser' && !spaceOnly) used.ground = true
+    if (mode === 'laser' || (spaceOnly && hops.every(h => h.type === 'laser'))) continue
+    const keys = l.carrierKeys?.length ? l.carrierKeys : [l.carrierStd]
+    for (let i = 0; i < Math.max(keys.length, d.carriers?.length || 0); i++) {
+      if (d.segments?.[i]?.laser) continue
+      const c = d.carriers?.[i] || (i === 0 ? d : {})
+      const std = keys[i] || ''
+      if (c.phyKindResult === 'nr') used.nr = true
+      else if (c.phyKindResult === 'nbiot') used.nbiot = true
+      else if (/^3GPP (NR-NTN|NTN NR)/i.test(std)) used.nr = true
+      else if (/^3GPP (NB-IoT NTN|NTN NB-IoT)/i.test(std)) used.nbiot = true
+      else if (/^DVB-S2/.test(std)) {
+        // S2X 正常帧含 S2 遗留档，按实际调制和码率选表 13 或表 20a。
+        const q = qefOf({ dvbStandard: std, modulation: c.modulationResult,
+          fec: c.fecResult, modcodLabel: i === 0 ? l.modcod : '' })
+        if (q?.kind === 'PER') used.dvbS2 = true
+        if (q?.kind === 'FER') used.dvbS2x = true
+      }
+    }
+  }
+  return { ...used, ...propagationUsage(paths) }
+}
+
+// —— 逐链路的一句话摘要（卫星 / 载波 / 几何）——
 // 数取引擎出参（与条款同源）；取不到的键留 null，渲染器按「—」出。
 function summaryOf(l, calc) {
   const d = { ...l.data, ...l.data?.exact }
@@ -199,7 +237,6 @@ function summaryOf(l, calc) {
   const n = (k) => num(d[k])
   return {
     satellite: l.satellite || c.satelliteName || '',
-    band: l.band || c.frequencyBand || '',
     carrier: {
       infoRate: n('infoRateResult'),
       modcod: l.modcod || '',
@@ -235,7 +272,7 @@ function scanOf(l) {
  *   lang, adaptUnits, doc, appVersion, orbitType, regenMode, calc,
  *   slaParams  已翻好的参数行（lbSla.slaParamRows(...) 的产物）
  *   monthly    考核周期（0/1）
- *   links      [{ no, rowId, txName, rxName, ok, error, data, satellite, band, modcod,
+ *   links      [{ no, rowId, txName, rxName, ok, error, data, satellite, modcod,
  *                 sla（slaReportBlock 的产物）, scan（含 comp / outage 的档位行）, sunOutage }]
  *   definitions / refs  可选覆盖（缺省按本文件的表按 lang 组）
  * }
@@ -245,6 +282,7 @@ export function buildSlaReportModel(o) {
   const lang = o.lang === 'en' ? 'en' : 'zh'
   const t = labelBundle(lang)
   const scheme = schemeOf(o.orbitType || 'GEO', o.regenMode || 'uplink')
+  const calc = { satelliteName: o.calc?.satelliteName || '' }
   const monthly = !!num(o.monthly)
   const links = (o.links || []).map((l) => ({
     no: l.no, rowId: l.rowId, txName: l.txName || '', rxName: l.rxName || '',
@@ -253,7 +291,7 @@ export function buildSlaReportModel(o) {
     ok: !!l.ok, error: l.error || '',
     sla: l.sla || null,
     scan: scanOf(l),
-    summary: summaryOf(l, o.calc),
+    summary: summaryOf(l, calc),
     sunOutage: l.sunOutage || null,
     sunService: l.sunService || null
   }))
@@ -268,31 +306,28 @@ export function buildSlaReportModel(o) {
       if (!terms[base]) { terms[base] = r.label; seen.push(base) }
     }
   }
-  // 引用哪几份标准由【链路真用了什么】定：3GPP NTN 看物理层出参或体制名，DVB 看「选了标准」。
-  // 报告里没算的东西不该给读者一个出处（同 lbReport.methodology 里 extCI 那条口径）。
-  const isNtn = (l) => /3GPP|NTN/i.test(String(l.carrierStd || '')) || num((l.data || {}).phyTbsResult) !== null
-  const hasNtn = o.hasNtn !== undefined ? !!o.hasNtn : (o.links || []).some(isNtn)
-  const hasDvb = o.hasDvb !== undefined ? !!o.hasDvb
-    : (o.links || []).some((l) => String(l.carrierStd || 'custom') !== 'custom' && !isNtn(l))
+  const used = slaUsage(o.links || [], scheme)
+  const refs = o.refs || slaRefs(lang, { monthly, used, hasDvb: o.hasDvb, hasNtn: o.hasNtn,
+    sun: seen.includes('sunOutage') || seen.includes('sunService') })
 
   return {
     v: 1, kind: 'sla', lang, scheme, t, adaptUnits: !!o.adaptUnits, monthly,
     // 体制名按 lang 翻好随模型走（scheme 本身是描述子，label 恒中文——渲染器不该再去翻它）
     schemeText: schemeName(scheme, lang) + (schemeSub(scheme, lang) ? '　·　' + schemeSub(scheme, lang) : ''),
-    doc: Object.assign({}, defaultDocInfo(scheme, (o.calc || {}).satelliteName, lang, (o.calc || {}).frequencyBand), o.doc, {
-      title: (o.doc && o.doc.title) || slaReportTitle((o.calc || {}).satelliteName, (o.calc || {}).frequencyBand, lang, scheme.orbitType),
+    doc: Object.assign({}, defaultDocInfo(scheme, calc.satelliteName, lang), o.doc, {
+      title: (o.doc && o.doc.title) || slaReportTitle(calc.satelliteName, lang, scheme.orbitType),
       appVersion: o.appVersion || '',
       generatedAt: new Date().toISOString()
     }),
-    calc: Object.assign({}, o.calc || {}),
+    calc,
     hasSla,
     slaParams: o.slaParams || [],
     links,
-    definitions: o.definitions || slaDefinitions(seen, terms, lang, monthly),
+    definitions: o.definitions || slaDefinitions(seen, terms, lang, monthly, refs, used.ground),
     // 可用度构成（§5）：本体制计入哪几项各几次，与连乘时用的那一份同源（lbSla.slaComposition）
     composition: o.composition || [],
     exclusions: slaExclusions(lang),
-    refs: o.refs || slaRefs(lang, { monthly, hasDvb, hasNtn }),
+    refs,
     unitMode: translate(o.adaptUnits ? '自适应' : '锁定', lang)
   }
 }

@@ -16,7 +16,6 @@ import { normalizeMount, normalizeAttitude, defaultMount, isValidModelId, ATTITU
 import { defaultUpBody, isUpDegenerate } from '../../packages/core/models/bodyFrame.mjs'
 import { applyMountTemplate, listMountTemplates } from '../../packages/core/models/mountTemplates.mjs'
 import { maskSignature, triExcludeName } from '../../packages/core/models/mask.mjs'
-import { BAND_FREQ } from '../linkbudget/satPresets.js'
 
 const D2R = Math.PI / 180, R2D = 180 / Math.PI
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v)
@@ -197,28 +196,30 @@ export function antennaFromText(v, prev, ctx = {}) {
   return undefined
 }
 
+// 仅兼容模型工作台读旧库时的星侧太阳侵入默认频率（GHz）。新条目只读取实际载频。
+const LEGACY_UPLINK_GHZ = { L: 1.6, S: 2.1, X: 8, ExtC: 6.545, C: 6.15, ExtKu: 13.85, Ku: 14.25, 'Ku-BSS': 17.5, Ka: 29.5, Q: 30, V: 52 }
+
 /**
  * 链路预算卫星库条目（satSources.lbLibrarySats 的一项）→ 天线引用 lbAntenna 用得上的标量：
- *   freqGHz 星上接收频率 = 上行中心频率（表单没填按工作频段的出厂上行频率，同 satPresets.BAND_FREQ）；
+ *   freqGHz 星上接收频率 = 上行中心频率；
  *   gtDbK 卫星 G/T（GEO / NGSO 表单的「G/Tref」、端到端的「G/T」）；eirpDbw 卫星 EIRP（端到端表单的卫星 EIRP；GEO 的 EIRP 是站表配对量，库里没有）；
  *   grdKey 条目挂的 G/T 方向图（GRD 树天线 folder|name；接收天线的方向图，星侧太阳侵入按它取增益）。没有的项为 null / ''。
  */
 export function lbAntennaInfo(e) {
   const f = isObj(e) && isObj(e.form) ? e.form : {}
   const n = (v) => (v === '' || v == null ? null : (isNum(Number(v)) ? Number(v) : null))
-  let freq = n(f.centerFrequency)
-  if (!(freq > 0)) { const b = BAND_FREQ[f.frequencyBand]; freq = b ? b.up : null }
+  const up = n(f.centerFrequency)
+  const freq = up > 0 ? up : LEGACY_UPLINK_GHZ[f.frequencyBand]
   const gt = e && e.ns === 'e2e' ? n(f.gt) : n(f.sfdGtRef)
   const eirp = e && e.ns === 'e2e' ? n(f.eirpSat) : null
   const g = isObj(e) && isObj(e.grd) ? e.grd : {}
   return { freqGHz: freq > 0 ? freq : null, gtDbK: gt, eirpDbw: eirp, grdKey: typeof g.gtKey === 'string' && g.gtKey.includes('|') ? g.gtKey : '' }
 }
-/** 链路预算库条目在天线下拉里的短标签（频段 · 上 / 下行频率 · G/T · EIRP · GEO 轨位） */
+/** 链路预算库条目在天线下拉里的短标签（上 / 下行频率 · G/T · EIRP · GEO 轨位） */
 export function lbAntennaSummary(e) {
   const f = isObj(e) && isObj(e.form) ? e.form : {}
   const info = lbAntennaInfo(e)
   const bits = []
-  if (f.frequencyBand) bits.push(String(f.frequencyBand))
   if (f.centerFrequency || f.rxCenterFrequency) bits.push(`${f.centerFrequency || '—'}/${f.rxCenterFrequency || '—'} GHz`)
   if (info.gtDbK != null) bits.push(`G/T ${info.gtDbK} dB/K`)
   if (info.eirpDbw != null) bits.push(`EIRP ${info.eirpDbw} dBW`)

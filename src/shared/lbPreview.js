@@ -19,7 +19,7 @@
 //     send: (specs, token) => Promise<results>,  // 一块的批量 IPC；results 与 specs 对齐，null＝主进程按令牌停手没算到
 //     cancel: (token) => void,                   // 通知主进程停手（fire-and-forget）
 //     apply: ([{ id, r }]) => void,              // 一块算完：把结果合并进表（同步一次）
-//     delay, sizes
+//     delay, sizes                           // 各批次行数数组，或在每轮开始时返回该数组的函数
 //   })
 //   .schedule()   输入变了：防抖重跑；挂起期间只记账    .refresh()  立即重跑（返回本轮完成的 Promise）
 //   .pause() / .resume()   「计算」期间挂起 / 算完续跑   .suppress(on)  编排期间静默 schedule
@@ -40,11 +40,12 @@ export function createPreviewJob({ count, build, send, cancel, apply, delay = 35
 
   async function run(g) {
     const n = count()
+    const batchSizes = typeof sizes === 'function' ? sizes() : sizes
     let i = 0, k = 0          // 行游标 / 块序号（块长按 sizes 递增）
     let queue = []            // 主进程停手交回的没算项：回到队头，恢复后先发
     while (g === gen && (queue.length || i < n)) {
       if (paused) { await untilResumed(); continue }   // 醒来先重验代际（挂起期间 schedule 过就退出）
-      const size = sizes[Math.min(k++, sizes.length - 1)]
+      const size = batchSizes[Math.min(k++, batchSizes.length - 1)]
       const items = queue.splice(0, size)
       while (items.length < size && i < n) { const it = build(i++); if (it) items.push(it) }
       if (!items.length) continue

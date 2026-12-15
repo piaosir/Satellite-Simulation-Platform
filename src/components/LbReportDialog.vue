@@ -9,7 +9,7 @@
 import { reactive, ref, computed, watch, onBeforeUnmount } from 'vue'
 import Icon from './Icon.vue'
 import AppDialog from './AppDialog.vue'
-import { DOC_FIELDS, defaultDocInfo, schemeOf, schemeName, schemeSub, translate, reportTitlePinKey, resolveReportTitle, pinReportTitle } from '../shared/lbReport.js'
+import { DOC_FIELDS, defaultDocInfo, schemeOf, schemeName, schemeSub, translate, resolveReportTitle, pinReportTitle } from '../shared/lbReport.js'
 import { slaReportTitle } from '../shared/lbSlaReport.js'
 import { capReportTitle } from '../shared/lbCapReport.js'
 import { reportClassification } from '../shared/lbReportDiagnostics.js'
@@ -17,7 +17,7 @@ import { REPORT_FONT_DEF, reportFontOf, normReportFontSel, reportFontOptions, co
 // 台标的栅格化与存取（2026-09-16 从本文件搬进 shared/reportLogo.js，零行为改动）：
 // 空间态势报告那个导出对话框要用同一枚台标——它存的是全局键，抄一份必然漂移。
 import { fileToPng, urlToPng, saveLogo, loadLogo, createLogoSelection } from '../shared/reportLogo.js'
-import appLogoUrl from '../assets/logo.png'
+import appLogoUrl from '../assets/linklab-avatar-dark.png'
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -34,8 +34,6 @@ const props = defineProps({
   // 分节读数 [{ key, label, count }]：装了哪些模块、各几条链路（再生式多模块时给；其余窗口不传）
   sections: { type: Array, default: null },
   satName: { type: String, default: '' },
-  // 频段仅用于查找对应的手动标题。
-  band: { type: String, default: '' },
   linkCount: { type: Number, default: 0 },
   // 图表区当前是否显示：关着的时候图取不到（组件根本没挂），据此提示并默认不勾「含图」
   vizAvailable: { type: Boolean, default: true },
@@ -63,10 +61,10 @@ const OPT_KEY = computed(() => props.storeKey + (isSla.value ? '/sla/opt' : isCa
 const TITLE_KEY = computed(() => props.storeKey + (isSla.value ? '/report/slaTitle' : isCap.value ? '/report/capTitle' : '/report/title'))
 let titleLang = exportLang.value
 const defTitle = (lang = exportLang.value) => (isSla.value
-  ? slaReportTitle(props.satName, props.band, lang, scheme.value.orbitType)
+  ? slaReportTitle(props.satName, lang, scheme.value.orbitType)
   : isCap.value
-    ? capReportTitle(props.satName, props.band, lang)
-    : defaultDocInfo(scheme.value, props.satName, lang, props.band).title)
+    ? capReportTitle(props.satName, lang)
+    : defaultDocInfo(scheme.value, props.satName, lang).title)
 // logo 存**全局**键（'lb/report/logo'，见 shared/reportLogo.js）：台标是一家单位的，
 // 不是某个体制窗口的——传一次以后各窗口都认，除非用户自己换掉或移除。
 // 报告字体（三档：西文与数字 / 中文正文 / 中文标题与题注）：按窗口各存各的、与本窗的元信息同前缀——
@@ -76,10 +74,8 @@ const FONT_KEY = computed(() => props.storeKey + '/report/font')
 const font = reactive({ ...REPORT_FONT_DEF })
 const fontOpts = ref({ latin: [], cjk: [] })   // 打开时再列（要探一遍本机装了哪些字体）
 
-const doc = reactive(defaultDocInfo(scheme.value, props.satName, props.lang, props.band))
+const doc = reactive(defaultDocInfo(scheme.value, props.satName, props.lang))
 const opt = reactive({ xlsx: true, docx: true, pdf: true, figures: true, sla: true })
-
-const pinKey = (lang = exportLang.value) => reportTitlePinKey(defTitle(lang), props.satName, props.band, lang)
 
 // —— 左侧 logo ——
 // Excel 每张工作表左上、Word/PDF 左侧页眉。选图 → PNG dataURL 的
@@ -103,7 +99,7 @@ async function pickLogo(e) {
 }
 const clearLogo = () => { logoErr.value = ''; logoSelection.clear() }
 // 「用平台标志」只在用户主动选择时替换自己的报告标志。
-// 用的是本软件自己的标志（src/assets/logo.png，同「关于」窗口那一枚），不涉任何第三方品牌；
+// 用的是本软件自己的标志（同「关于」窗口那一枚），不涉任何第三方品牌；
 // 换成本单位的台标仍走「选择图片」，两个入口写的是同一个全局键 lb/report/logo。
 async function useAppLogo() {
   logoErr.value = ''
@@ -116,7 +112,7 @@ function loadSaved() {
   try { savedOptions = JSON.parse(localStorage.getItem(OPT_KEY.value) || 'null') } catch (e) { /* default */ }
   exportLang.value = savedOptions && ['zh', 'en'].includes(savedOptions.lang) ? savedOptions.lang : (props.lang === 'en' ? 'en' : 'zh')
   titleLang = exportLang.value
-  const base = defaultDocInfo(scheme.value, props.satName, exportLang.value, props.band)
+  const base = defaultDocInfo(scheme.value, props.satName, exportLang.value)
   base.title = defTitle()
   let saved = null
   try { saved = JSON.parse(localStorage.getItem(KEY.value) || 'null') } catch (e) { saved = null }
@@ -131,11 +127,11 @@ function loadSaved() {
   logoName.value = lg.name
   logoErr.value = ''
   // 报告名称按「自动命名」的规矩走（同资源库条目名，见 shared/lbAutoName.js）：用户没改过就随
-  // 当前卫星/体制重算，改过就钉住——只钉在当时那个自动名名下，换了卫星 / 频段 / 语言就回到新的自动名
+  // 当前卫星/体制重算，改过就钉住——只钉在当时那个自动名名下，换了卫星 / 语言就回到新的自动名
   // （见 lbReport.resolveReportTitle）。
   let ttl = null
   try { ttl = JSON.parse(localStorage.getItem(TITLE_KEY.value) || 'null') } catch (e) { ttl = null }
-  doc.title = resolveReportTitle(ttl, base.title, pinKey())
+  doc.title = resolveReportTitle(ttl, base.title)
   // 输出选项只记用户自己勾的值：图表区关着 / 一条 SLA 条款都没有时，界面上那一项被动置灰（figOn / slaCount），
   // 但不改写这里的值——否则关一次图表区导一份报告，此后「含图」就一直是空的
   try {
@@ -157,7 +153,7 @@ function persist() {
     localStorage.setItem(KEY.value, JSON.stringify(Object.assign({}, doc, { logo: null, title: undefined })))
     let ttl = null
     try { ttl = JSON.parse(localStorage.getItem(TITLE_KEY.value) || 'null') } catch (e) { ttl = null }
-    localStorage.setItem(TITLE_KEY.value, JSON.stringify(pinReportTitle(ttl, defTitle(), doc.title, pinKey())))
+    localStorage.setItem(TITLE_KEY.value, JSON.stringify(pinReportTitle(ttl, defTitle(), doc.title)))
     localStorage.setItem(OPT_KEY.value, JSON.stringify({ lang: exportLang.value, xlsx: opt.xlsx, docx: opt.docx, pdf: opt.pdf, figures: opt.figures, sla: opt.sla }))
     localStorage.setItem(FONT_KEY.value, JSON.stringify(normReportFontSel(font)))
   } catch (e) { /* 存不下不影响导出 */ }
@@ -177,9 +173,9 @@ function changeExportLang() {
   // 语言切换前保存当前标题的定制值，再恢复目标语言自己的标题。
   let stored = null
   try { stored = JSON.parse(localStorage.getItem(TITLE_KEY.value) || 'null') } catch (e) { /* default */ }
-  stored = pinReportTitle(stored, defTitle(titleLang), doc.title, pinKey(titleLang))
+  stored = pinReportTitle(stored, defTitle(titleLang), doc.title)
   try { localStorage.setItem(TITLE_KEY.value, JSON.stringify(stored)) } catch (e) { /* in-memory export still works */ }
-  doc.title = resolveReportTitle(stored, defTitle(), pinKey())
+  doc.title = resolveReportTitle(stored, defTitle())
   doc.classification = reportClassification(doc.classification, exportLang.value)
   titleLang = exportLang.value
 }

@@ -15,7 +15,7 @@ import { CAP_PBW, CAP_DEC, capUnits, capFx, capReportBlock, capMembersText } fro
 import { pickUnit } from './adaptUnits.js'
 
 /** 报告名：与弹窗同名（「容量汇总」），前缀为卫星名 */
-export function capReportTitle(satName, _band, lang) {
+export function capReportTitle(satName, lang) {
   const en = lang === 'en'
   return reportSubject(satName, lang) + (en ? 'Capacity Summary' : '容量汇总')
 }
@@ -200,7 +200,7 @@ export function buildCapReportModel(o) {
   const L = (zh, e) => (en ? e : zh)
   const adaptive = !!o.adaptUnits
   const scheme = schemeOf(o.orbitType || 'GEO', o.regenMode || 'uplink')
-  const calc = Object.assign({}, o.calc || {})
+  const calc = { satelliteName: o.calc?.satelliteName || '' }
   const src = (o.sections || []).filter((s) => s && s.model && Array.isArray(s.model.groups))
   const pbw = (src[0] && src[0].model.pbw) || CAP_PBW.SUM
   const sections = []
@@ -233,15 +233,14 @@ export function buildCapReportModel(o) {
   const multiSec = sections.length > 1
   const t = Object.assign(labelBundle(lang), capLabels(pbw, lang))
   const schemeText = schemeName(scheme, lang) + (schemeSub(scheme, lang) ? '　·　' + schemeSub(scheme, lang) : '')
-  const doc = Object.assign({}, defaultDocInfo(scheme, calc.satelliteName, lang, calc.frequencyBand), o.doc, {
-    title: (o.doc && o.doc.title) || capReportTitle(calc.satelliteName, calc.frequencyBand, lang),
+  const doc = Object.assign({}, defaultDocInfo(scheme, calc.satelliteName, lang), o.doc, {
+    title: (o.doc && o.doc.title) || capReportTitle(calc.satelliteName, lang),
     appVersion: o.appVersion || '',
     generatedAt: new Date().toISOString()
   })
   // 汇总范围：键值表（标签与值都已按 lang 出好，渲染器照印）
   const scope = [[t.scheme, schemeText]]
   if (calc.satelliteName) scope.push([t.satellite, String(calc.satelliteName)])
-  if (calc.frequencyBand) scope.push([t.band, String(calc.frequencyBand)])
   scope.push([pbw === CAP_PBW.NONE ? L('资源组', 'Resource groups') : L('转发器', 'Transponders'), String(nGroups)])
   scope.push([L('列入链路', 'Links included'), String(nOn)])
   scope.push([L('载波数', 'Carriers'), String(nCarriers)])

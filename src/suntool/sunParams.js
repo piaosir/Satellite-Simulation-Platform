@@ -1,28 +1,16 @@
-// 日凌预报 —— 扁平字段 schema + 全局量的默认 / 规范化 / 引擎入参组装（纯逻辑，不碰 DOM）。
-// 站表供通用表格组件 StationGrid 驱动，字段键与其消费口径一致：
-//   { key, label, unit?, type, options?, city?, def?, ro?, group? }
-//   city:true → 名称列自带「选址」入口，与工具栏共用 SitePicker
-//   ro:true   → 计算列：值走 extraValues 映射，不写回行、不进撤销与存档
-//
-// 全局量（一份配置一颗星、一个年份、一套判据）不进表，由窗口持有：
-//   卫星（定轨轨位 / 星历）· 年份 · 分点多选 · 判据（恶化门限 dB / 纯几何 / 业务中断）
-// ★ 太阳亮温不再是入参：引擎按野边山回归谱和批次内的逐日 F10.7 算出来。
-//   引擎侧的 solarTemp 覆盖仍在（第三方口径对齐用），界面不给入口，buildSpec 也不产这个键。
-// 引擎入参在 buildSpec 里组装 —— 出 IPC 的一律是纯数据（Vue Proxy 过不了结构化克隆）。
+// 独立日凌预报按站心夹角定窗，波束宽由下行频率和口径估算。
+// 站表、配置与批量导入共用这份字段定义。旧配置的射电参数和手填波束宽不再入算。
 
 import { numStrict } from '../shared/num.js'
 import { inRange } from '../shared/lbValidate.js'
 import { byLang } from '../shared/i18n/lang.js'
 
-// 频段默认（freq = 典型下行频率 GHz，日凌影响接收链路；sysTemp = 典型系统噪温 K，仅作未填时的兜底）。
-// ★ 这是引擎 BAND_PARAMS 的 ESM 镜像，两处改动须同步 —— packages/core/test/sunParams.test.mjs
-//   用 createRequire 读引擎那张表逐键比对，漏同步立刻红。
-// 引擎表里还有 ExtKu（与 Ku 只差 5 K），本表不列：两档并存只是徒增一列选项，引擎侧保留不动。
+// 频段典型下行频率（GHz），与引擎 BAND_PARAMS 的 freq 保持一致。
 export const BAND_DEFAULTS = {
-  C: { freq: 3.95, sysTemp: 65 },
-  Ku: { freq: 12.50, sysTemp: 150 },
-  Ka: { freq: 19.45, sysTemp: 270 },
-  Q: { freq: 40.00, sysTemp: 450 }
+  C: { freq: 3.95 },
+  Ku: { freq: 12.50 },
+  Ka: { freq: 19.45 },
+  Q: { freq: 40.00 }
 }
 export const BAND_KEYS = ['C', 'Ku', 'Ka', 'Q']
 export const bandOf = (k) => BAND_DEFAULTS[k] || BAND_DEFAULTS.Ku
@@ -51,81 +39,24 @@ const F = {
     key: 'frequency', label: '频率', unit: 'GHz', type: 'num', min: 0, minEx: true, def: '', group: 'ant',
     title: '接收频率（日凌影响接收链路）。留空按频段典型下行值：C 3.95 / Ku 12.5 / Ka 19.45 / Q 40 GHz'
   },
-  diameter: { key: 'diameter', label: '口径', unit: 'm', type: 'num', min: 0, minEx: true, def: '2.4', group: 'ant' },
-  beamwidthDeg: {
-    key: 'beamwidthDeg', label: '3 dB 波束宽', unit: '°', type: 'num', min: 0, minEx: true, max: 180, def: '', group: 'ant',
-    title: '实测半功率全宽，缺省 70λ/D'
-  },
-  mainBeamEfficiency: {
-    key: 'mainBeamEfficiency', label: '主瓣效率', type: 'num', min: 0, minEx: true, max: 1, def: '1', group: 'ant',
-    title: '主瓣功率占总辐射功率的比例，范围 (0, 1]'
-  },
-  sysTemp: {
-    key: 'sysTemp', label: '接收系统噪声温度', unit: 'K', type: 'num', min: 0, minEx: true, def: '', group: 'rx',
-    title: '晴空系统噪温，参考面由噪温参考面列指定。缺省 C 65 / Ku 150 / Ka 270 / Q 450 K'
-  },
-  noiseReference: {
-    key: 'noiseReference', label: '噪温参考面', type: 'select', group: 'rx', def: 'receiver',
-    options: [{ value: 'receiver', label: '接收机输入端' }, { value: 'antenna', label: '天线端' }]
-  },
-  feederLossDb: {
-    key: 'feederLossDb', label: '接收馈线损耗', unit: 'dB', type: 'num', min: 0, def: '0', group: 'rx',
-    title: '仅在接收机输入端对太阳温升计入馈线损耗'
-  },
-  propagationLossDb: {
-    key: 'propagationLossDb', label: '传播损耗', unit: 'dB', type: 'num', min: 0, def: '0', group: 'rx',
-    title: '太阳信号的大气衰减，不含自由空间损耗'
-  },
-  marginDb: { key: 'marginDb', label: '晴空余量', unit: 'dB', type: 'num', min: 0, minEx: true, def: '', group: 'rx' },
-  noiseShare: {
-    key: 'noiseShare', label: '下行噪声占比', type: 'num', min: 0, minEx: true, max: 1, def: '1', group: 'rx',
-    title: '下行热噪声占端到端总噪声与干扰的比例，范围 (0, 1]'
+  diameter: {
+    key: 'diameter', label: '口径', unit: 'm', type: 'num', min: 0, minEx: true, def: '2.4', group: 'ant'
   }
 }
 
 // 两层表头的列组（与雨衰页 / 链路表同一套分区语言）
 export const GRID_GROUPS = [
   { key: 'site', label: '站址', kind: 'station' },
-  { key: 'ant', label: '天线' },
-  { key: 'rx', label: '接收' },
-  { key: 'res', label: '计算结果' }
+  { key: 'ant', label: '天线' }
 ]
 
 const INPUT_FIELDS = Object.values(F)
-
-// 计算结果列（ro:true）。季列只在该季被选时出现 —— 故字段集是随 seasons 变的 computed。
-const RES_COMMON = [
-  { key: 'satAz', label: '方位', unit: '°', type: 'num', def: '', result: true, ro: true, group: 'res', digits: 2 },
-  { key: 'satEl', label: '仰角', unit: '°', type: 'num', def: '', result: true, ro: true, group: 'res', digits: 2 },
-  { key: 'thresholdAngle', label: '门限角', unit: '°', type: 'num', def: '', result: true, ro: true, group: 'res', digits: 3 }
-]
-const RES_SEASON = {
-  vernal: [
-    { key: 'vDays', label: '春分·天数', title: 'UTC', type: 'num', def: '', result: true, ro: true, group: 'res', digits: 0 },
-    { key: 'vMax', label: '春分·单次最长', unit: 'min', type: 'num', def: '', result: true, ro: true, group: 'res', digits: 1 }
-  ],
-  autumnal: [
-    { key: 'aDays', label: '秋分·天数', title: 'UTC', type: 'num', def: '', result: true, ro: true, group: 'res', digits: 0 },
-    { key: 'aMax', label: '秋分·单次最长', unit: 'min', type: 'num', def: '', result: true, ro: true, group: 'res', digits: 1 }
-  ]
-}
-
-export function sunFields(seasons, mode = 'degradation') {
-  const res = RES_COMMON.slice()
-  for (const s of normSeasons(seasons)) res.push(...RES_SEASON[s])
-  // StationGrid 的列头 title 读取 tip 属性。
-  return INPUT_FIELDS.filter(f => mode === 'service' || !['marginDb', 'noiseShare'].includes(f.key)).concat(res)
-    .map(f => f.title ? { ...f, tip: f.title } : f)
-}
-
-// 全部结果列键与小数位（回填时按 key 取）
-const ALL_RES = RES_COMMON.concat(RES_SEASON.vernal, RES_SEASON.autumnal)
-export const RESULT_KEYS = ALL_RES.map((f) => f.key)
-export const RESULT_DIGITS = Object.fromEntries(ALL_RES.map((f) => [f.key, f.digits == null ? 2 : f.digits]))
-// 站表的存档输入列
 export const INPUT_KEYS = INPUT_FIELDS.map((f) => f.key)
 
-// 默认行（结果列是计算列，不进行数据）
+export function sunFields() {
+  return INPUT_FIELDS.map(f => ({ ...f, tip: f.title }))
+}
+
 export function defaultRow() {
   const o = {}
   for (const f of INPUT_FIELDS) o[f.key] = f.def
@@ -135,43 +66,48 @@ export function defaultRow() {
 const isBlank = (v) => v == null || String(v).trim() === ''
 const DEFAULTS = Object.fromEntries(INPUT_FIELDS.map((f) => [f.key, f.def]))
 
+// 换地球站时只替换空值、出厂值或上次选址带入的口径，保留用户另填的值。
+export function applySiteDiameter(row, _kind, site) {
+  const d = numStrict(site.diaM)
+  if (!(d > 0 && d <= 1000)) return
+  if (isBlank(row.diameter) || row.diameter === F.diameter.def || row.diameter === row._siteDiameter) {
+    row._siteDiameter = row.diameter = String(d)
+  }
+}
+
 /**
- * 行对象 → 实际入算的行：留空列按该列 def 回退；频率 / T_sys 留空按【该行频段】的典型值回退。
+ * 留空列回退到字段默认值，频率留空时使用所选频段的典型下行频率。
  * 表里的灰字占位随频段走，导出参数也使用回退后的实际计算值。
  */
 export function effectiveRow(row) {
-  const o = { ...(row || {}) }
-  for (const k of INPUT_KEYS) if (isBlank(o[k])) o[k] = DEFAULTS[k]
-  if (isBlank(o.altitude)) o.altitude = '0'   // 未指定海拔且地形不可用时沿用原计算缺省值
-  const bd = bandOf(o.band)
-  if (isBlank(row && row.frequency)) o.frequency = String(bd.freq)
-  if (isBlank(row && row.sysTemp)) o.sysTemp = String(bd.sysTemp)
+  const o = {}
+  for (const k of INPUT_KEYS) o[k] = isBlank(row?.[k]) ? DEFAULTS[k] : row[k]
+  if (isBlank(o.altitude)) o.altitude = '0'
+  if (isBlank(o.frequency)) o.frequency = String(bandOf(o.band).freq)
   return o
 }
 
 /**
  * 行 + 全局量 → 引擎入参（纯数据，structuredClone 安全）。
- * globals：{ satSource:'slot'|'ephemeris', slotLon, orbit, year, seasons, criterion:{mode,degDb} }
- * ★ 给了 orbit 就走星历档、satLon 让位；两者都不给由引擎报错，不在这里编数。
- * ★ 不产 solarTemp 键：太阳亮温由引擎按 F10.7 自己算。
+ * globals：{ satSource:'slot'|'ephemeris', slotLon, orbit, year, seasons }
  */
 export function buildSpec(row, globals) {
   const g = globals || {}
   const e = effectiveRow(row)
   // 进 IPC 前拒绝部分解析，也避免 JSON 将 NaN / Infinity 降为 null 后误用缺省值。
-  const labels = { degThreshold: '恶化门限', year: '年份', satLon: '轨位', criterion: '判据' }
-  const invalid = key => { throw new RangeError(byLang((F[key]?.label || labels[key] || key) + '无效', 'Invalid parameter · ' + key)) }
+  const labels = { year: '年份', satLon: '轨位' }
+  const invalid = key => {
+    const error = new RangeError(byLang((F[key]?.label || labels[key] || key) + '无效', 'Invalid parameter · ' + key))
+    error.field = key
+    throw error
+  }
   const check = (v, key, valid) => {
     const x = numStrict(v)
     if (!Number.isFinite(x) || (valid && !valid(x))) invalid(key)
     return x
   }
   const field = key => check(e[key], key, x => inRange(F[key], x))
-  const c = g.criterion || {}
   if (!BAND_KEYS.includes(e.band)) invalid('band')
-  if (!['receiver', 'antenna'].includes(e.noiseReference)) invalid('noiseReference')
-  const mode = c.mode || 'degradation'
-  if (!['geometric', 'degradation', 'service'].includes(mode)) invalid('criterion')
   const spec = {
     lat: field('latitude'),
     lon: field('longitude'),
@@ -179,20 +115,10 @@ export function buildSpec(row, globals) {
     diameter: field('diameter'),
     band: e.band,
     customFreq: field('frequency'),
-    sysTemp: field('sysTemp'),
-    feederLossDb: field('feederLossDb'),
-    noiseReference: e.noiseReference,
-    mainBeamEfficiency: field('mainBeamEfficiency'),
-    propagationLossDb: field('propagationLossDb'),
     year: check(g.year, 'year', x => Number.isInteger(x) && x >= 1900 && x <= 2200),
     seasons: normSeasons(g.seasons),
-    criterion: mode,
-    degThreshold: mode === 'degradation' && !isBlank(c.degDb) ? check(c.degDb, 'degThreshold', x => x > 0) : 1
-  }
-  if (!isBlank(e.beamwidthDeg)) spec.beamwidthDeg = field('beamwidthDeg')
-  if (mode === 'service') {
-    spec.marginDb = field('marginDb')
-    spec.noiseShare = field('noiseShare')
+    criterion: 'geometric',
+    includeRadio: false
   }
   if (g.satSource === 'ephemeris' && g.orbit) {
     spec.orbit = JSON.parse(JSON.stringify(g.orbit, (key, value) => {
@@ -286,7 +212,6 @@ export function blankState() {
     sat: { name: 'CHINASAT 6C', noradId: '', source: 'slot', slotLon: '130.5', orbit: null, epoch: '', inclDeg: null, groupLabel: '' },
     year: String(new Date().getFullYear()),
     seasons: SEASONS.slice(),
-    criterion: { mode: 'degradation', degDb: '1' },
     stations: [defaultRow()]
   }
 }
@@ -301,7 +226,6 @@ export function normState(st) {
   const s = (st && typeof st === 'object') ? st : {}
   const b = blankState()
   const sat = (s.sat && typeof s.sat === 'object') ? s.sat : {}
-  const cr = (s.criterion && typeof s.criterion === 'object') ? s.criterion : {}
   // orbit 原样保留（含将来的 { type, ref } 引用形状，不解析）；只做纯数据化
   let orbit = null
   if (sat.orbit && typeof sat.orbit === 'object') {
@@ -325,16 +249,11 @@ export function normState(st) {
     },
     year: str(s.year, b.year),
     seasons: normSeasons(s.seasons),
-    // 老存档里的 criterion.solarTemp 直接丢（与 SSA 处理 pinOwner 同法）：太阳亮温已不是入参，
-    // 留着只会让「载入 → 再序列化」的指纹带上一个再也不参与计算的键。
-    criterion: {
-      mode: ['geometric', 'service'].includes(cr.mode) ? cr.mode : 'degradation',
-      degDb: str(cr.degDb, b.criterion.degDb)
-    },
-    // 结果列不入档。输入列缺的键一律空串，入算时按 effectiveRow 回退。
+    // 只读当前站表列，忽略旧配置的判据及天线、接收系统附加参数。
     stations: (rows.length ? rows : [defaultRow()]).map((r) => {
       const o = {}
       for (const k of INPUT_KEYS) o[k] = str(r && r[k] != null ? r[k] : '')
+      if (o.diameter && o.diameter === r?._siteDiameter) o._siteDiameter = o.diameter
       // 保存来源，换站时刷新地形或航点高度，保留手填值（包括零）。
       if (!isBlank(o.altitude)) {
         if (o.altitude === r?._siteAltitude) o._siteAltitude = o.altitude

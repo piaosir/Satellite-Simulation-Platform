@@ -71,7 +71,8 @@ import LinkImportDialog from '../components/LinkImportDialog.vue'   // 「导入
 import { suggestIslRangeKm } from '../e2e/e2eParams.js'   // 导入的星间行在手动几何下先给建议距离（同端到端手动档的建议初值）
 import { importedLinkConfigName } from '../../packages/core/models/mapLinks.mjs'
 import { esStationType } from '../shared/lbStationType.js'   // 站带天线口径 / 天线罩 → 对号地球站库条目
-import { ngsoSatBandFacts, satelliteBand, satelliteBandLabel } from '../shared/lbSatBand.js'
+import { ngsoSatFacts } from '../shared/lbSatFacts.js'
+import { withoutRetiredKeys } from '../shared/lbRetiredKeys.js'
 import { importSiteHeight, fillStationGeo, waitForStationGeo, loadDefaultSiteGeo, withDefaultSite, defaultSiteValue, seedDefaultSite, isDefaultSiteSeed, TX_SITE, RX_SITE } from '../shared/lbDefaultSite.js'   // 站址留空 → R0.01% / 海拔按默认站址取
 import { validateRows } from '../shared/lbValidate.js'   // D6：计算前数值预校验（不是数 / 越出字段范围）
 import { useNotice } from '../shared/useNotice.js'
@@ -451,7 +452,7 @@ function applyLibrary(lib) {
   // nameAuto：旧库没存过这一位，按历史默认名推定一次（见 shared/lbAutoName.js 的 adoptAutoFlag）
   if (Array.isArray(lib.es) && lib.es.length) esConfigs.splice(0, esConfigs.length, ...lib.es.map((c, i) => ({ id: c.id || ('esb' + (i + 1)), name: c.name || '', nameAuto: adoptAutoFlag('es', c), form: { ...defaultsFor(ES_FIELDS), ...c.form } })))
   if (Array.isArray(lib.carrier) && lib.carrier.length) basebandConfigs.splice(0, basebandConfigs.length, ...lib.carrier.map((c, i) => ({ id: c.id || ('bbb' + (i + 1)), name: c.name || '', nameAuto: adoptAutoFlag('carrier', c), form: { ...defaultsFor(CARRIER_FIELDS), rsCodeMode: 'fraction', dvbStandard: 'custom', modcodIndex: -1, modcodLabel: '', rateAnchor: 'info', rateAnchorValue: null, ...c.form } })))
-  if (Array.isArray(lib.sat) && lib.sat.length) satConfigs.splice(0, satConfigs.length, ...lib.sat.map((c, i) => ({ id: c.id || ('satb' + (i + 1)), name: c.name || '', nameAuto: adoptAutoFlag('sat', c), form: { ...defaultsFor(SAT_FIELDS), ...c.form }, ngsoSat: normNgsoSat(c.ngsoSat) })))
+  if (Array.isArray(lib.sat) && lib.sat.length) satConfigs.splice(0, satConfigs.length, ...lib.sat.map((c, i) => ({ id: c.id || ('satb' + (i + 1)), name: c.name || '', nameAuto: adoptAutoFlag('sat', c), form: withoutRetiredKeys({ ...defaultsFor(SAT_FIELDS), ...c.form }), ngsoSat: normNgsoSat(c.ngsoSat) })))
   syncAutoNames(esConfigs, 'es'); syncAutoNames(basebandConfigs, 'carrier'); syncAutoNames(satConfigs, 'sat')
   if (lib.seq) { _esSeq = Math.max(_esSeq, lib.seq.es || 1); _bbSeq = Math.max(_bbSeq, lib.seq.bb || 1); _satSeq = Math.max(_satSeq, lib.seq.sat || 1) }
   // 兜底回抬序号：防旧库无 seq 时新建条目撞已有 id
@@ -649,7 +650,7 @@ async function mergeLibFromDisk() {
   const es = fresh('es', esConfigs), bb = fresh('carrier', basebandConfigs), sat = fresh('sat', satConfigs)
   for (const c of es) esConfigs.push({ id: c.id, name: c.name || '', nameAuto: adoptAutoFlag('es', c), form: { ...defaultsFor(ES_FIELDS), ...c.form } })
   for (const c of bb) basebandConfigs.push({ id: c.id, name: c.name || '', nameAuto: adoptAutoFlag('carrier', c), form: { ...defaultsFor(CARRIER_FIELDS), rsCodeMode: 'fraction', dvbStandard: 'custom', modcodIndex: -1, modcodLabel: '', rateAnchor: 'info', rateAnchorValue: null, ...c.form } })
-  for (const c of sat) satConfigs.push({ id: c.id, name: c.name || '', nameAuto: adoptAutoFlag('sat', c), form: { ...defaultsFor(SAT_FIELDS), ...c.form }, ngsoSat: normNgsoSat(c.ngsoSat) })
+  for (const c of sat) satConfigs.push({ id: c.id, name: c.name || '', nameAuto: adoptAutoFlag('sat', c), form: withoutRetiredKeys({ ...defaultsFor(SAT_FIELDS), ...c.form }), ngsoSat: normNgsoSat(c.ngsoSat) })
   const n = es.length + bb.length + sat.length
   if (n) toast(`资源库新增 ${n} 条`)
 }
@@ -684,7 +685,7 @@ const addLibConfig = createLibraryAdder({
 function editInLibrary(kind, id) {
   showLibrary.value = true
   libTab.value = kind
-  if (kind === 'sat') selSatId.value = id || (bandSat.value && bandSat.value.id) || ''
+  if (kind === 'sat') selSatId.value = id || focusedSat.value?.id || ''
   else if (kind === 'station') selEsId.value = id || ''
   else if (kind === 'carrier') selBbId.value = id || ''
 }
@@ -696,9 +697,8 @@ const bbSummary = (c) => (isAutoNamed('carrier', c) ? '' : `${c.form.modulation 
 // 摘要 = 口径 · 功放（这两项定性一份站型，与配置面板顶部主参数条一致；GSO/NGSO 同口径，其功放键名为 paPowerW）。
 // 自动名只有口径（见 lbAutoName），功放不进名字 → 摘要照报功放，口径只给自定义名的条目补。
 const esSummary = (c) => [isAutoNamed('es', c) ? '' : `${c.form.antennaDiameter || '2.4'} m`, c.form.opPowerW ? `功放预设 ${c.form.opPowerW} W` : ''].filter(Boolean).join(' · ')
-// 自动名只有星名（见 lbAutoName），频段与轨道不再进名字 → 摘要一律报轨道来源与高度倾角，与名字不重影
+// 自动名只有星名（见 lbAutoName），摘要报轨道来源与高度倾角。
 const satSummary = (c) => (c ? [
-  satelliteBandLabel(c.form),
   (c.ngsoSat && c.ngsoSat.mode !== 'manual' && c.ngsoSat.orbit) ? '选星定轨' : '手动轨道',
   `h=${c.form.orbitAltitude || '?'} km · i=${c.form.orbitInclination || '?'}°`
 ].filter(Boolean).join(' · ') : '')
@@ -708,14 +708,14 @@ const satNameOf = (c) => {
   const ns = c.ngsoSat || {}
   return (((ns.mode !== 'manual' && ns.orbit) ? (ns.name || c.form.satelliteName) : c.form.satelliteName) || c.name || '—')
 }
-// 卫星分区横带（与 GSO 同构的三行定义列表：配置 / 频率 / 轨道；读数换行不截断，见 shared/lbSatBand.js）
-const satBandLines = computed(() => {
-  if (!bandSat.value) return []
-  const f = ngsoSatBandFacts(bandSat.value)
+// 卫星分区三行：配置 / 频率 / 轨道。
+const satFactLines = computed(() => {
+  if (!focusedSat.value) return []
+  const f = ngsoSatFacts(focusedSat.value)
   return [{ k: 'freq', label: '频率', items: f.freq }, { k: 'orbit', label: '轨道', items: f.orbit }]
 })
 // 主区「卫星」分区所报的那颗星：配置级＝场景单选；链路级＝当前地面模块聚焦行（未点过表时首行）所选卫星
-const bandSat = computed(() => {
+const focusedSat = computed(() => {
   if (!satLink.value) return curSat.value
   const rows = linkMode.value === 'downlink' ? rxStations : txStations
   const row = rows.find((r) => r._id === focusRowId.value) || rows[0] || null
@@ -744,7 +744,6 @@ const sceneSats = computed(() => {
   return [...out.values()]
 })
 const sceneSatName = computed(() => sceneSats.value.map((s) => s.form.satelliteName || s.name).filter(Boolean).join(' / '))
-const sceneBand = computed(() => [...new Set(sceneSats.value.map((s) => satelliteBand(s.form) || '').filter(Boolean))].join(' / '))
 // 切换模块：只显示该模块的表格分区。各模块的结果各存各的（linksBy，按行 _id 落表），
 // 切走再切回来还在——报告要的是整份配置，屏幕上看着哪个模块不该决定别的模块有没有数。
 watch(linkMode, () => {
@@ -2467,7 +2466,7 @@ function applyState(st) {
     // nameAuto：旧场景条目名多是「卫星1」这类占位名 → 按历史默认名推定，并库后交给自动命名接手
     const satEntries = (Array.isArray(st.satConfigs) ? st.satConfigs : []).map((c, i) => ({
       id: c.id || ('__sat' + i), name: c.name || '卫星', nameAuto: adoptAutoFlag('sat', c),
-      form: { ...defaultsFor(SAT_FIELDS), ..._es0Intf, ...c.form },
+      form: withoutRetiredKeys({ ...defaultsFor(SAT_FIELDS), ..._es0Intf, ...c.form }),
       // folder：tree 选星回显用；兼容旧配置（曾把 tree folder 存于 gtAnt.folder）
       ngsoSat: normNgsoSat(c.ngsoSat, c.gtAnt && c.gtAnt.folder)
     }))
@@ -2859,8 +2858,7 @@ const { reportDlg, reportVariant, reportFigureCapture, openReportDialog, openSla
   calc: (lang) => ({
     // 场景级「计算方式」= 各模块口径并列（逐链路那一行由 calcFor 按各自模块给）
     mode: [...new Set(reportModules.value.map((k) => modeCalcLabel(k, lang)))].join(' / ') || modeCalcLabel('uplink', lang),
-    satelliteName: sceneSatName.value,
-    frequencyBand: sceneBand.value
+    satelliteName: sceneSatName.value
   }),
   extraLink: (l, _index, lang) => {
     const mode = l.mode || linkMode.value
@@ -3160,7 +3158,7 @@ onMounted(async () => {
                   <span class="lbx-satnote">全部 {{ nLinks }} 条链路共用</span>
                 </div>
               </div>
-              <div v-for="ln in satBandLines" :key="ln.k" class="lbx-satline">
+              <div v-for="ln in satFactLines" :key="ln.k" class="lbx-satline">
                 <span class="lbx-satgut">{{ ln.label }}</span>
                 <div class="lbx-satmain lbx-satkv">
                   <span v-for="k in ln.items" :key="k.key" class="lbx-kv" :title="k.tip || null">
@@ -3369,7 +3367,7 @@ onMounted(async () => {
 
     <!-- 报告讲整份配置：体制副标题按装了的模块并列、链路数是各模块之和、读数行逐模块列条数 -->
     <LbReportDialog :open="reportDlg.open" :lang="reportLang" orbit-type="REGEN" :regen-mode="reportModules" :sections="reportSectionInfo"
-      :sat-name="sceneSatName" :band="sceneBand" :link-count="reportLinkCount"
+      :sat-name="sceneSatName" :link-count="reportLinkCount"
       :viz-available="showViz" :sla-count="slaCountAll" store-key="regen" :busy="reportDlg.busy" :progress="reportDlg.progress"
       @close="reportDlg.open = false" :variant="reportVariant" @submit="submitReport" />
 

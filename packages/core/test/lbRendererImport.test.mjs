@@ -23,6 +23,15 @@ try {
     assert.equal(browser.worstMonth(browser.exceedance(a)), core.worstMonth(core.exceedance(a)))
   }
   console.log('PASS  四个预算窗口共用的 SLA 概率模块可在 Vite 开发模式加载')
+  const params = '/linkbudget/params.js'
+  await server.transformRequest(params)
+  const source = await server.moduleGraph.getModuleByUrl(params)
+  const noise = [...source.importedModules].find(m => m.file?.endsWith('/rxNoise.js'))
+  assert.ok(noise, '预算窗口未解析到共用噪温模块')
+  const transformed = await server.transformRequest(noise.url)
+  const { default: rx } = await import('data:text/javascript;base64,' + Buffer.from(transformed.code).toString('base64'))
+  assert.deepEqual(rx.noiseDefaults({ centerFrequency: 6, rxCenterFrequency: 19.45 }, {}), { antenna: 30, receiver: 40 })
+  console.log('PASS  预算窗口可在 Vite 开发模式加载接收噪温模块')
 } finally {
   await server.close()
 }

@@ -1,14 +1,18 @@
 <script setup>
-// 雨衰计算 独立窗口 —— 通用，面向所有种类卫星（仰角驱动）。
-// Excel 式批量计算（每行一算例，雨衰以只读计算列进表）+ 右侧单算例细致分析（交互式坐标系 + SatMaster 版详情），
-// 点表格任一行即在右侧细看该算例。算例表与链路预算链路表同一套表格口径（两层表头分区 / 不冻结数据列 / 结果格着色）。
+// 大气传播分析 独立窗口 —— 通用，面向所有种类卫星（仰角驱动）。
+// Excel 式批量计算（每行一算例，所选结果以只读列进表）+ 右侧单算例细致分析（交互式坐标系 + SatMaster 版详情），
+// 表脚按表序预览选中行，右侧曲线和详情跟随活动算例。
 // 计算在主进程 core.calculateRainAttenuation（复用 ITU-R 传播模型），本组件负责采集/展示/配置持久化。
 import { stateInKm } from '../shared/altitudeUnits.js'
-import { ref, reactive, shallowRef, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, shallowRef, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { askConfirm } from '../shared/ui/useConfirm.js'   // 确认框（全平台一份）
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ActivationLock from '../components/ActivationLock.vue'
 import StationGrid from '../linkbudget/StationGrid.vue'   // 通用表格组件（Regen 先例：直接复用）
+import LbCapFoot from '../components/LbCapFoot.vue'
+import { resultRowIndices } from '../shared/lbResultSelection.js'
+import { loadOrder, saveOrder, makeDragOrder } from '../shared/lbResultOrder.js'
+import { createPreviewJob } from '../shared/lbPreview.js'
 import ConfigTree from '../components/ConfigTree.vue'
 import Icon from '../components/Icon.vue'
 import LbResourceIcon from '../components/LbResourceIcon.vue'
@@ -23,7 +27,7 @@ import { useConfigAutosave } from '../shared/useConfigAutosave.js'
 import { useConfigVersions } from '../shared/useConfigVersions.js'
 import { useNotice } from '../shared/useNotice.js'
 import { reportError } from '../shared/reportError.js'
-import { rainFields, GRID_GROUPS, RESULT_KEYS, RESULT_DIGITS, LEGACY_KEYS, POL_LABEL, defaultRow, effectiveRow, buildRainCase } from './rainParams.js'
+import { rainFields, rainResultOptions, GRID_GROUPS, RESULT_FIELDS, RESULT_KEYS, DEFAULT_RESULT_KEYS, LEGACY_KEYS, POL_LABEL, defaultRow, effectiveRow, buildRainCase } from './rainParams.js'
 import { stableStringify } from '../shared/configDirty.js'
 import { fmtGeoSlot } from '../shared/orbitClass.js'   // 轨位 °E/°W 折算（西经不再写成负°E）
 import { byLang, curLang } from '../shared/i18n/lang.js'
@@ -37,11 +41,13 @@ const winApi = (typeof window !== 'undefined' && window.api) || null   // 配置
 const orbitMode = ref('geo')        // 'geo'（输入 GEO 轨位算仰角）| 'ngso'（轨道三要素 → P.618-14 §8 等效仰角）
 const direction = ref('down')       // 'down' | 'up'（G/T 衰减 / DND 为下行专属）
 const rainModel = ref('auto')       // 'auto'（经纬度→ITU-R P.837 自动填 R₀.₀₁）| 'manual'（手填）
-// 字段集：几何是全局参数、派生结果收进详情 → 两种轨道类型同一套列
 // 多站汇总开关（底栏）：一处控三件事 —— 表加「多站」列组、底栏出多站设置、右栏换成多站结果。
 // 关掉即完全回到单算例形态（表不变宽、右栏是曲线+详情），故不需要「页签」这一层。
 const divOn = ref(false)
-const fields = computed(() => rainFields({ ngso: orbitMode.value === 'ngso', diversity: divOn.value, assumption: divOpt.assumption, byAvail: divOpt.inputMode === 'avail' }))
+// 首次默认简化输入。该显示偏好不写入算例配置，也不触发重算。
+const SIMPLE_KEY = 'rain/simplifiedInput'
+const simplifiedInput = ref((() => { try { return localStorage.getItem(SIMPLE_KEY) !== '0' } catch { return true } })())
+watch(simplifiedInput, on => { try { localStorage.setItem(SIMPLE_KEY, on ? '1' : '0') } catch { /* 仅本次生效 */ } })
 // 只读字段：自动降雨模型 → R₀.₀₁ 只读（结果列由 f.ro 恒只读，不必列在此）
 const readonlyKeys = computed(() => (rainModel.value === 'auto' ? ['rainRate'] : []))
 // —— 全局几何（一颗星 / 一个星座对全表地球站，不再逐行填）——
@@ -67,13 +73,17 @@ const cases = reactive([mkCase()])
 // 的对应就整体串位（右侧详情张冠李戴、表内雨衰挂错行）。_id 随行走，增删改序都不会错配。
 // 也不写回行对象（与链路预算结果列同口径）：不进撤销快照、不惊动存档/脏检/过期 watcher。
 const resultById = shallowRef({})    // { 行_id: 主进程返回的纯对象结果（IPC 克隆安全）}
-// 计算时留底的入参（按行 _id，与 resultById 同一轮写入）：右栏曲线与详情只认这一份。
+// 整表计算时留底的入参（按行 _id，与 resultById 同一轮写入）：已有快照的行只认这一份。
 // 曾按「当前行 + 当前全局几何」现组——算完再改可用度 / 频率 / 轨位，曲线按新入参重画，
 // 标记点（取自结果）却还是旧的那一个，一张图上两套输入。现在改了输入只亮「输入已变」，重算才换。
 const paramsById = shallowRef({})    // { 行_id: buildRainCase 出参（纯数据）}
 const computing = ref(false)
 const selectedId = ref(cases[0]._id)  // 右侧「单算例分析」当前所分析的算例 _id
+const selectedRowIds = shallowRef([])
+const selectedIndices = computed(() => resultRowIndices(cases, selectedRowIds.value, selectedId.value))
 const hasResults = computed(() => cases.some((c) => resultById.value[c._id]))
+const previewById = shallowRef({})
+const resultFor = (id) => resultById.value[id] || previewById.value[id]?.result
 
 // 窗内提示（shared/useNotice：普通 4 s · 导出带「打开 · 在文件夹中显示」· 失败常驻）
 const N = useNotice()
@@ -85,8 +95,7 @@ function onGridXlsx(r) { if (!r) return; if (r.kind === 'export') { if (r.path) 
 const baseName = (p) => String(p || '').split(/[\\/]/).pop()
 
 // —— 结果过期提示（与链路预算同口径）：出结果后任何计算输入再变化 → 亮「输入已变」提醒重算 ——
-// 不做「打字防抖自动重算」：轨位打到一半就会被当成完整值跑一遍全表，表里数字乱跳、右上角提示乱弹，
-// 而表格内的编辑又从来不自动重算 —— 一半自动一半手动才是这页最别扭的地方。统一成手动重算 + 亮灯。
+// 输入变化不自动重算整表，选区预览也不改动上次计算的结果。
 const resultsStale = ref(false)
 watch([geoSatLon, ngsoOrbit, rainModel, cases], () => { if (hasResults.value) resultsStale.value = true }, { deep: true })
 
@@ -128,6 +137,52 @@ const divOpt = reactive({
   // inputMode: 'atten' 由可承受衰减反解可用度 | 'avail' 直接读表内「可用度」列
   assumption: 'independent', inputMode: 'atten', target: 'rainAtten', nMin: '', tSwMin: '', nSwPerYear: ''
 })
+
+// 结果列与核心读数共用一份视图设置。暂时不可用的指标保留勾选，换回原模式时恢复。
+const caseGridRef = ref(null)
+const colPickOpen = ref(false)
+const resultOrder = ref(loadOrder('rain/resultOrder', RESULT_FIELDS))
+const resultKeys = ref((() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem('rain/resultCols') || 'null')
+    const keys = Array.isArray(saved) ? RESULT_KEYS.filter(k => saved.includes(k)) : []
+    if (keys.length) return keys
+  } catch { /* 使用默认列 */ }
+  return DEFAULT_RESULT_KEYS.slice()
+})())
+watch(resultOrder, order => saveOrder('rain/resultOrder', order))
+watch(resultKeys, keys => saveOrder('rain/resultCols', keys))
+const colDrag = reactive({ key: '' })
+const colDragH = makeDragOrder({ state: colDrag, getOrder: () => resultOrder.value, setOrder: order => { resultOrder.value = order } })
+onBeforeUnmount(colDragH.end)
+const fieldOpts = computed(() => ({
+  simplified: simplifiedInput.value, ngso: orbitMode.value === 'ngso', direction: direction.value,
+  diversity: divOn.value, assumption: divOpt.assumption, byAvail: divOpt.inputMode === 'avail', target: divOpt.target
+}))
+const resultOptions = computed(() => rainResultOptions(fieldOpts.value)
+  .sort((a, b) => resultOrder.value.indexOf(a.key) - resultOrder.value.indexOf(b.key)))
+const selectedResults = computed(() => {
+  const selected = resultOptions.value.filter(f => resultKeys.value.includes(f.key))
+  return selected.length ? selected : resultOptions.value.filter(f => f.key === 'rainAtten')
+})
+const fields = computed(() => rainFields({ ...fieldOpts.value, results: selectedResults.value }))
+// 右键隐藏、冻结列也会改变表格实际显示的列和顺序。
+const displayedResults = computed(() => caseGridRef.value?.visFields?.map(v => v.f).filter(f => f.result) ?? selectedResults.value)
+const displayedKeys = computed(() => displayedResults.value.map(f => f.key))
+function toggleResultKey(key) {
+  const keys = new Set([...resultKeys.value, ...displayedKeys.value])
+  if (displayedKeys.value.includes(key)) keys.delete(key)
+  else {
+    keys.add(key)
+    caseGridRef.value?.showColumns([key])
+  }
+  resultKeys.value = [...keys]
+}
+function resetResultCols() {
+  resultKeys.value = DEFAULT_RESULT_KEYS.slice()
+  resultOrder.value = RESULT_KEYS.slice()
+  caseGridRef.value?.showColumns(RESULT_KEYS)
+}
 // 逐站反解结果按行 _id 存（与单算例结果同口径，不写回行对象、不串位）
 const divByRow = shallowRef({})
 // 底栏输入框收的是字符串，出 IPC 前统一归一（留空 = 不传，引擎按缺省处理，不编数）
@@ -169,19 +224,18 @@ watch(divOn, (on) => { if (!on) { divResult.value = null; divByRow.value = {} } 
 const divMissing = computed(() => divOn.value && !divResult.value)
 
 // —— 表内结果列取值（StationGrid 计算列口径：{ 行_id: { 列key: 值 } }）——
-// 小数位按 RESULT_DIGITS 逐列取：可用度列 2 位会把 99.99% 与 99.999% 显示成同一个数。
+// 同时供表脚使用。选区预览只参与显示，不计入整表计算快照。
 const extraValues = computed(() => {
   const out = {}
   for (const row of cases) {
-    const r = resultById.value[row._id]
+    const r = resultFor(row._id)
     const d = divByRow.value[row._id]
     if (!r && !d) continue
     const o = {}
-    for (const k of RESULT_KEYS) {
-      const src = (k === 'availSolved' || k === 'downtimeH') ? d : r
-      if (!src) { o[k] = ''; continue }
-      const digits = RESULT_DIGITS[k] == null ? 2 : RESULT_DIGITS[k]
-      o[k] = src.error ? '✕' : ((src[k] == null || !Number.isFinite(+src[k])) ? '—' : (+src[k]).toFixed(digits))
+    for (const { key, digits, diversity } of selectedResults.value) {
+      const src = diversity ? d : r
+      const value = src?.[key]
+      o[key] = src?.error ? '✕' : Number.isFinite(value) ? value.toFixed(digits) : '—'
     }
     out[row._id] = o
   }
@@ -191,14 +245,14 @@ const extraValues = computed(() => {
 // 多站那两列走各自的反解状态：钳到定义域端点的标警示色（越界只标色 + title，不禁用）。
 function cellClassFn(f, row) {
   if (!f.ro) return null
-  if (f.key === 'availSolved' || f.key === 'downtimeH') {
+  if (f.diversity) {
     const d = divByRow.value[row._id]
     if (!d) return null
     if (d._state === 'err') return 'st-bad'
     if (d.extrapolated || d._state === 'bounded' || d._state === 'below' || d._state === 'above' || d._state === 'flat') return 'st-warn'
     return null
   }
-  const r = resultById.value[row._id]
+  const r = resultFor(row._id)
   return r?.error ? 'st-bad' : r?.extrapolated ? 'st-warn' : null
 }
 
@@ -244,28 +298,98 @@ async function compute() {
 watch(direction, () => { if (direction.value === 'up' && divOpt.target === 'dnd') divOpt.target = 'totalAtten'; if (hasResults.value) compute() })
 // 轨道类型切换：几何口径变了，已算过则重算
 watch(orbitMode, () => { if (hasResults.value) compute() })
-// —— 选中算例 → 详情 + 曲线 ——
+// —— 选中算例 → 表脚读数 + 活动行详情、曲线 ——
 // 选中项按 _id 跟随，行被删/被移动都不会跳到别的算例；行没了则退到首行。
 watch(() => cases.map((c) => c._id).join(','), () => {
   if (!cases.length) { selectedId.value = null; return }
   if (!cases.some((c) => c._id === selectedId.value)) selectedId.value = cases[0]._id
 })
-const selectedCase = computed(() => cases.find((c) => c._id === selectedId.value) || null)
-const selectedResult = computed(() => (selectedCase.value && resultById.value[selectedCase.value._id]) || null)
-// 点表格任一行（鼠标或键盘导航）→ 右侧分析跟着切到该行，与链路预算表口径一致；表头下拉仍可用，两者同步
 function onRowFocus(i, id) { if (id) selectedId.value = id }
+function onRowSelection(ids) {
+  selectedRowIds.value = ids
+  // Ctrl 取消一行时，rowFocus 会先报刚取消的行。右侧只跟随仍在选区内的算例。
+  if (ids.length && !ids.includes(selectedId.value)) selectedId.value = ids[0]
+}
+function selectCase(id) {
+  const index = cases.findIndex((row) => row._id === id)
+  if (index < 0) return
+  caseGridRef.value?.selectRowAt(index)
+  onRowSelection([id])
+}
+
+// 只补选区内尚无整表结果的算例。临时预览与整表快照隔离，不能让导出误以为已算完整表。
+const previewActive = computed(() => !!api?.computeBatch && selectedRowIds.value.length > 0)
+const previewInputs = computed(() => {
+  if (!previewActive.value || computing.value) return []
+  const opts = caseOpts()
+  return selectedIndices.value.flatMap((i) => {
+    const row = cases[i]
+    return resultById.value[row._id] ? [] : [{ id: row._id, spec: buildRainCase(row, opts) }]
+  })
+})
+const preview = createPreviewJob({
+  // NGSO 每站都要积分仰角分布，逐站让出主进程，换行时只需等当前站算完。
+  delay: 150, sizes: () => orbitMode.value === 'ngso' ? [1] : [8, 24, 48],
+  count: () => previewInputs.value.length,
+  build(i) {
+    const item = previewInputs.value[i]
+    return previewById.value[item.id] ? null : item
+  },
+  async send(specs) {
+    let out
+    try { out = await api.computeBatch(specs) }
+    catch (e) { out = { message: e?.message || String(e) } }
+    return specs.map((params, i) => ({ params, result: out?.[i] || { error: true, message: out?.message } }))
+  },
+  // rain:computeBatch 没有中断通道，选区变化后由预览作业丢弃旧批次。
+  cancel: () => {},
+  apply(batch) {
+    const next = { ...previewById.value }
+    for (const { id, r } of batch) next[id] = r
+    previewById.value = next
+  }
+})
+watch(previewInputs, (inputs) => {
+  // 扩选、缩选和移动行时保留入参未变的读数，避免重置当前曲线的坐标轴和读数点。
+  const keep = {}
+  for (const { id, spec } of inputs) {
+    const prev = previewById.value[id]
+    if (prev && Object.keys(spec).every((k) => spec[k] === prev.params[k])) keep[id] = prev
+  }
+  previewById.value = keep
+  preview.schedule()
+})
+onBeforeUnmount(() => preview.dispose())
+
+const selectedCase = computed(() => cases.find((c) => c._id === selectedId.value) || null)
+const selectedResult = computed(() => selectedCase.value && resultFor(selectedId.value))
+const selectedPreview = computed(() => previewById.value[selectedId.value])
 // 曲线面板入参：取计算时留底的那一份（与表内结果、右栏详情同一套输入），再把算出的仰角回灌进去，
 // 好让「仰角」轴能标出当前取值点（计算时被全局几何覆盖）
 const selectedParams = computed(() => {
   const row = selectedCase.value
-  const p = row ? paramsById.value[row._id] : null
+  const p = row ? paramsById.value[row._id] || selectedPreview.value?.params : null
   if (!p) return null
   const r = selectedResult.value
   const elevation = (r && !r.error && r.elevation != null && Number.isFinite(+r.elevation)) ? +r.elevation : undefined
-  return { ...p, elevation, rainRate: r?.rainRate ?? p.rainRate, tau: r?.tau ?? p.tau }
+  return { ...p, elevation, rainRate: r?.rainRate ?? p.rainRate, tau: r?.tau }
 })
 const caseName = (c, i) => (c && c.stationName) || ('算例 ' + (i + 1))
 const selName = computed(() => caseName(selectedCase.value, cases.findIndex((c) => c._id === selectedId.value)))
+
+const rowReadouts = computed(() => {
+  if (!displayedResults.value.length || (!selectedRowIds.value.length && !hasResults.value)) return []
+  return selectedIndices.value.map((i) => {
+    const row = cases[i], rowId = row._id, r = resultFor(rowId)
+    const name = (paramsById.value[rowId] || previewById.value[rowId]?.params)?.stationName || caseName(row, i)
+    const items = !r || r.error ? [] : displayedResults.value.map(f => ({
+      key: f.key, label: f.label, unit: f.unit, value: extraValues.value[rowId][f.key],
+      tip: r.warning || f.tip || f.label, bad: f.diversity && divByRow.value[rowId]?._state === 'err'
+    }))
+    return { rowId, no: i + 1, name, items, loading: !r && previewActive.value,
+      err: r?.error ? r.message || '该算例无法计算' : '' }
+  })
+})
 
 // SatMaster 版详情三段
 const detail = computed(() => {
@@ -362,7 +486,7 @@ async function exportExcel() {
     const divOut = (divOn.value && divResult.value && !divResult.value.error) ? JSON.parse(JSON.stringify(divResult.value)) : null
     const payload = {
       lang: curLang(),     // 导出文件的表头 / 表题 / 表注跟界面语言（report.buildRainAttenuationExcel）
-      defaultName: divOut ? byLang('多站总可用度.xlsx', 'Multi-site Availability.xlsx') : byLang('雨衰计算结果.xlsx', 'Rain Attenuation Results.xlsx'),
+      defaultName: divOut ? byLang('多站总可用度.xlsx', 'Multi-site Availability.xlsx') : byLang('大气传播分析结果.xlsx', 'Atmospheric Propagation Analysis Results.xlsx'),
       orbitMode: orbitMode.value,
       direction: direction.value,
       rainModel: rainModel.value,
@@ -370,7 +494,7 @@ async function exportExcel() {
       geom: orbitMode.value === 'ngso'
         ? { orbitAltKm: pf(ngsoOrbit.alt), inclDeg: pf(ngsoOrbit.incl), minElevDeg: pf(ngsoOrbit.minEl) }
         : { satLon: pf(geoSatLon.value) },
-      rows: cases.map((c) => { const { _id, ...r } = effectiveRow(c); return r }),
+      rows: cases.map(effectiveRow),
       // 报表按下标把 rows[i] 与 results[i] 配对 → 这里按当前行序摊平（未算出的行留 null 占位，不串位）
       results: JSON.parse(JSON.stringify(cases.map((c) => resultById.value[c._id] || null))),
       // 多站汇总打开且已算出 → 汇总页同步进导出（「多站汇总」sheet 替代批量结果页，三线表模板版式）
@@ -399,20 +523,21 @@ function serializeState() {
     orbit: { alt: ngsoOrbit.alt, incl: ngsoOrbit.incl, minEl: ngsoOrbit.minEl },
     // 多站汇总的开关与设置随档走（结果不入档，载入后待重算）
     div: { on: divOn.value, inputMode: divOpt.inputMode, assumption: divOpt.assumption, target: divOpt.target, nMin: divOpt.nMin, tSwMin: divOpt.tSwMin, nSwPerYear: divOpt.nSwPerYear },
-    cases: cases.map(strip),
+    // 浅拷贝仍会带上 _geoAuto 等嵌套的 Vue Proxy。存档和历史版本都需要独立、可跨 IPC 的快照。
+    cases: JSON.parse(JSON.stringify(cases.map(strip))),
     // 存档里仍按下标记（_id 是会话内的临时键，不入档）
     selectedIdx: Math.max(0, cases.findIndex((c) => c._id === selectedId.value))
   }
 }
 // 旧存档迁移：几何列曾逐行进表（satLon / orbitAltitude / orbitInclination / minElevation），
 // 现为全局参数 → 取首行值上提；行内所有已移除的键统一清除（见 rainParams.LEGACY_KEYS）。
-// 算例表组件（StationGrid）：载入配置时要清它的撤销 / 重做栈
-const caseGridRef = ref(null)
 function applyState(st) {
   st = stateInKm(st)
   if (!st || typeof st !== 'object') return
   // 换了一份内容：表格撤销栈里存的是上一份的行，不清的话一按撤销就把它整张灌进当前配置（表格不随配置重建）
   if (caseGridRef.value) caseGridRef.value.clearHistory()
+  selectedRowIds.value = []
+  previewById.value = {}
   if (st.orbitMode) orbitMode.value = st.orbitMode
   if (st.direction) direction.value = st.direction
   if (st.rainModel) rainModel.value = st.rainModel
@@ -449,6 +574,7 @@ function applyState(st) {
   divOpt.nSwPerYear = dv.nSwPerYear != null ? String(dv.nSwPerYear) : ''
   const si = (st.selectedIdx != null) ? Math.min(st.selectedIdx, Math.max(0, cases.length - 1)) : 0
   selectedId.value = cases[si] ? cases[si]._id : (cases[0] ? cases[0]._id : null)
+  caseGridRef.value?.selectRowAt(cases[si] ? si : 0, { active: false })
   resultById.value = {}       // 载入配置后清空旧结果，待重新计算
   paramsById.value = {}       // 留底入参随结果一起清
   divResult.value = null      // 多站结果同样不跨配置存活
@@ -464,11 +590,11 @@ function blankFingerprint() {
   const b = blankState()
   return fingerprintOf({ ...b, cases: b.cases.map((r) => { const o = { ...defaultRow(), ...r }; for (const k of DROP_KEYS) delete o[k]; return o }) })
 }
-// 自动名（名字随内容的配置用）：「<首站> 雨衰 N 例」，按平台语言出字
-function defaultCfgName() { return (cases[0] && cases[0].stationName ? cases[0].stationName + ' ' : '') + byLang(`雨衰 ${cases.length} 例`, `${cases.length} Rain Cases`) }
+// 自动名与版本摘要共用首站和算例数。
+function defaultCfgName() { return cfgLabelOf({ cases }) }
 function cfgLabelOf(st) {
   const cs = (st && Array.isArray(st.cases)) ? st.cases : []
-  return (cs[0] && cs[0].stationName ? cs[0].stationName + ' ' : '') + byLang(`雨衰 ${cs.length} 例`, `${cs.length} Rain Cases`)
+  return (cs[0]?.stationName ? cs[0].stationName + ' ' : '') + byLang(`大气传播分析 ${cs.length} 例`, `${cs.length} Atmospheric Propagation Case${cs.length === 1 ? '' : 's'}`)
 }
 
 const cfgTree = useConfigTree({
@@ -527,11 +653,16 @@ function startResize(e) {
 }
 // Ctrl+Enter = 计算（全部计算窗同一个键）
 function onGlobalKey(e) {
+  if (e.key === 'Escape' && colPickOpen.value) {
+    colDragH.end()
+    colPickOpen.value = false
+    return
+  }
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing && !computing.value) { e.preventDefault(); compute() }
 }
 onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
 
-// —— 主窗口带上下文打开（地图右键 / 卫星信息栏「分析 ▸ 雨衰计算」）——
+// —— 主窗口带上下文打开（地图右键 / 卫星信息栏「分析 ▸ 大气传播分析」）——
 // 几何是全局参数（一份配置一颗星 / 一个星座）：带来的星与当前几何不同 → 新建一份配置承接（当前配置的改动先落盘），
 // 原配置不动；相同或没带星 → 只追加算例。GSO 星填定点轨位，非 GSO 星填近圆轨道高度 / 倾角
 // （主窗口那一拍的值）。站址追加成算例并联动 autoGeo 补降雨 / 海拔；新建配置里那条出厂默认算例由站址顶替。
@@ -713,9 +844,30 @@ onMounted(async () => {
               <button type="button" class="sg" role="radio" :aria-checked="rainModel === 'manual'" :class="{ on: rainModel === 'manual' }" title="R₀.₀₁ 手工填写" @click="setRainModel('manual')">手动 (mm/h)</button>
             </div>
           </div>
+          <label class="rain-sw" title="隐藏部分输入列，计算仍使用原值">
+            <input v-model="simplifiedInput" type="checkbox" /><span>简化输入</span>
+          </label>
+          <div class="lbx-colpick-wrap">
+            <button type="button" class="lb-mini" :aria-expanded="colPickOpen" @click="colPickOpen = !colPickOpen">
+              结果列 <Icon name="chevron-down" :size="12" />
+            </button>
+            <div v-if="colPickOpen" class="lbx-colpick-mask" @click="colPickOpen = false" @wheel.prevent></div>
+            <div v-if="colPickOpen" class="lbx-colpick" :class="{ dragging: !!colDrag.key }" role="group" aria-label="结果列">
+              <label v-for="f in resultOptions" :key="f.key" class="lbx-colpick-i"
+                     :class="{ dragging: colDrag.key === f.key }" :title="f.tip || f.label" @mousemove="colDragH.over($event, f.key)">
+                <span class="lbx-colpick-grip" title="拖动调整列序" @mousedown.left.prevent.stop="colDragH.start($event, f.key)" @click.prevent.stop>
+                  <Icon name="grip-vertical" :size="12" />
+                </span>
+                <input type="checkbox" :value="f.key" :checked="displayedKeys.includes(f.key)"
+                       :disabled="displayedKeys.length === 1 && displayedKeys[0] === f.key" @change="toggleResultKey(f.key)" />
+                <span>{{ f.label }}<i> ({{ f.unit }})</i></span>
+              </label>
+              <div class="lbx-ccf"><button type="button" class="lbx-ccf-btn" @click="resetResultCols">恢复默认</button></div>
+            </div>
+          </div>
         </div>
 
-        <div class="rain-grid">
+        <div class="rain-grid" :class="{ simplified: simplifiedInput }">
           <!-- 表格口径与链路表统一：两层表头分区（groups）+ 不冻结任何数据列（freeze-keys=false，
                全列随横滚；原先「地球站」列粘性固定，横滚时与其它列错位、和链路表也不一样） -->
           <StationGrid
@@ -724,9 +876,10 @@ onMounted(async () => {
             @xlsx-done="onGridXlsx"
             :cities="cities" :city-search="citySearch" :auto-geo="autoGeo" :ghost-of="geoPlaceholder"
             :readonly-keys="readonlyKeys" :extra-values="extraValues" :cell-class="cellClassFn" label="算例"
-            @row-focus="onRowFocus"
+            @selection-change="onRowSelection" @row-focus="onRowFocus"
           />
         </div>
+        <LbCapFoot class="rain-readouts" :readouts="rowReadouts" :row-title="byLang('选中算例的计算结果', 'Results for selected cases')" />
 
         <!-- 多站汇总设置条：开关打开时这一条出设置，关掉只剩开关（「计算」在功能区） -->
         <div class="rain-foot">
@@ -770,16 +923,17 @@ onMounted(async () => {
       <!-- ③ 结果栏：多站开关决定看哪一份 -->
       <section class="lb-col lb-result">
         <div class="lb-col-hd">
-          <span class="lb-cfg-hd-t"><Icon name="droplets" :size="14" /> {{ divOn ? '多站汇总' : '单算例分析' }}</span>
+          <span class="lb-cfg-hd-t"><Icon name="droplets" :size="14" /> {{ divOn ? '多站汇总' : byLang('单站分析', 'Single-site analysis') }}</span>
           <template v-if="!divOn">
-            <select v-model="selectedId" class="rain-sel" title="选择要细致分析的算例（点表格中的行亦可）">
+            <select :value="selectedId" class="rain-sel" title="选择要细致分析的算例（点表格中的行亦可）" @change="selectCase($event.target.value)">
               <option v-for="(c, i) in cases" :key="c._id" :value="c._id">{{ (i + 1) + ' · ' + caseName(c, i) }}</option>
             </select>
           </template>
         </div>
         <RainDiversity v-if="divOn" :result="divResult" :down="direction === 'down'" />
         <div v-else class="lb-result-bd">
-          <template v-if="!hasResults">
+          <div v-if="!selectedResult && previewActive" class="rain-ph">计算中…</div>
+          <template v-else-if="!hasResults && !selectedResult">
             <div class="rain-ph">尚无计算结果。</div>
           </template>
           <template v-else-if="selectedResult && selectedResult.error">
@@ -790,7 +944,7 @@ onMounted(async () => {
           </template>
           <template v-else-if="detail">
             <!-- 交互式坐标系（在详情上方）-->
-            <RainPlot :params="selectedParams" :result="selectedResult" :station="selName" @exported="(fp) => (fp ? toastFile('已导出：' + baseName(fp), fp) : toast('已导出'))" />
+            <RainPlot :params="selectedParams" :result="selectedResult" :station="selectedParams?.stationName || selName" @exported="(fp) => (fp ? toastFile('已导出：' + baseName(fp), fp) : toast('已导出'))" />
 
             <!-- SatMaster 版详细结果 -->
             <div class="rain-detail">
@@ -839,6 +993,10 @@ onMounted(async () => {
 /* 参数条（轨道类型 / 几何 / 链路方向 / 降雨模型）：功能区之下、算例表之上 */
 /* 窄栏下按整组换行、组内文字不折断（避免「链路方/向」「ITU-R 自/动」式中途断行） */
 .rain-toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.lbx-colpick-wrap { margin-left: auto; }
+.lbx-colpick-wrap > .lb-mini { height: var(--h-ctl); white-space: nowrap; }
+.lbx-colpick { width: max-content; max-height: min(60vh, 520px); }
+.lbx-ccf { text-align: right; }
 .rain-seg-grp { flex: none; display: inline-flex; align-items: center; gap: 7px; }
 .rain-seg-lb { flex: none; white-space: nowrap; font-size: var(--fs-2); letter-spacing: var(--ls-label); color: var(--text-muted); text-transform: uppercase; }
 /* 全局几何输入（GEO 轨位 / NGSO 轨道三要素）：与分段控件同高（--h-ctl，含描边），标签内嵌 + 单位后缀。
@@ -855,11 +1013,16 @@ onMounted(async () => {
 
 .rain-grid { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; display: flex; padding: 8px; }
 .rain-grid > * { flex: 1 1 auto; min-height: 0; min-width: 0; }
+/* 简化时将单位放在列名下方，给降雨率和结果列留出空间，手动列宽不变。 */
+.rain-grid.simplified :deep(.sg-cell:not(.sg-wset) .sg-v) { min-width: 62px; }
+.rain-grid.simplified :deep(.sg-tbl th.sg-hcol.sg-num:not(.sg-wset)) { padding-left: 4px; }
+.rain-grid.simplified :deep(.sg-hcol .sg-ht > i) { display: block; line-height: 1.25; }
+.rain-readouts { flex: none; max-height: 32%; overflow: auto; margin: 0 8px 8px; }
 /* 结果格算不出来时标红：走 lbworkbench.css 的 .sg-cell.st-bad（与链路表同一条规则），此处不再另写 */
 
 /* 多站汇总设置条：窄窗口下按整组换行（组内不折断，与参数条同一套办法） */
 .rain-foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; padding: 6px 12px; border-top: 1px solid var(--border); background: var(--surface); }
-/* 多站开关：设置条第一项 */
+/* 简化输入与多站汇总开关 */
 .rain-sw { flex: none; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; user-select: none; white-space: nowrap; }
 .rain-sw input { margin: 0; cursor: pointer; }
 .rain-sw span { font-size: var(--fs-3); font-weight: 600; }

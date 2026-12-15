@@ -52,6 +52,7 @@ for (const lang of ['zh', 'en']) {
     api: { report: { exportReport: async (p) => { exported = p; return { canceled: true } } } },
     orbitType: 'GEO', fieldGroups: G.FIELD_GROUPS, links: () => [link],
     lang: () => lang, appVersion: () => 'test', calc: () => ({ mode: 'margin', satelliteName: 'SAT', frequencyBand: 'C' }),
+    carrierOf: () => ({ dvbStandard: 'DVB-S2' }),
     calcFor: (l) => ({ targetMargin: l.effectiveInputs.linkParams.margin }),
     paramsFor: (l) => reportInputParams(params, l.effectiveInputs),
     defaultName: () => 'test', setError: (s) => { error = s }, toast: () => {}
@@ -60,6 +61,7 @@ for (const lang of ['zh', 'en']) {
   assert.equal(error, '')
   assert.deepEqual(exported.formats, ['xlsx', 'docx', 'pdf'])
   const model = exported.model
+  assert.doesNotMatch(JSON.stringify(model), /"frequencyBand"|工作频段|Frequency Band/)
   assert.equal(rowOf(model.links[0].inputs, 'calc', t('目标链路余量')).value, '3')
   assert.equal(model.links[0].topology.edges[0].frequency, '14.25 GHz', 'Topology uses the same defaulted frequencies')
   assert.equal(model.links[0].topology.edges[1].frequency, '12.5 GHz')
@@ -67,6 +69,10 @@ for (const lang of ['zh', 'en']) {
   const book = new ExcelJS.Workbook(); await book.xlsx.load(await buildReportWorkbook(model))
   const detail = book.worksheets[1]
   const xml = await (await JSZip.loadAsync(await buildReportDocx(model))).file('word/document.xml').async('string')
+  assert.doesNotMatch(xml, /频段|Frequency band|>Band</i)
+  for (const sheet of book.worksheets) sheet.eachRow(r => r.eachCell(c => {
+    assert.doesNotMatch(c.text, /频段|Frequency band|^Band$/i)
+  }))
   for (const [key, label] of expected) {
     const row = rowOf(inputs, key, t(label))
     let found = false

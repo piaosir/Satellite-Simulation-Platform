@@ -23,7 +23,8 @@
 // （早先一律降成 'manual'：两窗只认「mode ≠ manual 且有 orbit」才按轨道解，对端就改按表单里的圆轨道算了。）
 // 各体制剥哪些字段由调用方的 spec.sanitize 声明，见下方 fingerprint 一节。
 import { stableStringify } from './configDirty.js'
-import { stripRetiredKeys, withoutRetiredKeys } from './lbRetiredKeys.js'   // 资源库表单的退役键：打包 / 拆包 / 指纹都不认
+import { adoptAutoFlag, satAutoName } from './lbAutoName.js'
+import { stripRetiredKeys, stripRetiredNodeKeys, withoutRetiredKeys } from './lbRetiredKeys.js'   // 资源库表单的退役键：打包 / 拆包 / 指纹都不认
 
 export const SHARE_PREFIX = 'LBCFG1.'
 export const LIB_KINDS = ['es', 'carrier', 'sat']
@@ -55,10 +56,18 @@ export function emptyLib() { return { es: [], carrier: [], sat: [] } }
 // 各体制往条目上挂什么由它自己决定，本模块不枚举。深拷贝顺带把 Vue 响应式 Proxy 摘掉
 //（否则经 IPC 结构化克隆会报 An object could not be cloned）。form 里的退役键（shared/lbRetiredKeys.js）不带。
 const BASE_KEYS = new Set(['id', 'name', 'nameAuto', 'form'])
+function normalizeSharedForm(entry, raw = entry) {
+  // 老库须在剥离旧键前认出原自动名。手动命名仍由用户决定。
+  if (raw?.form?.frequencyBand && adoptAutoFlag('sat', raw)) {
+    entry.nameAuto = true
+    entry.name = satAutoName(raw) || entry.name
+  }
+  stripRetiredKeys(entry?.form)
+}
 function normEntry(e) {
   if (!e || typeof e !== 'object' || !e.form) return null
   const o = { id: String(e.id == null ? '' : e.id), name: String(e.name == null ? '' : e.name), nameAuto: e.nameAuto === true, form: clone(e.form) }
-  stripRetiredKeys(o.form)
+  normalizeSharedForm(o, e)
   for (const k of Object.keys(e)) if (!BASE_KEYS.has(k) && e[k] !== undefined) o[k] = clone(e[k])
   return o
 }
@@ -70,10 +79,15 @@ function normLib(lib) {
 }
 function normConfig(c) {
   if (!c || typeof c !== 'object' || !c.state || typeof c.state !== 'object') return null
+  // 未打开过的旧配置可从列表直接分享，尚未走工作台的载入、重存流程。
+  const state = clone(c.state)
+  stripRetiredKeys(state.satForm)
+  for (const sat of asArr(state.satConfigs)) normalizeSharedForm(sat)
+  for (const chain of asArr(state.chains)) asArr(chain?.nodes).forEach(stripRetiredNodeKeys)
   return {
     name: String(c.name || '配置'),
     path: asArr(c.path).map((s) => String(s == null ? '' : s).trim()).filter(Boolean),
-    state: clone(c.state)
+    state
   }
 }
 const libCount = (lib) => LIB_KINDS.reduce((n, k) => n + lib[k].length, 0)

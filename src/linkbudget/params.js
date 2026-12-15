@@ -4,7 +4,7 @@
 // （指向误差/天线罩/极化损耗/连接器损耗等）不在此暴露。
 // 每个字段标注 target：'sat' → satParams，'link' → inputs。auto：'rain'|'elev' 为按经纬度自动填。
 
-import { satelliteBand } from '../shared/lbSatBand.js'
+import rxNoise from '../../packages/core/utils/rxNoise.js'
 import { halfStr } from '../shared/num.js'   // 全角减号/数字归一到半角，避免负数（经纬度/门限/SFDref 等）被引擎 Number() 吞掉
 
 export const FIELD_GROUPS = [
@@ -34,7 +34,7 @@ export const FIELD_GROUPS = [
   {
     // 地球站库：每份配置 = 一种站型的收发射频参数（side:'common' 收发共用 / side:'tx' 发射链 / side:'rx' 接收链）。
     // 一份配置 = 一座站 = 一面天线：口径收发共用（side:'common'，rxKey 标注收侧引擎键名——组装时发信站的
-    // 口径写 antennaDiameter、收信站的口径写 rxAntennaDiameter），天线效率随收发频段不同而分设。
+    // 口径写 antennaDiameter、收信站的口径写 rxAntennaDiameter），天线效率按收发方向分设。
     // 上/下行频率与极化在「卫星与转发器」（空间段定的载频，全链路共用）、干扰系数亦在卫星（见 sat 组）——地球站库只管站上硬件。
     // 站表（发/收信站群）只留站址信息 + 「地球站配置」选择列；字段 key 与引擎入参一致（与旧站表列同名），
     // buildParams 按行所选配置并入 linkParams，引擎口径不变。
@@ -155,7 +155,7 @@ export function defaultsFor(fields) {
 export function buildParams(satForm, carrierForm, txStation, rxStation, txEs, rxEs) {
   if (!txEs) txEs = { ...defaultsFor(ES_COMMON_FIELDS), ...defaultsFor(ES_TX_FIELDS) }
   if (!rxEs) rxEs = { ...defaultsFor(ES_COMMON_FIELDS), ...defaultsFor(ES_RX_FIELDS) }
-  const satParams = { frequencyBand: satelliteBand(satForm) }
+  const satParams = rxNoise.satelliteNoiseParams(satForm)
   const linkParams = { altitudeUnit: 'km' }
   // 数值字段（type:'num'）先归一全角→半角再入参（防中文输入法全角减号令引擎 Number() 解析失败）；文本/select 原样（勿改站名等）
   const put = (obj, f, v) => { obj[f.key] = f.type === 'num' ? halfStr(v) : v }
@@ -188,7 +188,7 @@ export function defaultForm() {
 // 表单 → { satParams, linkParams }。引擎入口换算：有效 sfdRef = sfdRef + sfdGtRef
 // （与小程序 _engineSatParams 一致；sfdGtRef 为 0/空时原样）。
 export function splitForm(form) {
-  const satParams = { frequencyBand: satelliteBand(form) }
+  const satParams = rxNoise.satelliteNoiseParams(form)
   const linkParams = { altitudeUnit: 'km' }
   for (const fld of ALL_FIELDS) {
     const v = fld.type === 'num' ? halfStr(form[fld.key]) : form[fld.key]   // 数值字段归一全角→半角

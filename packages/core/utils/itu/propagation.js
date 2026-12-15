@@ -374,6 +374,8 @@ function pathResults(results, prefix, path, fsl, misc) {
   }
   results[prefix + 'ScintillationStatus'] = scint.status;
   results[prefix + 'RainExtrapolated'] = path.extrapolated;
+  // 传递传播模型实际采用的高空修正，报告无需按舍入后的站高重新判别。
+  if (path.airborne) results[prefix + 'Airborne'] = true;
   results[prefix + 'RainXpdStatus'] = path.xpdStatus;
   results[prefix + 'GasMethod'] = gas.method;
   if (path.highFrequencyEstimate) results[prefix + 'HighFrequencyEstimate'] = true;

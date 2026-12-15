@@ -543,7 +543,7 @@ function historicalSlot(params) {
   var midSun = solarPosition(eqDayJD + 0.5 + dT / SECONDS_PER_DAY);
   var midSunRad = 0.26656 / midSun.R;
   var midTsun = solarTempOverride != null ? solarTempOverride : solarTempAt(freq, f107, 2 * midSunRad, solarModel);
-  var midModel = outageModel(freq, diameter, sysTemp, midTsun, degTh, midSunRad, criterion);
+  var midModel = outageModel(freq, diameter, sysTemp, midTsun, degTh, midSunRad, criterion, { legacyCalculation: true });
 
   var scanDays = 30;
   var dailyResults = [];
@@ -563,7 +563,7 @@ function historicalSlot(params) {
     var noonSun = solarPosition(noonJDE);
     var sunRad = 0.26656 / noonSun.R;       // 度
     var tSun = solarTempOverride != null ? solarTempOverride : solarTempAt(freq, f107, 2 * sunRad, solarModel);
-    var model = outageModel(freq, diameter, sysTemp, tSun, degTh, sunRad, criterion);
+    var model = outageModel(freq, diameter, sysTemp, tSun, degTh, sunRad, criterion, { legacyCalculation: true });
     if (model.thetaTh <= 0) continue;   // 当日即使主轴对准，恶化也不足门限 → 无事件
 
     // 当天太阳（两端各一次 VSOP87，日内插值）+ 赤纬预筛（留 0.05° 给插值误差）
@@ -724,12 +724,14 @@ function calculateSunOutage(params, ctx) {
     const band = BAND_PARAMS[p.band || 'Ku']
     if (!band?.freq) throw Error('频段无效')
     const freq = numberIn(p.customFreq ?? p.freq, '频率', Number.MIN_VALUE, Infinity, band.freq)
-    const sysTemp = numberIn(p.sysTemp, '系统噪温', Number.MIN_VALUE, Infinity, band.sysTemp)
     const diameter = numberIn(p.diameter, '天线口径', Number.MIN_VALUE, Infinity)
-    const cnFilter = numberIn(p.cnThreshold, '峰值恶化门限', 0, Infinity, 0)
-    const radio = radioModule.createRadio({ ...p, freq, sysTemp, diameter })
+    const includeRadio = radioModule.needsRadio(p)
+    const sysTemp = includeRadio ? numberIn(p.sysTemp, '系统噪温', Number.MIN_VALUE, Infinity, band.sysTemp) : undefined
+    const cnFilter = includeRadio ? numberIn(p.cnThreshold, '峰值恶化门限', 0, Infinity, 0) : 0
+    const radio = includeRadio ? radioModule.createRadio({ ...p, freq, sysTemp, diameter })
+      : radioModule.createGeometric(freq, diameter)
     const satLon = p.orbit ? null : numberIn(p.satLon, '卫星轨位', -180, 180)
-    if (p.legacyCalculation === true && !p.orbit) {
+    if (includeRadio && p.legacyCalculation === true && !p.orbit) {
       return historicalSlot({ ...p, lat, lon, satLon, year, season, customFreq: freq, sysTemp, diameter })
     }
     const spring = season === 'vernal'
@@ -753,7 +755,7 @@ function calculateSunOutage(params, ctx) {
     }
 
     const result = windows.search({ start, end, fixed, stn, up, track, radio, astro: astronomy, sysTemp,
-      degradationAt, checkAbort: ctx?.checkAbort, pointingAzDeg, pointingElDeg, lon })
+      degradationAt: includeRadio ? degradationAt : undefined, checkAbort: ctx?.checkAbort, pointingAzDeg, pointingElDeg, lon })
     const { coverageDays, partialDays, scanDays, records, arcs, failed, truncated } = result
     if (!coverageDays) return { error: true, status: 'no-ephemeris', coverageDays, scanDays, message: '星历未覆盖日凌扫描区间' }
     if (failed && !records.length) throw Error('轨道传播失败')
@@ -785,7 +787,7 @@ function calculateSunOutage(params, ctx) {
     let peakRecord = null, totalExactSec = 0, maxAge = null
     for (const w of records) {
       const { startMs, endMs, peakMs, cn, model, sep } = w
-      if (cn < cnFilter) continue
+      if (includeRadio && cn < cnFilter) continue
       const a = Math.round(startMs / 1000), b = Math.round(endMs / 1000), t = Math.round(peakMs / 1000)
       const durationExactSec = (endMs - startMs) / 1000
       const durationSec = Math.round(durationExactSec)
@@ -800,14 +802,16 @@ function calculateSunOutage(params, ctx) {
         startTimeUTC: secStr(a), peakTimeUTC: secStr(t), endTimeUTC: secStr(b),
         startTimeBJT: secStr(toBJT(a)), peakTimeBJT: secStr(toBJT(t)), endTimeBJT: secStr(toBJT(b)),
         peakSeparation: roundTo(sep, 3), peakSeparationExact: sep,
+        thresholdDeg: roundTo(model.thetaTh, 3), satAz: roundTo(angles.az, 5), satEl: roundTo(angles.el, 6),
+        epochAgeDays: age, orbitKind: w.arc.kind, eopSource: w.day.eopSource, isPeak: false
+      }
+      if (includeRadio) Object.assign(row, {
         peakCNdeg: roundTo(cn, 2), peakCNdegExact: cn,
         peakServiceDeg: roundTo(model.noiseShare === 1 ? cn : radioModule.serviceDegradationAt(sep, model, sysTemp), 2),
-        thresholdDeg: roundTo(model.thetaTh, 3), satAz: roundTo(angles.az, 5), satEl: roundTo(angles.el, 6),
-        epochAgeDays: age, orbitKind: w.arc.kind, eopSource: w.day.eopSource,
         ...fluxFields(model),
         intensity: cn >= 10 ? '高' : cn >= 3 ? '中' : '低',
-        intensityClass: 'so-intensity-' + (cn >= 10 ? 'high' : cn >= 3 ? 'mid' : 'low'), isPeak: false
-      }
+        intensityClass: 'so-intensity-' + (cn >= 10 ? 'high' : cn >= 3 ? 'mid' : 'low')
+      })
       if (track) row.satLon = roundTo(Math.atan2(peakPos[1], peakPos[0]) * DEG, 3)
       dailyResults.push(row)
       for (let i = Math.floor(startMs / DAY_MS); i * DAY_MS < endMs; i++) days.add(i)
@@ -828,18 +832,21 @@ function calculateSunOutage(params, ctx) {
       totalExactSec, startDate: dailyResults[0]?.date ?? '--', endDate: dailyResults.at(-1)?.endDate ?? '--',
       maxDurationSec, maxDurationStr: fmtDur(maxDurationSec), peakRecord, dailyResults,
       model: {
-        degThreshold: mid.degThreshold, sysTemp, diameter, altitudeM, pointingAzDeg, pointingElDeg,
-        ...fluxFields(mid), solarModel: mid.solarModel, solarTempSource: mid.f107 == null ? 'manual' : 'f107',
-        fluxBound: mid.fluxBound, feederLossDb: mid.feederLossDb, noiseReference: mid.noiseReference,
-        noiseShare: mid.noiseShare, propagationLossDb: mid.propagationLossDb, mainBeamEfficiency: mid.measured?.power ?? mid.mainBeamEfficiency,
-        patternKind: mid.measured ? 'radial' : 'gaussian', ringCount: mid.measured?.ringCount ?? null,
-        apertureEfficiency: mid.apertureEfficiency, marginDb: mid.criterion === 'service' ? mid.degThreshold : null,
-        beamWidth3dB: roundTo(mid.thetaB, 3), sunDiameter: roundTo(mid.thetaD, 3),
-        boresightDeg: roundTo(degradationAt(0, mid, sysTemp), 2), satSource,
+        diameter, altitudeM, pointingAzDeg, pointingElDeg, satSource,
+        beamWidth3dB: roundTo(mid.thetaB, 3), sunDiameter: roundTo(eqSun.diam, 3),
+        ...(includeRadio && {
+          degThreshold: mid.degThreshold, sysTemp,
+          ...fluxFields(mid), solarModel: mid.solarModel, solarTempSource: mid.f107 == null ? 'manual' : 'f107',
+          fluxBound: mid.fluxBound, feederLossDb: mid.feederLossDb, noiseReference: mid.noiseReference,
+          noiseShare: mid.noiseShare, propagationLossDb: mid.propagationLossDb, mainBeamEfficiency: mid.measured?.power ?? mid.mainBeamEfficiency,
+          patternKind: mid.measured ? 'radial' : 'gaussian', ringCount: mid.measured?.ringCount ?? null,
+          apertureEfficiency: mid.apertureEfficiency, marginDb: mid.criterion === 'service' ? mid.degThreshold : null,
+          boresightDeg: roundTo(degradationAt(0, mid, sysTemp), 2)
+        }),
         noradId: p.orbit?.noradId == null ? null : String(p.orbit.noradId),
         epoch, epochAgeDays: maxAge == null ? null : roundTo(maxAge, 2), inclDeg: src ? sm.inclDeg ?? null : 0,
         referenceMs, ephemSpan: span ? { start: new Date(span.startMs).toISOString(), end: new Date(span.endMs).toISOString() } : null,
-        criterion: mid.criterion, thresholdAngleSource: mid.criterion === 'geometric' ? 'beamwidth' : mid.criterion,
+        criterion: mid.criterion, thresholdAngleSource: mid.criterion === 'geometric' ? 'itu-s1525-1-annex2' : mid.criterion,
         eopSource: eqSun.eopSource, dut1: eqSun.dut1, eopVersion: astronomy.eopVersion,
         ephemWarnings: sm.warnings || [], propagationFailed: failed
       }

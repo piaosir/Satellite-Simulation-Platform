@@ -72,7 +72,7 @@ const EN = {
   // —— 默认文件名（保存框里预填的那一段；用户自己起的名字不在表里，原样）——
   '频率计划': 'Frequency Plan',
   '表格': 'Table',
-  '雨衰计算结果': 'Rain Attenuation Results',
+  '大气传播分析结果': 'Atmospheric Propagation Analysis Results',
   '过境窗口': 'Pass Windows',
   '日凌预报': 'Sun Outage Forecast',
   '日凌预报报告': 'Sun Outage Report',
@@ -101,7 +101,7 @@ function dtFilters(filters, lang) {
   if (norm(lang) !== 'en') return filters
   return filters.map((f) => (f && typeof f.name === 'string' ? Object.assign({}, f, { name: dt(f.name, lang) }) : f))
 }
-// 默认文件名：'雨衰计算结果.xlsx' → 'Rain Attenuation Results.xlsx'（只换表里有的主干，扩展名照旧）
+// 默认文件名：'大气传播分析结果.xlsx' → 'Atmospheric Propagation Analysis Results.xlsx'（只换表里有的主干，扩展名照旧）
 function dtFile(name, lang) {
   if (norm(lang) !== 'en' || typeof name !== 'string') return name
   const m = /^(.*?)(\.[A-Za-z0-9]+)?$/.exec(name)

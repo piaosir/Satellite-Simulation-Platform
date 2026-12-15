@@ -18,17 +18,18 @@ const ok = (n, c) => { console.log((c ? 'PASS' : 'FAIL') + '  ' + n); c ? pass++
   console.log('=== 主进程服务验证 ===\n')
 
   // 存储
-  const rec = storage.addHistory({ name: '测试记录', frequencyBand: 'Ku' })
+  const params = { satelliteName: 'DEMO' }
+  const rec = storage.addHistory({ name: '测试记录', ...params })
   ok('历史：新增带 id', !!rec.id)
   ok('历史：列表长度 1', storage.listHistory().length === 1)
-  storage.saveConfig('geo', { name: 'GEO Ku 模板', params: { frequencyBand: 'Ku' } })
+  storage.saveConfig('geo', { name: 'GEO 模板', params })
   ok('配置：已保存', storage.listConfigs('geo').length === 1)
   const s = storage.setSettings({ amapKey: 'demo-key' })
   ok('设置：持久化', s.amapKey === 'demo-key' && storage.getSettings().amapKey === 'demo-key')
 
   // 报告（基于真实计算结果）
-  const data = core.calculateLinkBudget({ frequencyBand: 'Ku', satelliteName: 'DEMO' }, {}).data
-  const payload = { results: data, params: { satelliteName: 'DEMO', frequencyBand: 'Ku' }, meta: { title: '链路预算报告(测试)' } }
+  const data = core.calculateLinkBudget(params, {}).data
+  const payload = { results: data, params, meta: { title: '链路预算报告(测试)' } }
   const w = await report.buildWord(payload)
   ok('Word：生成 Buffer > 2KB', w.length > 2048)
   const x = await report.buildExcel(payload)

@@ -52,11 +52,10 @@ function buildReportPresentation(model) {
       : L('方案概述', 'Solution overview')
   const facts = [
     { label: L('通信体制', 'Architecture'), value: schemeText },
-    { label: L('卫星', 'Satellite'), value: calc.satelliteName },
-    { label: L('频段', 'Frequency band'), value: calc.frequencyBand },
-    { label: L('计算方式', 'Calculation mode'), value: calc.mode }
+    { label: L('卫星', 'Satellite'), value: /^(卫星|Satellite)$/i.test(calc.satelliteName) ? '' : calc.satelliteName }
   ].filter((r) => present(r.value))
   const cards = []
+  const readingRows = []
   const sections = []
   let intro
   let scopeNote
@@ -102,10 +101,10 @@ function buildReportPresentation(model) {
     const margins = good.map((l) => ({ no: l.no, value: resultNumber(l.data, marginKey), link: l })).filter((r) => r.value !== null)
     const minimum = margins.length ? margins.reduce((a, b) => a.value <= b.value ? a : b) : null
     cards.push(
-      { label: L('链路数', 'Links'), value: String(links.length) },
-      { label: L('有计算结果', 'Calculated links'), value: String(good.length) },
-      { label: L('计算失败或无结果', 'Failed or unavailable'), value: String(failed.length) },
-      { label: L('最低链路余量', 'Minimum link margin'), value: minimum ? minimum.value.toFixed(2) : '—', unit: 'dB' }
+      { label: L('链路总数', 'Total links'), value: String(links.length) },
+      { label: L('有计算结果', 'With results'), value: String(good.length) },
+      { label: L('失败或无结果', 'Failed or missing'), value: String(failed.length) },
+      { label: L('最低链路余量', 'Minimum margin'), value: minimum ? minimum.value.toFixed(2) : '—', unit: minimum ? 'dB' : '' }
     )
     // Highlight a single identifiable link in the overview. The section
     // matrices retain all readings and distinguish RF and optical references.
@@ -115,13 +114,15 @@ function buildReportPresentation(model) {
       const summary = section?.summary || model.summary
       const index = section ? links.filter((l) => l.sec === link.sec).indexOf(link) : links.indexOf(link)
       const focus = (summary?.metrics || []).filter((metric) => metric.focus && present(metric.values[index]) && metric.values[index] !== '—')
-      if (focus.length) {
-        cards.push({ label: L('最低余量链路', 'Minimum-margin link'), value: '#' + link.no })
-        for (const metric of focus) cards.push({ label: metric.label, value: metric.values[index] })
-      }
+      // Keep C/(N+I) and its threshold, power and bandwidth, and availability
+      // and outage alongside one another. Use the snapshot's precision and units.
+      const first = [{ label: L('最低余量链路', 'Minimum-margin link'), value: '#' + link.no }]
+      const delay = focus.findIndex((m) => m.key === 'linkDelayResult' || m.key === 'propDelayResult')
+      const reading = (m) => ({ label: m.label, value: m.values[index] })
+      if (delay !== -1) first.push(reading(focus.splice(delay, 1)[0]))
+      readingRows.push(first)
+      for (let i = 0; i < focus.length; i += 2) readingRows.push(focus.slice(i, i + 2).map(reading))
     }
-    intro = L(`本方案围绕当前配置的 ${links.length} 条通信链路，汇总技术配置、链路预算与资源安排。其中 ${good.length} 条链路有计算结果，${failed.length} 条计算失败或无结果。总览用于方案评审，后续技术结果与逐链路预算用于工程核对。`,
-      `This solution covers ${links.length} communication links in the current configuration, including technical configuration, link budgets and resource allocation. Results are available for ${good.length} links; ${failed.length} links failed or have no result. The overview supports solution review, followed by technical results and individual budgets for engineering verification.`)
     const standards = unique(good.flatMap((l) => l.carrier && l.carrier.stds || []))
     const moduleNames = unique((model.sections || []).map((s) => s.title))
     const architecture = [schemeText, ...moduleNames].filter(present).join(' · ')
@@ -145,7 +146,7 @@ function buildReportPresentation(model) {
   }
   return {
     eyebrow: kind === 'sla' ? L('服务等级方案', 'SERVICE LEVEL PLAN') : kind === 'cap' ? L('容量规划', 'CAPACITY PLAN') : L('卫星通信解决方案', 'SATELLITE COMMUNICATIONS SOLUTION'),
-    title, intro, cards, facts, sections, scopeNote, routes, metricTable,
+    title, intro, cards, readingRows, facts, sections, scopeNote, routes, metricTable,
     routeHead: [L('链路', 'Link'), L('通信路径', 'Communications path'), L('载波标准', 'Carrier standard'), L('余量 dB', 'Margin dB')],
     routeTitle: L('方案配置清单', 'Solution configuration schedule'),
     provenance: [doc.appVersion ? `${L('软件版本', 'Software version')} ${doc.appVersion}` : '', doc.generatedAt ? `${L('生成时间 UTC', 'Generated UTC')} ${String(doc.generatedAt).replace('T', ' ').replace('Z', '')}` : ''].filter(Boolean).join(' · ')

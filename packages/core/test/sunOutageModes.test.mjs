@@ -130,15 +130,28 @@ const BASE = { lat: 39.9042, lon: 116.4074, diameter: 2.4, band: 'Ku', customFre
     const result = calculateSunOutage({ ...BASE, ...params })
     assert.equal(result.error, false)
     assert.equal(result.dailyResults.length, 5)
+    const cosSeparation = ms => {
+      const d = new Date(ms)
+      const p = params.orbit ? sat.eciToEcf(sat.propagate(rec, d).position, sat.gstime(d)) : fixed
+      const x = p.x - station.ox, y = p.y - station.oy, z = p.z - station.oz
+      const sun = sunTopocentricAt(ms, BASE.lat, BASE.lon)
+      return (x * sun[0] + y * sun[1] + z * sun[2]) / (Math.hypot(x, y, z) * Math.hypot(...sun))
+    }
+    // 对两种卫星位置独立复算端点夹角，避免只验证舍入后的门限字段。
+    const geometry = calculateSunOutage({ ...BASE, ...params, criterion: 'geometric', includeRadio: false })
+    const threshold = (70 * 0.299792458 / (BASE.customFreq * BASE.diameter) + 0.48) / 2
+    assert.ok(geometry.eventCount > 0)
+    for (const event of geometry.dailyResults) {
+      for (const ms of [event.startMs, event.endMs]) {
+        const sep = Math.acos(cosSeparation(ms)) / rad
+        assert.ok(Math.abs(sep - threshold) < 1e-5, geometry.satSource + ' ' + event.date + ' ' + sep)
+      }
+    }
     for (const day of result.dailyResults) {
       const midnight = Date.parse(day.date + 'T00:00:00Z')
       let best = -Infinity, peak
       for (let second = 2 * 3600; second <= 4 * 3600; second++) {
-        const t = midnight + second * 1000, d = new Date(t)
-        const p = params.orbit ? sat.eciToEcf(sat.propagate(rec, d).position, sat.gstime(d)) : fixed
-        const x = p.x - station.ox, y = p.y - station.oy, z = p.z - station.oz
-        const sun = sunTopocentricAt(t, BASE.lat, BASE.lon)
-        const dot = (x * sun[0] + y * sun[1] + z * sun[2]) / (Math.hypot(x, y, z) * Math.hypot(...sun))
+        const dot = cosSeparation(midnight + second * 1000)
         if (dot > best) { best = dot; peak = second }
       }
       assert.equal(sec(day.peakTimeUTC), peak, day.date + ' ' + result.satSource)
@@ -207,16 +220,20 @@ const BASE = { lat: 39.9042, lon: 116.4074, diameter: 2.4, band: 'Ku', customFre
   const geo = calculateSunOutage({ ...BASE, satLon: SLOT, criterion: 'geometric' })
   assert.equal(geo.error, false)
   assert.equal(geo.model.criterion, 'geometric')
-  assert.equal(geo.model.thresholdAngleSource, 'beamwidth')
+  assert.equal(geo.model.thresholdAngleSource, 'itu-s1525-1-annex2')
   assert.equal(deg.model.thresholdAngleSource, 'degradation')
-  assert.equal(geo.thresholdAngle, geo.beamWidth, '门限角应恒等于 3dB 波束宽')
+  assert.equal(geo.beamWidth, 0.7)
+  assert.equal(geo.thresholdAngle, 0.59)
+  const historical = calculateSunOutage({ ...BASE, satLon: SLOT, criterion: 'geometric', legacyCalculation: true })
+  assert.equal(historical.model.thresholdAngleSource, 'beamwidth')
+  assert.equal(historical.thresholdAngle, historical.beamWidth)
   assert.equal(geo.model.degThreshold, 1, 'degThreshold 在几何档下不参与定窗，但要原样回显')
   for (const d of geo.dailyResults) {
-    assert.equal(d.thresholdDeg, geo.beamWidth, d.date + ' 每日门限角')
+    assert.equal(d.thresholdDeg, geo.thresholdAngle, d.date + ' 每日门限角')
     assert.ok(d.peakSeparation <= d.thresholdDeg + 1e-9, d.date + ' 峰值夹角越界')
   }
   // 两档的日期集合是子集/超集关系，逐日时长同向
-  const narrower = geo.beamWidth < deg.thresholdAngle
+  const narrower = geo.thresholdAngle < deg.thresholdAngle
   const dg = new Set(deg.dailyResults.map((d) => d.date))
   const gg = new Set(geo.dailyResults.map((d) => d.date))
   const [small, big] = narrower ? [gg, dg] : [dg, gg]
@@ -227,7 +244,7 @@ const BASE = { lat: 39.9042, lon: 116.4074, diameter: 2.4, band: 'Ku', customFre
     if (narrower) assert.ok(g.durationSec <= q.durationSec + 1, g.date + ' 几何档时长应更短')
     else assert.ok(g.durationSec >= q.durationSec - 1, g.date + ' 几何档时长应更长')
   }
-  console.log(`  纯几何：θ_th = θ_3dB = ${geo.beamWidth}°（恶化门限档 ${deg.thresholdAngle}°），${geo.totalDays} 天 / ${deg.totalDays} 天`)
+  console.log(`  纯几何：θ_th = ${geo.thresholdAngle}°，θ_3dB = ${geo.beamWidth}°（恶化门限档 ${deg.thresholdAngle}°），${geo.totalDays} 天 / ${deg.totalDays} 天`)
 }
 
 /* ── 6. 批量：seasons 选择 + ctx 轨迹缓存 ────────────────────────────── */

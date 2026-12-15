@@ -28,7 +28,7 @@ function ok(name, cond, extra) {
 
 // —— 两库解析桩（体制已无库）——
 const ES = { id: 'es1', name: '站', form: { antennaDiameter: '9', antennaEfficiency: '65', opPowerW: '120', feederLoss: '3.5', paBackoff: '0', uplinkPowerControl: '否', upcValue: '0', rxAntennaEfficiency: '65', rxAntennaNoiseTempMode: '自定义', rxAntennaNoiseTemp: '35', rxReceiverNoiseTemp: '75', rxFeederLoss: '0.2' } }
-const SAT = { id: 'sat1', name: '星', form: { satelliteName: '星', frequencyBand: 'Ku', gt: '2', eirpSat: '46', eirp: '28', sfdRef: '-84', sfdGtRef: '0', BOi: '6', BOo: '3', transponderBandwidth: '36' } }
+const SAT = { id: 'sat1', name: '星', form: { satelliteName: '星', gt: '2', eirpSat: '46', eirp: '28', sfdRef: '-84', sfdGtRef: '0', BOi: '6', BOo: '3', transponderBandwidth: '36' } }
 const RESOLVE = { es: () => ES, sat: () => SAT }
 
 // 站 → 再生星 → 站（两段）；体制落在链首与再生星上
@@ -333,7 +333,20 @@ function mkRow() {
   ok('节点覆盖显式值压过库', buildChain(mk({ orbitClass: 'GSO' }), RES).nodes[1].orbitClass === 'GSO')
   const row = mk({ frequencyBand: 'Ku' })
   row.hops[1].frequency = '3.95'
-  ok('旧频段和节点覆盖不影响下行频段', buildChain(row, RES).nodes[1].frequencyBand === 'C')
+  const chain = buildChain(row, RES)
+  ok('节点不携带旧标签，保留下行实际频率', !Object.hasOwn(chain.nodes[1], 'frequencyBand') && chain.hops[1].frequency === '3.95')
+  const saved = serializeChainsState([row], 'manual')
+  ok('重存后旧覆盖值被剥离，源对象不变', !Object.hasOwn(saved.chains[0].nodes[1].ov, 'frequencyBand') && row.nodes[1].ov.frequencyBand === 'Ku')
+  const blankRx = { form: { ...ES.form, rxAntennaNoiseTemp: '', rxReceiverNoiseTemp: '' } }
+  for (const [txGHz, rxGHz, antennaK, receiverK] of [[6, 19.45, 35, 75], [14.25, 3.95, 30, 40]]) {
+    const sample = mkRow()
+    sample.hops[0].frequency = txGHz
+    sample.hops[1].frequency = rxGHz
+    const result = computeLinkChain(buildChain(sample, { ...RESOLVE, es: () => blankRx }))
+    const down = result.data?.hops[1]
+    ok('接收噪温缺省值只随下行频率取值 ' + rxGHz + ' GHz',
+      +down?.antennaNoiseTempResult === antennaK && +down?.receiverNoiseTempResult === receiverK)
+  }
   const sfc = fs.readFileSync(path.join(path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../../..'), 'src/e2e/E2eFields.vue'), 'utf8')
   const ovSel = /<select v-else-if="f\.type === 'select'"[^>]*>([\s\S]*?)<\/select>/.exec(sfc)
   ok('E2eFields：覆盖模式的下拉单独一支', !!ovSel)

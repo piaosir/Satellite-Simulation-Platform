@@ -38,6 +38,7 @@ const mapGroups = stationSiteGroups(catalog)
 assert.deepEqual(mapGroups.map(g => [g.id, g.items.length]), [['pts', 1], ['sts', 1], ['trajs', 3], ['polygons', 3]])
 assert.equal(mapGroups[0].items[0].name, '点标记2')
 assert.equal(mapGroups[1].items[0].legend.type, 'station')
+assert.equal(mapGroups[1].items[0].diaM, 5)
 assert.deepEqual(mapGroups[2].items.map(i => [i.name, i.altM]), [['Sea#1', undefined], ['Air#1', 1000], ['Air#2', 1500]])
 assert.deepEqual(mapGroups[3].items.map(i => i.name), vertices.map(v => v.name))
 const ids = mapGroups.flatMap(g => g.items.map(i => i.id))
@@ -110,7 +111,7 @@ async function setupComponent(path, props, emit) {
   const script = compileScript(descriptor, { id: 'station-import' }).content.replace(/from '([^']+)'/g, (_, spec) => {
     const url = spec === 'vue' ? import.meta.resolve('vue') : spec.endsWith('.vue')
       ? 'data:text/javascript,export default {}' : new URL(spec, file).href
-    return 'from ' + JSON.stringify(url)
+    return 'from ' + JSON.stringify(url) + (spec.endsWith('.json') ? " with { type: 'json' }" : '')
   })
   const { default: component } = await import('data:text/javascript;base64,' + Buffer.from(script).toString('base64'))
   let state
@@ -203,23 +204,215 @@ await pick(...mapGroups[3].items)
 assert.deepEqual(cases.map(row => row.stationName), ['P#1', 'P#2', 'P#3'])
 assert.equal(new Set(cases.map(r => r._id)).size, 3)
 
+// 简化输入默认开启，降雨率始终显示，自动模式只读，手动模式可编辑。
+const defaultRainResults = ['rainAtten', 'totalAtten']
+{
+  const rain = await setupComponent('rain/RainApp.vue', {})
+  const visible = () => rain.fields.value.filter(f => !f.gridHidden).map(f => f.key)
+  const full = rainFields().map(f => f.key)
+  assert.equal(rain.simplifiedInput.value, true)
+  Object.assign(rain.cases[0], { antennaDiameter: '2.5', antennaEfficiency: '72', systemNoiseTemp: '86', feederLoss: '0' })
+  const before = rain.serializeState()
+  const simpleGrid = await setupComponent('linkbudget/StationGrid.vue', {
+    stations: rain.cases, fields: rain.fields.value, freezeKeys: false, readonlyKeys: rain.readonlyKeys.value
+  })
+  const basic = ['stationName', 'longitude', 'latitude', 'altitude', 'frequency', 'polarization', 'availability', 'rainRate']
+  assert.deepEqual(simpleGrid.visFields.value.map(({ f }) => f.key), [...basic, ...defaultRainResults])
+  assert.ok(rain.readonlyKeys.value.includes('rainRate'))
+  assert.deepEqual(simpleGrid.batchFields.value.map(f => f.key), basic)
+  assert.deepEqual(rain.fields.value.map(f => f.key), full)
+  assert.deepEqual(rain.serializeState(), before)
+  rain.simplifiedInput.value = false
+  assert.deepEqual(visible(), full)
+  assert.deepEqual(rain.serializeState(), before)
+  rain.simplifiedInput.value = true
+  rain.setRainModel('manual')
+  assert.deepEqual(visible(), [...basic, ...defaultRainResults])
+  assert.ok(!rain.readonlyKeys.value.includes('rainRate'))
+  rain.divOn.value = true
+  rain.divOpt.assumption = 'p618'
+  assert.deepEqual(visible(), [...basic, 'rainProbability', 'attenBudget', ...defaultRainResults])
+  rain.toggleResultKey('availSolved')
+  rain.toggleResultKey('downtimeH')
+  assert.deepEqual(visible(), [...basic, 'rainProbability', 'attenBudget', ...defaultRainResults, 'availSolved', 'downtimeH'])
+  rain.divOpt.assumption = 'independent'
+  rain.divOpt.target = 'dnd'
+  assert.deepEqual(visible(), [...basic, 'systemNoiseTemp', 'feederLoss', 'attenBudget', ...defaultRainResults, 'availSolved', 'downtimeH'])
+  rain.divOpt.inputMode = 'avail'
+  assert.deepEqual(visible(), [...basic, ...defaultRainResults, 'downtimeH'])
+  rain.autosave.dispose()
+}
+
+// 雨衰：自动回填的 _geoAuto 在响应式行中是 Proxy。历史版本、保存、计算和报表都要能过 IPC。
+{
+  let version, saved, inputs, report
+  window.api = {
+    store: {
+      addVersion(ns, id, entry) { version = structuredClone(entry); return { ok: true } },
+      updateConfigState(ns, id, patch) { saved = structuredClone(patch).state; return { ok: true } }
+    },
+    rainAttenuation: {
+      geoFill: api.linkBudget.geoFill,
+      computeBatch(rows) { inputs = structuredClone(rows); return rows.map(() => ({ rainAtten: 1 })) },
+      exportExcel(payload) { report = structuredClone(payload); return { canceled: true } }
+    }
+  }
+  const rain = await setupComponent('rain/RainApp.vue', {})
+  const legacy = { polarization: 'V', tau: '17', waterFraction: '0' }
+  assert.deepEqual(buildRainCase(legacy), buildRainCase({ polarization: 'V' }))
+  const retired = ['tau', 'waterFraction']
+  for (const fields of [rain.fields.value, rainFields({ diversity: true, ngso: true })]) {
+    assert.ok(!fields.some(f => retired.includes(f.key)))
+  }
+  rain.applyState({ altitudeUnit: 'km', rainModel: 'manual',
+    cases: [{ ...legacy, antennaEfficiency: '72', feederLoss: '0' }, ...Array.from({ length: 257 }, () => ({})), { altitude: '0', rainRate: '0' }] })
+  await Promise.all(rain.cases.map(row => rain.autoGeo(row)))
+  rain.configs.value = [{ id: 'rain-test', name: '雨衰' }]
+  rain.activeId.value = 'rain-test'
+  rain.autosave.attach()
+  rain.cases[0].stationName = '首站'
+  assert.equal(await rain.autosave.flush(), true, rain.autosave.error.value)
+  assert.equal(version.kind, 'open')
+  assert.notEqual(version.state.cases[0].stationName, '首站')
+  assert.deepEqual(version.state.cases[0]._geoAuto, { altitude: '0.03', rainRate: '50' })
+  assert.equal(saved.cases.length, 259)
+  assert.ok(!('_id' in saved.cases[0]))
+  rain.applyState(saved)
+  assert.deepEqual(rain.cases[0]._geoAuto, { altitude: '0.03', rainRate: '50' })
+  await rain.exportExcel()
+  assert.deepEqual([inputs[0].efficiency, inputs[0].feederLoss], [72, 0])
+  assert.deepEqual([report.rows[0].antennaEfficiency, report.rows[0].feederLoss], ['72', '0'])
+  assert.deepEqual([inputs[0].pol, inputs[0].altitude, inputs[0].rainRate], ['V', undefined, undefined])
+  assert.deepEqual([inputs[258].altitude, inputs[258].rainRate], [0, 0])
+  assert.equal(report.rows.length, 259)
+  assert.equal(report.rows[0].stationName, '首站')
+  for (const row of [saved.cases[0], inputs[0], report.rows[0]]) {
+    assert.ok(retired.every(key => !(key in row)))
+  }
+  assert.ok(!('_geoAuto' in report.rows[0]) && !('_id' in report.rows[0]))
+  rain.N.clearNotice()
+  rain.autosave.dispose()
+}
+
+// 雨衰表脚按选区的表格顺序预览，临时结果不写入整表快照。
+{
+  const priorApi = window.api
+  const batches = []
+  window.api = { rainAttenuation: {
+    computeBatch(rows) {
+      batches.push(rows.map(r => r.stationName))
+      return rows.map(({ stationName, direction }) => stationName === 'B' ? { error: true, message: '频率无效' }
+        : { direction, rainAtten: 0, gasAtten: 0.1234, oxygenAtten: 0.101234, cloudAtten: 0.024,
+          waterAtten: 0.022166, totalAtten: 1.25, gtDegradation: 2, dnd: 3 })
+    },
+    solveMultiSite: () => ({ sites: [{ solve: { annualAvailability: 99.99, downtimeYear: 0.8766 } }] })
+  } }
+  const rain = await setupComponent('rain/RainApp.vue', {})
+  rain.applyState({ cases: ['A', 'B', 'C'].map(stationName => ({ stationName })) })
+  const [a, b, c] = rain.cases.map(r => r._id)
+  const rows = () => rain.rowReadouts.value
+  const values = () => Object.fromEntries(rows()[0].items.map(it => [it.key, it.value]))
+  function checkReadouts() {
+    const fields = rain.fields.value.filter(f => f.result)
+    for (const { rowId, items, err } of rows()) {
+      if (err) continue
+      assert.deepEqual(items.map(({ key, label, unit, value }) => [key, label, unit, value]),
+        fields.map(f => [f.key, f.label, f.unit, rain.extraValues.value[rowId][f.key]]))
+    }
+  }
+  rain.onRowSelection([c, a, c])
+  assert.deepEqual(rows().map(r => [r.items.length, r.err]), [[0, ''], [0, '']])
+  await rain.preview.refresh()
+  assert.deepEqual(batches, [['A', 'C']])
+  assert.equal(rain.hasResults.value, false)
+  assert.deepEqual(rows().map(r => [r.no, r.name]), [[1, 'A'], [3, 'C']])
+  checkReadouts()
+  assert.deepEqual(Object.keys(values()), defaultRainResults)
+  assert.deepEqual(values(), { rainAtten: '0.000', totalAtten: '1.250' })
+  for (const k of ['totalAtten', 'gasAtten', 'oxygenAtten', 'cloudAtten', 'waterAtten']) rain.toggleResultKey(k)
+  checkReadouts()
+  assert.deepEqual(values(), { rainAtten: '0.000', gasAtten: '0.123', oxygenAtten: '0.10123', cloudAtten: '0.024', waterAtten: '0.02217' })
+  assert.equal(rain.selectedParams.value.stationName, 'A')
+  await rain.compute()
+  await rain.preview.refresh()
+  assert.deepEqual(batches, [['A', 'C'], ['A', 'B', 'C']])
+  const original = rain.serializeState()
+  rain.toggleResultKey('gasAtten')
+  rain.toggleResultKey('skyTemp')
+  rain.resultOrder.value = ['skyTemp', ...rain.resultOrder.value.filter(k => k !== 'skyTemp')]
+  checkReadouts()
+  assert.deepEqual(Object.keys(values()), ['skyTemp', 'rainAtten', 'oxygenAtten', 'cloudAtten', 'waterAtten'])
+  assert.equal(values().skyTemp, '—')
+  assert.equal(rain.resultsStale.value, false)
+  assert.deepEqual(rain.serializeState(), original)
+  rain.resetResultCols()
+  assert.deepEqual(Object.keys(values()), defaultRainResults)
+  for (const k of ['gtDegradation', 'dnd']) rain.toggleResultKey(k)
+  checkReadouts()
+  assert.deepEqual(values(), { rainAtten: '0.000', totalAtten: '1.250', gtDegradation: '2.000', dnd: '3.000' })
+  assert.equal(batches.length, 2)
+  rain.onRowFocus(0, a) // Ctrl 取消 A 时先上报刚取消的行
+  rain.onRowSelection([c])
+  assert.equal(rain.selectedId.value, c)
+  rain.onRowSelection([])
+  assert.deepEqual(rows().map(r => r.rowId), [c])
+  rain.onRowSelection([c, b, b, a])
+  assert.deepEqual(rows().map(r => [r.rowId, r.err]), [[a, ''], [b, '频率无效'], [c, '']])
+  rain.selectCase(b)
+  assert.deepEqual(rows().map(r => r.rowId), [b])
+  rain.applyState({ cases: [{ stationName: 'D' }], direction: 'up', div: { on: true } })
+  assert.deepEqual(rain.selectedRowIds.value, [])
+  assert.deepEqual(rows(), [])
+  await rain.compute()
+  assert.deepEqual(values(), { rainAtten: '0.000', totalAtten: '1.250' })
+  rain.toggleResultKey('availSolved')
+  rain.toggleResultKey('downtimeH')
+  checkReadouts()
+  assert.deepEqual(values(), { rainAtten: '0.000', totalAtten: '1.250', availSolved: '99.99000', downtimeH: '0.8766000' })
+  rain.applyState({ orbitMode: 'ngso', cases: [{ stationName: 'E' }, { stationName: 'F' }] })
+  rain.onRowSelection(rain.cases.map(r => r._id))
+  await rain.preview.refresh()
+  checkReadouts()
+  assert.ok(!rain.resultOptions.value.some(f => f.key === 'worstMonthAvail'))
+  assert.deepEqual(batches.slice(-2), [['E'], ['F']])
+  rain.N.clearNotice()
+  rain.preview.dispose()
+  rain.autosave.dispose()
+  window.api = priorApi
+}
+
+// 单算例曲线只在下行提供下行总劣化量。
+for (const direction of ['up', 'down']) {
+  const plot = await setupComponent('rain/RainPlot.vue', { result: { direction } })
+  assert.deepEqual(plot.visibleTargets.value.map(([key]) => key),
+    direction === 'down' ? ['rainAtten', 'totalAtten', 'dnd'] : ['rainAtten', 'totalAtten'])
+}
+
 // 日凌复用雨衰的选址入口。航点高度随配置恢复，换回地面站时不沿用飞行高度。
 const sunApp = readFileSync(new URL('../../../src/suntool/SunOutageApp.vue', import.meta.url), 'utf8')
 const sunTag = sunApp.match(/<StationGrid\b[^>]*>/)?.[0] || ''
 assert.match(sunTag, /\bsingle-site\b/)
 assert.match(sunTag, /:focus-id="selectedId"/)
 assert.match(sunTag, /:auto-geo="autoGeo"/)
+assert.match(sunTag, /:site-type="applySiteDiameter"/)
 let computedSpecs
 window.api = { ...api, sunOutage: { computeBatch: async specs => {
   computedSpecs = specs
   return specs.map(() => ({ vernal: {}, autumnal: {} }))
 } } }
+// 日凌窗口加载字体设置时会更新根元素的样式。
+globalThis.document = { documentElement: { style: { removeProperty() {}, setProperty() {} } } }
 const sun = await setupComponent('suntool/SunOutageApp.vue', {})
+delete globalThis.document
 const { stations } = sun
 stations.push(sun.mkRow({ frequency: '19', diameter: '3.5' }))
 const sunGrid = await setupComponent('linkbudget/StationGrid.vue', {
-  singleSite: true, focusId: 's2', stations, fields: sun.fields.value, freezeKeys: false, readonlyKeys: [], autoGeo: sun.autoGeo
+  singleSite: true, focusId: 's2', stations, fields: sun.fields, freezeKeys: false, readonlyKeys: [],
+  autoGeo: sun.autoGeo, siteType: sun.applySiteDiameter
 })
+const basicKeys = ['stationName', 'longitude', 'latitude', 'altitude', 'band', 'frequency', 'diameter']
+assert.deepEqual(sunGrid.visFields.value.map(({ f }) => f.key), basicKeys)
+assert.deepEqual(sunGrid.batchFields.value.map(f => f.key), basicKeys)
 const sunSpec = () => buildSpec(stations[1], { year: 2026, slotLon: 130.5 })
 sunGrid.openImportAt()
 sunGrid.importItems([mapGroups[2].items[2]])
@@ -234,6 +427,7 @@ await sun.flushGeo()
 assert.deepEqual(stations.map(r => r.stationName), ['北京', 'P#2'])
 assert.deepEqual([sunSpec().altitudeM, sunSpec().customFreq, sunSpec().diameter], [30, 19, 3.5])
 const saved = sun.serializeState()
+assert.ok(!('criterion' in saved))
 assert.deepEqual(saved.stations[1]._geoAuto, { altitude: '0.03' })
 assert.ok(!('rainRate' in stations[1]) && !('null' in stations[1]))
 sunGrid.undo()
@@ -259,9 +453,13 @@ replies[0].resolve({ altitude: 1.23 })
 assert.equal(await computing, true)
 sun.N.clearNotice()
 assert.deepEqual(computedSpecs.map(r => r.altitudeM), [0, 1230, 1000, 420, 0])
+assert.ok(computedSpecs.every(r => r.criterion === 'geometric' && r.includeRadio === false && !('degThreshold' in r)))
+assert.equal(computedSpecs[1].diameter, 3.5)
+assert.equal(computedSpecs[1].customFreq, 19)
+assert.deepEqual(sun.fields.filter(f => !f.gridHidden).map(f => f.key), basicKeys)
 sunGrid.undo()
 assert.deepEqual(stations.map(r => r.stationName), ['北京', 'P#2', '原站'])
-sunGrid.writeCells(stations[1], [[sun.fields.value.findIndex(f => f.key === 'altitude'), '0']])
+sunGrid.writeCells(stations[1], [[sun.fields.findIndex(f => f.key === 'altitude'), '0']])
 sunGrid.openImport(true)
 sunGrid.importItems([station])
 sunGrid.closeImport()
@@ -280,6 +478,7 @@ assert.equal(stations[0].altitude, '-0.04')
 await sun.applyToolContext({ sites: [station, flight[0]] })
 sun.N.clearNotice()
 assert.deepEqual(stations.map(row => row.altitude), ['-0.04', '-0.04', '1'])
+assert.equal(stations[1].diameter, '5')
 // 真实预算双站表。换站后立即开算仍需等当前站址的查图，不得把 10 km 留给地面站。
 for (const path of ['linkbudget/StationGrid.vue','ngso/StationGrid.vue']) {
   const row = { _id:'a' }

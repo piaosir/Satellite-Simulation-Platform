@@ -71,6 +71,7 @@ export function stationSiteGroups(sources) {
     const kind = byLang(name, nameEn)
     const items = rows.map((s, i) => ({
       id: id + ':' + i, name: s.name, lon: s.lon, lat: s.lat, legend: s.legend, kind,
+      ...(id === 'sts' && s.diaM != null ? { diaM: s.diaM } : {}),
       altM: s.altM, sub: Number.isFinite(s.altM) ? Number((s.altM / 1000).toFixed(3)) + ' km' : ''
     }))
     return { id, name, nameEn, items }

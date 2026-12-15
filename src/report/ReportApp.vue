@@ -16,7 +16,6 @@ const sections = computed(() => model.value?.sections?.length > 1 ? model.value.
 const chunk = (items, n = 4) => Array.from({ length: Math.ceil(items.length / n) }, (_, i) => ({ from: i * n, items: items.slice(i * n, i * n + n) }))
 const matrixChunks = (m) => chunk((m.head || []).slice(1)).map((c) => ({ head: [m.head[0], ...c.items], rows: (m.rows || []).map((r) => [r[0], ...r.slice(c.from + 1, c.from + 1 + c.items.length)]) }))
 const path = (l) => [l.txName, l.rxName].map((v) => v || '—').join(' → ')
-const refIds = computed(() => [...new Set((model.value?.method?.refGroups || []).flatMap((g) => (g.items || []).map((r) => r.id)))])
 onMounted(async () => {
   try {
     model.value = api ? await api.model() : null
@@ -70,7 +69,15 @@ onMounted(async () => {
           <figure v-for="(f, fi) in l.figures" :key="fi" class="rp-fig"><img :src="f.dataUrl" :alt="f.title"><figcaption>{{ f.title }}</figcaption></figure>
         </div>
       </section>
-      <p v-if="refIds.length" class="rp-note">{{ en ? 'Calculation references: ' : '计算依据：' }}{{ refIds.join('；') }}</p>
+      <section v-if="model.referenceRows?.length">
+        <h2 class="rp-h2">{{ en ? 'Calculation references' : '计算依据' }}</h2>
+        <p v-for="r in model.referenceRows" :key="r.links[0].url" class="rp-note rp-ref">
+          <template v-for="(l, i) in r.links" :key="l.url">
+            <span v-if="i"> · </span><a :href="l.url">{{ l.name }}</a>
+          </template>
+          <span>　{{ r.use || r.title }}</span>
+        </p>
+      </section>
     </template>
   </div>
 </template>

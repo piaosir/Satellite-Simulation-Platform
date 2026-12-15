@@ -328,28 +328,80 @@ function solveAvailabilityForAtten(p, targetDb, opts) {
   return wrap(itu.exceedance(final.r.availability), 'ok', final.v - A, rootCount, iter);
 }
 
-/**
- * 曲线扫描：固定其余参数，扫某一自变量 → [{x, y=雨衰(dB)}]，供交互式坐标系绘制。
- * @param {object} p     基准算例参数（同 calculateRainAttenuation）
- * @param {string} axis  'availability' | 'frequency' | 'rainRate' | 'elevation'
- * @param {object} range { min, max, steps, spacing }
- *   spacing 'log-unavail'（仅可用度轴）：按不可用度 u = 100 − 可用度 等比取点。
- *   高可用度区间线性取点等于白扫——99.99 ~ 99.99999 里 120 个线性点有 119 个落在 99.999 之前，
- *   最后一个「9」只剩一个点，曲线在末端全靠直线连；等比取点则每个「9」都摊到同样多的点。
- */
-function sweepRainAttenuation(p, axis, range) {
-  range = range || {};
+// 只传绘图和读数需要的数值，避免每个采样点都跨 IPC 携带传播模型的中间结果。
+const SWEEP_FIELDS = [
+  'rainAtten', 'totalAtten', 'dnd', 'gtDegradation', 'gasAtten', 'cloudAtten', 'scintillation',
+  'oxygenAtten', 'waterAtten', 'skyTemp', 'clearSky', 'rainNoiseTemp', 'unavailPct',
+  'downtimeYear', 'worstMonthAvail', 'downtimeWorstMonth', 'annualAvailability', 'elevation'
+];
+
+function sweepValues(r) {
+  const values = {};
+  for (const key of SWEEP_FIELDS) {
+    const v = key === 'clearSky' ? r.propagation?.clearSky : r[key];
+    values[key] = !r.error && Number.isFinite(v) ? v : null;
+  }
+  return values;
+}
+
+function sweepSamples(axis, min, max, range) {
   const steps = Math.max(2, Math.min(400, Math.round(num(range.steps, 120))));
-  const min = num(range.min), max = num(range.max);
-  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return { axis, points: [] };
-  const u1 = 100 - min, u2 = 100 - max;
+  // 最宽的可用度区间横跨近七个数量级，需容纳每级 1/2/5 刻度和算例。
+  const anchors = Array.isArray(range.anchors) ? range.anchors.slice(0, 24) : [];
+  // 先恢复概率节点，避免 100 − 99.99999 的消减误差传递到每个整十倍锚点。
+  const u1 = anchors.length ? itu.exceedance(min) : 100 - min;
+  const u2 = anchors.length ? itu.exceedance(max) : 100 - max;
   const logU = range.spacing === 'log-unavail' && axis === 'availability' && u1 > 0 && u2 > 0;
-  const points = [];
+  // 先算步长，避免 0.25 GHz、0.5° 等精确可表示的横坐标在 CSV 中带浮点尾数。
+  const step = (max - min) / (steps - 1);
+  const xs = [];
   for (let i = 0; i < steps; i++) {
     const t = i / (steps - 1);
     // 两端取原值，不让 100 − u 的浮点往返把区间端点挪掉（标记点正好落在端点时要对得上）
     const x = (i === 0) ? min : (i === steps - 1) ? max
-      : logU ? (100 - u1 * Math.pow(u2 / u1, t)) : (min + (max - min) * t);
+      : logU ? (100 - u1 * Math.pow(u2 / u1, t)) : (min + step * i);
+    xs.push(x);
+  }
+  if (!anchors.length) return xs;
+  const snapped = new Set();
+  for (const a of anchors) {
+    if (!Number.isFinite(a) || a <= min || a >= max) continue;
+    if (range.snapAnchors === true) {
+      // 按扫描坐标找最近的采样位，避免 NGSO 为每条刻度线再算一次分布。
+      // 两个锚点落在同一采样位时都保留，且不移动区间端点。
+      const t = logU ? Math.log(u1 / itu.exceedance(a)) / Math.log(u1 / u2) : (a - min) / (max - min);
+      const i = Math.round(t * (steps - 1));
+      if (i > 0 && i < steps - 1 && !snapped.has(i)) {
+        xs[i] = a;
+        snapped.add(i);
+      } else xs.push(a);
+      continue;
+    }
+    // 等比分点与输入值可能只差几个浮点末位。此时保留精确锚点，不挪动两端。
+    const tol = 4 * Number.EPSILON * Math.max(1, Math.abs(a));
+    const index = xs.findIndex(x => Math.abs(a - x) <= tol);
+    if (index < 0) xs.push(a);
+    else if (index > 0 && index < steps - 1) xs[index] = a;
+  }
+  return [...new Set(xs)].sort((a, b) => a - b);
+}
+
+/**
+ * 曲线扫描：固定其余参数，扫某一自变量 → [{x, y, extrapolated, values?}]。
+ * @param {object} p     基准算例参数（同 calculateRainAttenuation）
+ * @param {string} axis  'availability' | 'frequency' | 'rainRate' | 'elevation'
+ * @param {object} range { min, max, steps, spacing, target, multi, anchors, snapAnchors }
+ *   spacing 'log-unavail'（仅可用度轴）：按不可用度 u = 100 − 可用度 等比取点。
+ *   multi 为 true 时一次计算各指标；anchors 提供至多 24 个关键横坐标。
+ *   snapAnchors 为 true 时优先用关键横坐标替换最近的内部采样点。
+ */
+function sweepRainAttenuation(p, axis, range) {
+  range = range || {};
+  const min = num(range.min), max = num(range.max);
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return { axis, points: [] };
+  const multi = range.multi === true;
+  const points = [];
+  for (const x of sweepSamples(axis, min, max, range)) {
     const q = Object.assign({}, p);
     if (axis === 'availability') q.availability = x;
     else if (axis === 'frequency') q.freq = x;
@@ -361,10 +413,13 @@ function sweepRainAttenuation(p, axis, range) {
       q.tau = itu.localTilt(q.pol || 'C', num(q.lat), num(q.lon), p.ngsoStat ? undefined : num(q.satLon), q.tau);
       q.satLon = undefined;
     }
-    const r = evaluateRain(q, null, null, range.target || 'rainAtten');
+    // NGSO 单曲线仍可只反解指定分位数；多曲线需与单站详情相同的完整传播结果。
+    const r = multi ? calculateRainAttenuation(q) : evaluateRain(q, null, null, range.target || 'rainAtten');
     const value = !r.error ? (SOLVE_TARGETS[range.target] || SOLVE_TARGETS.rainAtten)(r) : null;
     const y = Number.isFinite(value) ? value : null;
-    points.push({ x, y, extrapolated: !!r.extrapolated });
+    const point = { x, y, extrapolated: !!r.extrapolated };
+    if (multi) point.values = sweepValues(r);
+    points.push(point);
   }
   return { axis, points };
 }

@@ -23,6 +23,7 @@ import SettingsModal from './components/SettingsModal.vue'
 import MiniBindDialog from './components/MiniBindDialog.vue'
 import MiniAboutDialog from './components/MiniAboutDialog.vue'
 import AboutDialog from './components/AboutDialog.vue'
+import LiteratureDialog from './components/LiteratureDialog.vue'
 import UpdateDialog from './components/UpdateDialog.vue'
 import FileManager from './components/FileManager.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
@@ -49,6 +50,7 @@ const fileTab = ref('')         // 文件管理打开时停在哪一页（标题
 covNav.openFiles = (tab) => { fileTab.value = tab || ''; fileOpen.value = true }   // 各页侧栏的「管理」入口（如波束地图等值线显示 → 波束地图管理）
 const searchOpen = ref(false)   // 标题栏搜索下拉开着：此时标题栏切成非拖拽区，点空白处才收得到 mousedown 去收起它
 const aboutOpen = ref(false)
+const literatureOpen = ref(false)
 const updateOpen = ref(false)    // 检查更新（帮助菜单，与关于平级）
 const appVersion = ref('')
 const openMenu = ref('')     // 当前展开的菜单 key（''=全收起）；经典菜单栏：点击展开，展开后悬停即切换
@@ -375,7 +377,7 @@ const menus = computed(() => [
     { id: 'menu.calc.3', label: '端到端链路预算（多跳 / 混合转发）', icon: 'route', lock: true, hint: '任意节点链：多颗透明星 ISL 串联 / 透明与再生混用 / 双跳地面转接，按跳结算取最弱跳（独立窗口）', run: openE2e },
     { sep: true },   // 四个链路预算一组，其余计算工具一组
     { id: 'menu.calc.4', label: '日凌预报（GSO）', icon: 'sun', lock: true, hint: '打开日凌预报（独立窗口）', run: openSunOutage },
-    { id: 'menu.calc.5', label: '雨衰计算', icon: 'droplets', lock: true, hint: '打开雨衰计算（独立窗口，通用于各类卫星）', run: openRain },
+    { id: 'menu.calc.5', label: '大气传播分析', icon: 'droplets', lock: true, hint: '降雨、云雾、气体吸收、闪烁与可用度', run: openRain },
     { id: 'menu.calc.6', label: '干扰分析（C/I）', icon: 'device-analytics', lock: true, hint: 'C/ASI 邻星 · C/CCI 同频复用 · C/XPI 交叉极化 · NGSO 时变 CDF（独立窗口，只读计算器）', run: openCi },
     { id: 'menu.calc.7', label: 'PFD EIRP Mask 生成器', icon: 'app-window-mac', lock: true, hint: 'ITU-R S.1503 掩模：下行 PFD / 星间 EIRP / 上行 EIRP 三种 + 系统运行参数，输出可提交的 XML（独立窗口）', run: openPfdMask },
     // 空间态势报告：编目与星历的统计报告（原在「文件」菜单，2026-10-15 挪到这里，分隔线后单列）
@@ -427,10 +429,11 @@ const menus = computed(() => [
     { label: '设置…', icon: 'settings', hint: '外观主题 / 显示画质 / 单位等设置', run: () => { settingsOpen.value = true } }
   ] },
   { key: 'help', label: '帮助', mn: 'H', items: [
-    { label: '微信小程序 LinkLab…', icon: 'wechat', hint: '「LinkLab星链链路计算」手机端：链路预算 / AR 对星 / 覆盖图 / 星座地图，并可接收本平台发送的覆盖快照、链路配置与频率计划', run: () => { miniAboutOpen.value = true } },
+    { id: 'menu.help.references', label: '计算方法与文献…', icon: 'book-open', hint: '计算依据、标准条款与原文链接', run: () => { literatureOpen.value = true } },
+    { id: 'menu.help.0', label: '微信小程序 LinkLab…', icon: 'wechat', hint: '「LinkLab星链链路计算」手机端：链路预算 / AR 对星 / 覆盖图 / 星座地图，并可接收本平台发送的覆盖快照、链路配置与频率计划', run: () => { miniAboutOpen.value = true } },
     { sep: true },
-    { label: '检查更新…', icon: 'refresh-cw', hint: '向更新服务器核对版本；有新版本即后台下载，下载完成后可立即重启安装', run: () => { updateOpen.value = true } },
-    { label: '关于卫星仿真平台…', icon: 'info', hint: '版本与说明', run: () => { aboutOpen.value = true } }
+    { id: 'menu.help.2', label: '检查更新…', icon: 'refresh-cw', hint: '向更新服务器核对版本；有新版本即后台下载，下载完成后可立即重启安装', run: () => { updateOpen.value = true } },
+    { id: 'menu.help.3', label: '关于卫星仿真平台…', icon: 'info', hint: '版本与说明', run: () => { aboutOpen.value = true } }
   ] }
 ])
 function runItem(it) {
@@ -453,7 +456,7 @@ const toolButtons = computed(() => [
   { icon: 'cpu', tip: '再生处理（OBP）链路预算', lock: true, run: openRegen },
   { icon: 'route', tip: '端到端链路预算（多跳 / 混合转发）', lock: true, run: openE2e },
   { icon: 'sun', tip: '日凌预报（GSO）', lock: true, run: openSunOutage },
-  { icon: 'droplets', tip: '雨衰计算', lock: true, run: openRain },
+  { icon: 'droplets', tip: '大气传播分析', lock: true, run: openRain },
   { icon: 'device-analytics', tip: '干扰分析（C/I）', lock: true, run: openCi },
   // ∠ 取「辐射功率随角度的上包络」之意：三种掩模的自变量恰好全是角度（α 角 / 天底角 / 方位仰角）
   { icon: 'app-window-mac', tip: 'PFD EIRP Mask 生成器（ITU-R S.1503）', lock: true, run: openPfdMask },
@@ -836,6 +839,7 @@ onBeforeUnmount(() => {
 
     <SettingsModal v-if="settingsOpen" @close="settingsOpen = false" />
     <MiniBindDialog v-if="bindOpen" @close="bindOpen = false" @toast="(m) => logMsg(m)" />
+    <LiteratureDialog v-if="literatureOpen" @close="literatureOpen = false" />
     <!-- 帮助 → 微信小程序：介绍页里可直接转到绑定（两者是同一件事的两步） -->
     <MiniAboutDialog v-if="miniAboutOpen" @close="miniAboutOpen = false" @bind="miniAboutOpen = false; bindOpen = true" />
     <FileManager v-if="fileOpen" :tab="fileTab" @close="fileOpen = false; fileTab = ''" />
@@ -931,7 +935,7 @@ onBeforeUnmount(() => {
 /* 搜索框居中占据菜单与窗口三键之间的余量（Office 标题栏范式）；槽本身仍是拖拽区，只有框不是 */
 .mslot { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; }
 /* 品牌 = LOGO（原文字标题已并入原生标题栏并删除，避免与窗口标题重复）。
-   logo.png 为深色墨稿：浅色主题直用；深色主题反相为浅色，避免深底不可见。 */
+   桌面版标志与「关于」一致，深色主题反相。 */
 .brand { align-self: center; height: 20px; width: auto; padding-right: 8px; display: block; user-select: none; -webkit-user-drag: none; }
 :root[data-theme='dark'] .brand { filter: invert(1) brightness(1.06); }
 /* 定位并抬到 z 100：展开时 .vmask（fixed, z 99）会盖住未定位的标题，「展开后悬停即切换」一直没生效 */

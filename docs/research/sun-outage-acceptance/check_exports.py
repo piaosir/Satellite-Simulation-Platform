@@ -8,6 +8,13 @@ from pathlib import Path
 
 import docx
 import openpyxl
+from docx.text.paragraph import Paragraph
+
+
+HEADERS = {
+    ('日期', '开始时刻', '最小夹角时刻', '结束时刻', '时长'): '：',
+    ('Date', 'Start time', 'Closest approach', 'End time', 'Duration'): ': ',
+}
 
 
 def require(ok, context):
@@ -16,12 +23,47 @@ def require(ok, context):
 
 
 def model(text):
-    """Excel 日期批注和 ICS 描述中的事件日 F10.7、亮温和门限角。"""
-    return tuple(float(v) if v != '—' else None for v in (
-        re.search(r'F10\.7 ([\d.]+)', text)[1],
-        re.search(r'(\d+) K · F10\.7', text)[1],
-        re.search(r'θ_th ([\d.]+|—)', text)[1],
-    ))
+    """Excel 日期批注、Word 时刻提示和 ICS 描述中的最小夹角及门限角。"""
+    require('纯几何' in text or 'Geometric' in text, text)
+    require('ITU-R S.1525-1' in text, text)
+    angle = float(re.search(r'(?:最小夹角|Minimum separation) ([\d.]+) °', text)[1])
+    threshold = float(re.search(r'θ_th = \(θ_3dB \+ 0\.48°\)/2 = ([\d.]+) °', text)[1])
+    require(0 <= angle <= threshold, (angle, threshold))
+    return angle, threshold
+
+
+def antenna(text):
+    """按每站频率和口径复核波束全宽，用未舍入的全宽推算附件 2 的几何门限。"""
+    freq, diameter = map(float, re.search(r'([\d.]+) GHz · ([\d.]+) m', text).groups())
+    width = 70 * 0.299792458 / (freq * diameter)
+    shown = float(re.search(r'θ_3dB ([\d.]+) °', text)[1])
+    require(abs(shown - width) <= .00051, (shown, width))
+    return freq, diameter, (width + 0.48) / 2
+
+
+def duration_clock(duration):
+    """按原始毫秒差求时长，避免跨日或夏令时变更导致的时钟差。"""
+    short = duration < 1
+    ms = math.floor(duration * 1000 + .5) if short else math.floor(duration + .5) * 1000
+    hours, rest = divmod(ms // 1000, 3600)
+    minutes, seconds = divmod(rest, 60)
+    return f'{hours:02}:{minutes:02}:{seconds:02}' + (f'.{ms % 1000:03}' if short else '')
+
+
+def ics_text(value):
+    return re.sub(r'\\([nN\\;,])', lambda m: '\n' if m[1] in 'nN' else m[1], value)
+
+
+def calendar_row(desc):
+    for labels, sep in HEADERS.items():
+        pattern = '\n'.join(re.escape(k + sep) + '(.+)' for k in labels)
+        match = re.search('^' + pattern + '$', desc, re.M)
+        if match:
+            date, *rest = match.groups()
+            stamp = re.fullmatch(r'(\d{4}-\d{2}-\d{2}) \((UTC[^)]*)\)', date)
+            require(stamp, date)
+            return (stamp[1], *rest), stamp[2]
+    raise ValueError(desc)
 
 
 def calendar_events(path):
@@ -44,11 +86,19 @@ def calendar_events(path):
             require(fields[key] == (epoch + timedelta(seconds=t)).strftime('%Y%m%dT%H%M%SZ'), uid)
         times = tuple(epoch + timedelta(milliseconds=math.floor(m + .5) if duration < 1 else 1000 * s)
                       for m, s in zip(ms, sec))
-        desc = fields['DESCRIPTION']
-        utc = ' / '.join(t.isoformat(' ', timespec='milliseconds' if duration < 1 else 'seconds') for t in times)
-        key = (fields['LOCATION'], times)
-        require('(UTC) ' + utc in desc and key not in events, uid)
-        events[key] = (duration, model(desc))
+        desc = ics_text(fields['DESCRIPTION'])
+        row, zone = calendar_row(desc)
+        require(tuple(wall_time(row[0], t, zone)[1] for t in row[1:4]) == times, uid)
+        require(row[4] == duration_clock(duration), uid)
+        if zone != 'UTC':
+            utc = ' / '.join(t.isoformat(' ', timespec='milliseconds' if duration < 1 else 'seconds') for t in times)
+            require('(UTC) ' + utc in desc, uid)
+        key = (ics_text(fields['LOCATION']), times)
+        require(key not in events, uid)
+        values = model(desc)
+        freq, diameter, threshold = antenna(desc)
+        require(abs(values[1] - threshold) <= .00051, key)
+        events[key] = (duration, values, (freq, diameter), row, zone)
     require(events and len(events) == raw.count('BEGIN:VEVENT'), 'ICS event count')
     return events
 
@@ -66,29 +116,34 @@ def wall_time(day, field, zone):
 
 
 def word_events(path, events):
-    tables = docx.Document(path).tables
-    site, zone = None, None
+    doc = docx.Document(path)
+    site = station_zone = zone = None
     local = {}
-    for tab in tables:
-        rows = [[cell.text for cell in row.cells] for row in tab.rows]
-        if rows[0][0] in ('地球站', 'Earth station'):
-            site = re.split(r'（| \(', rows[0][-1])[0]
-        elif rows[-1][0] in ('时标', 'Time scale'):
-            zone = rows[-1][-1]
-        elif len(rows[0]) >= 8:
-            for row in rows[1:]:
-                wall, utc = zip(*(wall_time(row[1][:10], x, zone) for x in row[2:5]))
-                key = (site, utc)
-                require(key not in local and key in events, key)
-                duration, expected = events[key]
-                mins, secs = re.fullmatch(r'(?:(\d+)m)?(?:([\d.]+)s)?', row[5]).groups()
-                shown = 60 * int(mins or 0) + float(secs or 0)
-                require(abs(shown - duration) <= (0.00051 if duration < 1 else .5), key)
-                values = tuple(float(x) if x != '—' else None for x in row[7].split(' · '))
-                require(values == expected, (key, values, expected))
-                local[key] = wall
+    for block in doc.iter_inner_content():
+        if isinstance(block, Paragraph):
+            style = block.style.style_id if block.style else None
+            if style == 'Heading2':
+                site, _, station_zone = block.text.partition('\t')
+                zone = None
+            elif style == 'Heading3':
+                zone = block.text.partition('\t')[2] or station_zone
+            continue
+        header = tuple(cell.text for cell in block.rows[0].cells)
+        require(site and zone and header in HEADERS, (site, zone, header))
+        for record in block.rows[1:]:
+            cells = record.cells
+            row = tuple(cell.text for cell in cells)
+            wall, utc = zip(*(wall_time(row[0], x, zone) for x in row[1:4]))
+            key = (site, utc)
+            require(key not in local and key in events, key)
+            _, expected, params, schedule, tz = events[key]
+            require(row == schedule and zone == tz, (key, row, schedule, zone, tz))
+            tips = cells[2]._tc.xpath('.//w:hyperlink/@w:tooltip')
+            require(len(tips) == 1, key)
+            require(model(tips[0]) == expected and antenna(tips[0])[:2] == params, key)
+            local[key] = wall
     require(local.keys() == events.keys(), 'Word event count')
-    return local, len(tables)
+    return local, len(doc.tables)
 
 
 def excel_events(path, events, local):
@@ -96,13 +151,16 @@ def excel_events(path, events, local):
     counts = Counter()
     for sheet in book:
         require(sheet.max_column == 9, sheet.title)
-        site = None
+        site, station = None, None
         for row in sheet.iter_rows(min_row=4):
-            site = row[1].value or site
+            if row[1].value:
+                site = row[1].value
+                station = antenna(row[1].comment.text)[:2]
             note = row[5].comment.text
             stamps = note.splitlines()[0].split('(UTC) ')[1].split(' / ')
             key = (site, tuple(datetime.fromisoformat(s) for s in stamps))
-            duration, expected = events[key]
+            duration, expected, params, *_ = events[key]
+            require(station == params, key)
             counts[key] += 1
             require(abs(float(re.search(r'(?m)^([\d.]+) s', note)[1]) - duration) <= .00051, key)
             require(model(note) == expected and row[8].value == math.floor(duration / 60 + .5), key)

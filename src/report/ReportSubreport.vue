@@ -22,6 +22,12 @@ const metaRows = computed(() => {
       <ReportDataTable :head="table.head" :rows="table.rows" :widths="table.widths" :align="table.align" :group-rows="table.groupRows" />
     </div>
     <p v-for="(note, i) in brief.notes" :key="i" class="rp-note">{{ note }}</p>
+    <p v-if="model.referenceRows?.length" class="rp-note rp-ref">
+      <b>{{ model.lang === 'en' ? 'References' : '引用文献' }}　</b>
+      <template v-for="(l, i) in model.referenceRows.flatMap(r => r.links)" :key="l.url">
+        <span v-if="i"> · </span><a :href="l.url">{{ l.name }}</a>
+      </template>
+    </p>
   </section>
 </template>
 

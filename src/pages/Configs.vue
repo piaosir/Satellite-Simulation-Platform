@@ -10,7 +10,7 @@ import { ref, computed, onMounted } from 'vue'
 const hasApi = typeof window !== 'undefined' && !!window.api
 const groups = ref([])
 
-const WORKBENCH = { geo: 'GSO 链路预算', ngso: 'NGSO 链路预算', regen: '再生式链路预算', e2e: '端到端链路预算', rain: '雨衰计算' }
+const WORKBENCH = { geo: 'GSO 链路预算', ngso: 'NGSO 链路预算', regen: '再生式链路预算', e2e: '端到端链路预算', rain: '大气传播分析' }
 
 async function load() {
   if (!hasApi) return

@@ -7,7 +7,6 @@ const hasApi = typeof window !== 'undefined' && !!window.api
 
 const form = reactive({
   satelliteName: 'DEMO-1',
-  frequencyBand: 'Ku',
   infoRate: '2048',
   modulation: 'QPSK',
   fec: '3/4',
@@ -33,10 +32,7 @@ async function compute() {
   }
   computing.value = true
   const request = ++generation
-  const satParams = {
-    satelliteName: form.satelliteName,
-    frequencyBand: form.frequencyBand
-  }
+  const satParams = { satelliteName: form.satelliteName }
   const linkParams = {
     infoRate: form.infoRate,
     modulation: form.modulation,
@@ -104,7 +100,6 @@ async function saveHistory() {
   if (!hasApi || !data.value) return
   await window.api.store.addHistory({
     satelliteName: form.satelliteName,
-    frequencyBand: form.frequencyBand,
     cnTotal: data.value.carrierTotalCN,
     margin: data.value.linkmargin,
     params: { ...form },
@@ -145,7 +140,7 @@ onMounted(compute)
   <div class="lb">
     <section class="params">
       <h2>上行链路参数</h2>
-      <p class="sub">GEO · 透明转发 · {{ form.frequencyBand }} 频段</p>
+      <p class="sub">GEO · 透明转发</p>
 
       <div class="grid">
         <label><span>信息速率</span><input class="mono" v-model="form.infoRate" /><i>kbps</i></label>

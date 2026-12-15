@@ -14,7 +14,7 @@ import { importGrdAntennas, removeLocalAntenna, localFolderFor, isLocalFolder, s
 import { resolveRefId, LIB_WINDOWS, libCopyTargets, copyLibEntry, externalLibEntries } from '../shared/lbShare.js'
 import { stableStringify } from '../shared/configDirty.js'
 import { migrateLegacyEs } from '../shared/esMigrate.js'
-import { withoutRetiredKeys } from '../shared/lbRetiredKeys.js'   // 资源库表单的退役键（v1.5.4 倾斜运行 / 跟踪方式五项）：载入即剥
+import { withoutRetiredKeys } from '../shared/lbRetiredKeys.js'
 import { pickColumn, fmtScaled, fmtQty, fmtQtyParts } from '../shared/adaptUnits.js'
 import { isUnitAdaptive, onUnitModeChange } from '../shared/lbUnitMode.js'   // 结果显示单位档（功能区「单位」，出厂锁定）
 import { lbDocT } from '../shared/lbDocI18n.js'
@@ -41,7 +41,6 @@ import LbPointingTool from '../components/LbPointingTool.vue'   // 「指向误�
 import { importedLinkConfigName } from '../../packages/core/models/mapLinks.mjs'
 import { esStationType } from '../shared/lbStationType.js'   // 站带天线口径 / 天线罩 → 对号地球站库条目
 import BasebandPanel from './BasebandPanel.vue'
-import { satelliteBand, satelliteBandLabel } from '../shared/lbSatBand.js'
 import EarthStationPanel from '../components/EarthStationPanel.vue'
 import SatellitePanel from './SatellitePanel.vue'
 import WaterfallTable from './WaterfallTable.vue'
@@ -419,13 +418,15 @@ const bbSummary = (c) => (isAutoNamed('carrier', c) ? '' : `${c.form.modulation 
 // 地球站：自动名只有口径（见 lbAutoName），功放不进名字 → 摘要照报功放，口径只给自定义名的条目补
 const esSummary = (c) => [isAutoNamed('es', c) ? '' : `${c.form.antennaDiameter || '6.2'} m`, c.form.paPowerW ? `功放预设 ${c.form.paPowerW} W` : ''].filter(Boolean).join(' · ')
 // 卫星摘要：自动命名时名字已带轨位（见 lbAutoName），这里只补名字里没有的上/下行频率
-const satLibSummary = (c) => [isAutoNamed('sat', c) ? '' : satelliteBandLabel(c.form), (c.form.centerFrequency || c.form.rxCenterFrequency) ? `${c.form.centerFrequency || '—'}/${c.form.rxCenterFrequency || '—'} GHz` : '', isAutoNamed('sat', c) ? '' : (c.form.orbitPosition ? (fmtGeoSlot(Number(c.form.orbitPosition)) || c.form.orbitPosition + '°E') : '')].filter(Boolean).join(' · ')
+const satLibSummary = (c) => [
+  (c.form.centerFrequency || c.form.rxCenterFrequency) ? `${c.form.centerFrequency || '—'}/${c.form.rxCenterFrequency || '—'} GHz` : '',
+  !isAutoNamed('sat', c) && c.form.orbitPosition ? (fmtGeoSlot(Number(c.form.orbitPosition)) || c.form.orbitPosition + '°E') : ''
+].filter(Boolean).join(' · ')
 // 工作台卫星分区第二行「转发器」：关键参数只读速览（横排读数，不可编辑——编辑走节头「编辑参数」进资源库）。
-// 只列空间段定调的那几项：频段/上下行频率极化/轨位（标识）+ SFDref/G/Tref（上行定标）+ 带宽/IBO/OBO/C/IM（转发器工作点）；
+// 只列空间段定调的那几项：上下行频率极化/轨位（标识）+ SFDref/G/Tref（上行定标）+ 带宽/IBO/OBO/C/IM（转发器工作点）；
 // 干扰系数七项留在资源库编辑器（此处横排会挤成一堵墙）。label 为横排用短名，单位/悬浮说明取自 SAT_FIELDS 口径。
 // join: 上/下行成对的量并作一格显示（「14.25/12.5 GHz」「V/H」），省得横排排出四格。
 const SAT_FACTS = [
-  { key: 'frequencyBand', label: '频段' },
   { key: 'centerFrequency', label: '频率', join: 'rxCenterFrequency' },
   { key: 'uplinkPolarization', label: '极化', join: 'downlinkPolarization' },
   { key: 'orbitPosition', label: '轨位' },
@@ -437,7 +438,7 @@ const SAT_FACTS = [
   { key: 'xpdrIntermodFactor', label: 'C/IM' }
 ]
 // 卫星分区所报的那颗星：配置级＝场景单选；链路级＝聚焦行（未点过表时首行）所选卫星，与表脚「本行读数」同一行
-const bandSat = computed(() => {
+const focusedSat = computed(() => {
   if (!satLink.value) return curSat.value
   const row = linkRows.find((r) => r._id === focusRowId.value) || linkRows[0] || null
   return row ? satOfRow(row) : (satConfigs[0] || null)
@@ -453,15 +454,10 @@ const satUsage = computed(() => {
   }
   return [...m.values()]
 })
-// 场景所用卫星的名字与频段（报告封面 / 默认文件名 / 配置默认名）：配置级＝场景单选那颗；链路级＝链路表引用的各星去重并列
+// 场景所用卫星的名字（报告封面 / 默认文件名 / 配置默认名）：配置级＝场景单选那颗；链路级＝链路表引用的各星去重并列
 const sceneSatName = computed(() => (satLink.value ? satUsage.value.map((u) => u.name).join(' / ') : ((curSat.value && curSat.value.form.satelliteName) || '')))
-const sceneBand = computed(() => {
-  const sats = satLink.value ? satUsage.value.map((u) => resolveSat(u.id)) : [curSat.value]
-  return [...new Set(sats.map((s) => (s && satelliteBand(s.form)) || '').filter(Boolean))].join(' / ')
-})
 const satFacts = computed(() => {
-  const form = bandSat.value?.form || {}
-  const f = { ...form, frequencyBand: satelliteBand(form) }
+  const f = focusedSat.value?.form || {}
   const show = (v) => ((v === '' || v == null) ? '—' : String(v))
   return SAT_FACTS.map((s) => {
     const d = SAT_FIELDS.find((x) => x.key === s.key) || {}
@@ -485,7 +481,7 @@ const addLibConfig = createLibraryAdder({
 function editInLibrary(kind, id) {
   showLibrary.value = true
   libTab.value = kind
-  if (kind === 'sat') selSatId.value = id || (bandSat.value && bandSat.value.id) || ''
+  if (kind === 'sat') selSatId.value = id || focusedSat.value?.id || ''
   else if (kind === 'station') selEsId.value = id || ''
   else if (kind === 'carrier') selBbId.value = id || ''
 }
@@ -855,7 +851,7 @@ function grdFactsOf(sat) {
     mismatch
   }
 }
-const grdFacts = computed(() => grdFactsOf(bandSat.value))
+const grdFacts = computed(() => grdFactsOf(focusedSat.value))
 let _grdT = null
 const grdBinding = createGrdBinding({
   rows: linkRows, satellite: satOfRow, resolve: antByKey, defaultSite: () => defSite.value,
@@ -985,7 +981,7 @@ async function refreshLatest() {
 }
 
 // —— 频率计划同步（C4）——
-// 卫星条目引用了「计划 → 转发器」时，频段 / 上下行频率 / 极化 / 转发器带宽由计划托管（见 SatellitePanel）。
+// 卫星条目引用了「计划 → 转发器」时，上下行频率 / 极化 / 转发器带宽由计划托管（见 SatellitePanel）。
 // 计划在频率计划窗口改了，这里按引用重新拉取并重套；解除过引用的条目不动。真有字段变了，资源库的深监听照常
 // 亮「输入已变」（无需另起一套过期判据）。三个时机：收到 freqPlan:changed 广播、窗口获焦、点「刷新」。
 // 串行：获焦与广播可能前后脚到，排队跑，后一次一定读到最新的计划。
@@ -2390,8 +2386,7 @@ const { reportDlg, reportVariant, reportFigureCapture, openReportDialog, openSla
     const modes = new Set(links.value.map((l) => calcOfLink(l).key).filter(Boolean))
     return {
       mode: modes.size === 1 ? calcOfLink(links.value[0], lang).label : '',
-      satelliteName: sceneSatName.value,
-      frequencyBand: sceneBand.value
+      satelliteName: sceneSatName.value
     }
   },
   calcFor: (l, lang) => { const c = calcOfLink(l, lang); return { mode: c.label, targetMargin: c.margin, overDb: c.overDb } },
@@ -2746,7 +2741,7 @@ onMounted(async () => {
     <LbCustomColsDialog :open="ccDlgOpen" :cols="customCols" :pool="customPool" :preview-fn="ccPreview"
       @update:cols="customCols = $event" @close="ccDlgOpen = false" />
     <LbReportDialog :open="reportDlg.open" :lang="reportLang" orbit-type="GEO"
-      :sat-name="sceneSatName" :band="sceneBand" :link-count="linkRows.length"
+      :sat-name="sceneSatName" :link-count="linkRows.length"
       :viz-available="showViz" :sla-count="slaCount" store-key="linkbudget" :busy="reportDlg.busy" :progress="reportDlg.progress"
       @close="reportDlg.open = false" :variant="reportVariant" @submit="submitReport" />
 

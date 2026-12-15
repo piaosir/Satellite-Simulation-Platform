@@ -1420,11 +1420,12 @@ function groupFirstCol(rows) {
 
 // 参考文献（附录 C，GB/T 7714—2015 顺序编码制）：数据源与算法的出处。条目是著录信息，不翻译。
 const REFERENCES = [
-  'KELSO T S. SATCAT format documentation[EB/OL]. CelesTrak. https://celestrak.org/satcat/satcat-format.php.',
-  'KELSO T S. A new way to obtain GP data (aka TLEs)[EB/OL]. CelesTrak. https://celestrak.org/NORAD/documentation/gp-data-formats.php.',
-  'CCSDS. Orbit data messages: CCSDS 502.0-B-3[S]. Washington, DC: CCSDS Secretariat, 2023.',
-  'VALLADO D A, CRAWFORD P, HUJSAK R, et al. Revisiting spacetrack report #3[C]//AIAA/AAS Astrodynamics Specialist Conference and Exhibit. Keystone: AIAA, 2006: AIAA 2006-6753.',
-  'ESA Space Debris Office. ESA\u2019s annual space environment report: GEN-DB-LOG-00288-OPS-SD[R]. Darmstadt: ESA/ESOC, 2026.'
+  ['CelesTrak SATCAT', 'KELSO T S. SATCAT format documentation[EB/OL]. CelesTrak.'],
+  ['CelesTrak GP', 'KELSO T S. A new way to obtain GP data (aka TLEs)[EB/OL]. CelesTrak.'],
+  ['CCSDS 502.0-B-3', 'CCSDS. Orbit data messages: CCSDS 502.0-B-3[S]. Washington, DC: CCSDS Secretariat, 2023.'],
+  ['AIAA 2006-6753', 'VALLADO D A, CRAWFORD P, HUJSAK R, et al. Revisiting spacetrack report #3[C]//AIAA/AAS Astrodynamics Specialist Conference and Exhibit. Keystone: AIAA, 2006: AIAA 2006-6753.'],
+  ['ESA GEN-DB-LOG-00288-OPS-SD', 'ESA Space Debris Office. ESA’s annual space environment report: GEN-DB-LOG-00288-OPS-SD[R]. Darmstadt: ESA/ESOC, 2026.'],
+  ['IADC-02-01', 'IADC. Space debris mitigation guidelines: IADC-02-01, Rev. 2[S]. 2020.']
 ]
 
 // 附录（样式规范 §H、GB/T 7713.3 §5.2.4）：拆成三篇，各自另起一页、表号按附录字母编（表 A1 / 表 B1）。
@@ -1467,7 +1468,7 @@ function secAppendix(ctx) {
   }
   out.push({
     key: 'appendix-c', no: out.length === 2 ? 'C' : 'B', appendix: true, title: T(D('参考文献', 'References')),
-    blocks: [{ type: 'refs', items: REFERENCES.slice() }]
+    blocks: [{ type: 'refs', items: REFERENCES.map(([, text]) => text), sourceIds: REFERENCES.map(([id]) => id) }]
   })
   return out
 }

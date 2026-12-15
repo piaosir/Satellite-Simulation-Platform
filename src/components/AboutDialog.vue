@@ -15,7 +15,8 @@
 import { ref, computed, onUnmounted } from 'vue'
 import Icon from './Icon.vue'
 import AppDialog from './AppDialog.vue'
-import logoUrl from '../assets/logo.png'
+import logoUrl from '../assets/linklab-avatar-dark.png'
+import LiteratureDialog from './LiteratureDialog.vue'
 import { activation } from '../stores/activation'
 import { byLang } from '../shared/i18n/lang.js'
 import { getLang, onLangChange } from '../shared/i18n/runtime.js'
@@ -54,6 +55,7 @@ const ymd = (ms) => {
 const expiryText = computed(() => (void lang.value, activation.expiresAt ? ymd(activation.expiresAt) : byLang('永久', 'Perpetual')))
 
 const copied = ref(false)
+const showLiterature = ref(false)
 async function copyId() {
   const id = activation.deviceId; if (!id) return
   try { await navigator.clipboard.writeText(id); copied.value = true; setTimeout(() => { copied.value = false }, 1200) } catch (e) { /* 无剪贴板权限 */ }
@@ -98,10 +100,14 @@ async function copyId() {
       </div>
 
       <template #footer>
+        <button class="adlg-ft-l guide" data-i18n-skip @click="showLiterature = true">
+          <Icon name="book-open" :size="15" />{{ lang === 'en' ? 'Methods & references' : '计算方法与文献' }}
+        </button>
         <button class="btn" :disabled="activation.busy" @click="emit('refresh')">{{ activation.busy ? '刷新中…' : '刷新激活状态' }}</button>
         <button class="btn primary about-ok" @click="emit('close')">关闭</button>
       </template>
   </AppDialog>
+  <LiteratureDialog v-if="showLiterature" layer="pop" @close="showLiterature = false" />
 </template>
 
 <style scoped>
@@ -113,8 +119,10 @@ async function copyId() {
    标识墨稿在深色主题下反相（与标题栏 .brand 同一口径） */
 .idcard { display: flex; align-items: center; gap: 13px; margin: -16px -16px 0; padding: 15px 16px;
   background: var(--surface-2); border-bottom: 1px solid var(--border); }
-.mark { height: 26px; width: auto; flex: none; user-select: none; -webkit-user-drag: none; }
+.mark { height: 32px; width: auto; flex: none; user-select: none; -webkit-user-drag: none; }
 :root[data-theme='dark'] .mark { filter: invert(1) brightness(1.06); }
+.guide { background: none; border: 0; color: var(--accent-ui); cursor: pointer; font-size: var(--fs-3); padding: 4px 0; }
+.guide:hover { text-decoration: underline; text-underline-offset: 3px; }
 .idtx { min-width: 0; flex: 1; }
 .nm { font-family: var(--font-serif); font-size: var(--fs-5); letter-spacing: var(--ls-tight); }
 .sub { margin-top: 3px; font-size: var(--fs-3); color: var(--text-muted); }

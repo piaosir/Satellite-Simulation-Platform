@@ -1,29 +1,1556 @@
 {
-  "about": "标准台账（2026-10-17 起）：链路预算引擎实际依据的标准、版本、实现到哪几条（clauses）、用的哪版数据（dataVersion）、对 ITU-R ValEx 验证工作簿的状态（valex：达标 / 已知偏差 / 未实现；null = ValEx 无此表，另有对拍写在 valexNote）。交付报告的「引用建议书与标准」（shared/lbReport.js）与 SLA 报告的「引用标准」（shared/lbSlaReport.js）都经 shared/stdLedger.js 从这里读，不在别处硬编码。report = 进哪份报告及条件：lb（链路预算报告）取 ground / pfd / airborne / orbit / dvbS2 / dvbS2x / rcs2 / nr / nbiot，sla（服务等级指标报告）取 always / monthly / dvb / ntn；缺键 = 不进该报告。条款上的 only 限定体制（GEO / NGSO / REGEN / E2E）。label 是印在报告里的编号（字符串，或按语言分的 {zh, en}；缺省即 id；id 须唯一）。",
-  "updated": "2026-12-14",
+  "about": "标准台账（2026-10-17 起）：链路预算引擎实际依据的标准、版本、实现到哪几条（clauses）、用的哪版数据（dataVersion）、对 ITU-R ValEx 验证工作簿的状态（valex：达标 / 已知偏差 / 未实现；null = ValEx 无此表，另有对拍写在 valexNote）。交付报告的「引用建议书与标准」（shared/lbReport.js）与 SLA 报告的「引用标准」（shared/lbSlaReport.js）都经 shared/stdLedger.js 从这里读，不在别处硬编码。report = 进哪份报告及条件：lb（链路预算报告）取 ground / gasLayered / gasStatistics / rainTail / pfd / airborne / orbit / dvbS2 / dvbS2x / rcs2 / nr / nbiot / laser / sun，sla（服务等级指标报告）取 always / monthly / dvb / ntn / airborne / gasLayered / gasStatistics / rainTail / sun；缺键 = 不进该报告。条款上的 only 限定体制（GEO / NGSO / REGEN / E2E / diversity）。label 是印在报告里的编号（字符串，或按语言分的 {zh, en}；缺省即 id；id 须唯一）。 links 为英文原文与资料链接。references 补充非 ValEx 资料，guide=false 表示仅供报告使用。",
+  "updated": "2026-12-16",
   "valexRev": "ITU-R ValEx Rev 8.3.0",
   "groups": {
     "prop": {
       "zh": "传播与衰减",
       "en": "Propagation and attenuation"
     },
-    "reg": {
-      "zh": "无线电规则",
-      "en": "Radio Regulations"
-    },
-    "orbit": {
-      "zh": "轨道与时空基准",
-      "en": "Orbits and reference frames"
+    "link": {
+      "zh": "链路预算",
+      "en": "Link budgets"
     },
     "air": {
       "zh": "体制与通信标准",
       "en": "Air interface and system standards"
     },
+    "antenna": {
+      "zh": "天线与干扰",
+      "en": "Antennas and interference"
+    },
+    "reg": {
+      "zh": "无线电规则",
+      "en": "Radio Regulations"
+    },
     "sla": {
       "zh": "服务等级指标",
       "en": "Service level metrics"
+    },
+    "sun": {
+      "zh": "日凌与太阳射电",
+      "en": "Sun outages and radio flux"
+    },
+    "orbit": {
+      "zh": "轨道与时空基准",
+      "en": "Orbits and reference frames"
+    },
+    "space": {
+      "zh": "空间态势与天文",
+      "en": "Space and astronomy"
+    },
+    "geo": {
+      "zh": "地理与环境数据",
+      "en": "Geography and weather"
+    },
+    "model": {
+      "zh": "三维模型与质量特性",
+      "en": "3D models and mass properties"
     }
   },
+  "references": [
+    {
+      "id": "ITU-R P.1057-7",
+      "group": "prop",
+      "title": {
+        "zh": "传播建模常用概率分布",
+        "en": "Probability distributions for propagation modelling"
+      },
+      "use": {
+        "zh": "附件 3 · 以 Weibull 分布作两点拟合，工程外推年超越概率低于 0.001% 的雨衰",
+        "en": "Annex 3 · Two-point Weibull fit for engineering extrapolation of rain attenuation below 0.001% annual exceedance"
+      },
+      "links": [
+        {
+          "name": "P.1057-7",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.1057-7-202208-I!!PDF-E.pdf#page=26"
+        }
+      ],
+      "report": {
+        "lb": "rainTail",
+        "sla": "rainTail"
+      }
+    },
+    {
+      "id": "M. Giles",
+      "group": "prop",
+      "title": {
+        "zh": "反误差函数近似",
+        "en": "Approximating the erfinv function"
+      },
+      "use": {
+        "zh": "云液态水对数正态分位数反算，分段近似后用牛顿法修正",
+        "en": "Inverse log-normal quantiles of cloud liquid water using a piecewise approximation with Newton refinement"
+      },
+      "links": [
+        {
+          "name": "Giles",
+          "url": "https://people.maths.ox.ac.uk/gilesm/codes/erfinv/gems.pdf"
+        }
+      ]
+    },
+    {
+      "id": "NOAA / NCEP GFS",
+      "group": "geo",
+      "title": {
+        "zh": "全球预报系统",
+        "en": "Global Forecast System"
+      },
+      "use": {
+        "zh": "0.25° GRIB2 气象格点，供实时环境场与瞬时链路衰减估计",
+        "en": "0.25° GRIB2 weather grids for meteorological layers and instantaneous link attenuation"
+      },
+      "links": [
+        {
+          "name": "GFS",
+          "url": "https://www.ncei.noaa.gov/products/weather-climate-models/global-forecast"
+        }
+      ]
+    },
+    {
+      "id": "QWeather",
+      "group": "geo",
+      "title": {
+        "zh": "和风天气逐小时预报",
+        "en": "Hourly weather forecasts"
+      },
+      "use": {
+        "zh": "站点降水、温度、气压与湿度，供瞬时传播计算",
+        "en": "Site precipitation, temperature, pressure and humidity for instantaneous propagation estimates"
+      },
+      "links": [
+        {
+          "name": "QWeather",
+          "url": "https://dev.qweather.com/en/docs/api/weather/weather-hourly-forecast/"
+        }
+      ]
+    },
+    {
+      "id": "RR Art.22 (RR 2024)",
+      "group": "reg",
+      "title": {
+        "zh": "非静止卫星系统等效功率通量密度限值",
+        "en": "EPFD limits for non-geostationary satellite systems"
+      },
+      "use": {
+        "zh": "表 22-1 系列 · 下行 EPFD 分位限值与单源 PFD 上限反算",
+        "en": "Tables 22-1 · Downlink EPFD limits by time percentage and derived single-source PFD ceilings"
+      },
+      "links": [
+        {
+          "name": "RR Vol. 1",
+          "url": "https://search.itu.int/history/HistoryDigitalCollectionDocLibrary/1.49.48.en.101.pdf#page=310"
+        }
+      ]
+    },
+    {
+      "id": "RR Appendix 5 (RR 2024)",
+      "group": "reg",
+      "title": {
+        "zh": "卫星网络协调弧",
+        "en": "Satellite network coordination arcs"
+      },
+      "use": {
+        "zh": "表 5-1 第 9.7 款 · GSO 网络间按频段查询协调弧",
+        "en": "Table 5-1, No. 9.7 · Frequency-dependent coordination arcs between GSO networks"
+      },
+      "links": [
+        {
+          "name": "RR Vol. 2",
+          "url": "https://search.itu.int/history/HistoryDigitalCollectionDocLibrary/1.49.48.en.102.pdf#page=154"
+        }
+      ]
+    },
+    {
+      "id": "RR Appendix 8 (RR 2024)",
+      "group": "reg",
+      "title": {
+        "zh": "共频静止卫星网络协调计算",
+        "en": "Coordination between co-frequency geostationary satellite networks"
+      },
+      "use": {
+        "zh": "§2–3 · 双向相对噪温增量 ΔT/T、站星几何与附件 3 地球站方向图",
+        "en": "§§2–3 · Bidirectional relative noise temperature increase ΔT/T, path geometry and Annex 3 earth-station pattern"
+      },
+      "links": [
+        {
+          "name": "RR Vol. 2",
+          "url": "https://search.itu.int/history/HistoryDigitalCollectionDocLibrary/1.49.48.en.102.pdf#page=272"
+        }
+      ]
+    },
+    {
+      "id": "ITU-R S.1503-4",
+      "group": "reg",
+      "title": {
+        "zh": "非静止卫星系统第 22 条评估方法",
+        "en": "Article 22 assessment methods for non-GSO systems"
+      },
+      "use": {
+        "zh": "第 B、C 部分 · α 角、波束功率叠加、PFD 与 EIRP 掩模生成及插值",
+        "en": "Parts B and C · Alpha-angle geometry, beam power summation, PFD and EIRP mask generation and interpolation"
+      },
+      "links": [
+        {
+          "name": "S.1503-4",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/s/R-REC-S.1503-4-202309-I!!PDF-E.pdf"
+        }
+      ]
+    },
+    {
+      "id": "ITU-R S.1503-3",
+      "group": "reg",
+      "title": {
+        "zh": "非静止卫星运行参数格式",
+        "en": "Non-GSO operating parameter formats"
+      },
+      "use": {
+        "zh": "§B3.3 · 运行参数的字段类型与 XML 兼容性核对",
+        "en": "§B3.3 · Field type and XML compatibility checks for operating parameters"
+      },
+      "links": [
+        {
+          "name": "S.1503-3",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/s/R-REC-S.1503-3-201801-S!!PDF-E.pdf#page=13"
+        }
+      ]
+    },
+    {
+      "id": "ITU BR XML",
+      "group": "reg",
+      "title": {
+        "zh": "PFD 与 EIRP 掩模交换格式",
+        "en": "XML format for EIRP and PFD masks"
+      },
+      "use": {
+        "zh": "掩模 XML 的结构、单位与 XSD 校验",
+        "en": "Mask XML structure, units and XSD validation"
+      },
+      "links": [
+        {
+          "name": "ITU BR",
+          "url": "https://www.itu.int/en/ITU-R/space/Pages/XMLmaskDataFile.aspx"
+        }
+      ]
+    },
+    {
+      "id": "ITU-R S.465-6",
+      "group": "antenna",
+      "title": {
+        "zh": "地球站协调与干扰评估参考方向图",
+        "en": "Earth-station reference pattern for coordination and interference assessment"
+      },
+      "use": {
+        "zh": "2–31 GHz · 静止卫星邻星干扰 C/ASI 与发射掩模的离轴旁瓣包络",
+        "en": "2–31 GHz · Off-axis sidelobe envelope for GSO adjacent-satellite interference (C/ASI) and transmit masks"
+      },
+      "links": [
+        {
+          "name": "S.465-6",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/s/R-REC-S.465-6-201001-I!!PDF-E.pdf"
+        }
+      ]
+    },
+    {
+      "id": "ITU-R S.580-6",
+      "group": "antenna",
+      "title": {
+        "zh": "静止卫星地球站天线设计目标",
+        "en": "Design objectives for GSO earth-station antennas"
+      },
+      "use": {
+        "zh": "旁瓣峰值设计包络，供邻星干扰分析和发射掩模选用",
+        "en": "Optional peak sidelobe design envelope for adjacent-satellite interference and transmit masks"
+      },
+      "links": [
+        {
+          "name": "S.580-6",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/s/R-REC-S.580-6-200401-I!!PDF-E.pdf"
+        }
+      ]
+    },
+    {
+      "id": "ITU-R S.1428-1",
+      "group": "antenna",
+      "title": {
+        "zh": "非静止卫星干扰评估用地球站参考方向图",
+        "en": "Earth-station reference patterns for non-GSO interference assessment"
+      },
+      "use": {
+        "zh": "10.7–30 GHz · 动态多源干扰与下行 EPFD 评估中的接收鉴别度",
+        "en": "10.7–30 GHz · Receive discrimination in time-varying aggregate interference and downlink EPFD calculations"
+      },
+      "links": [
+        {
+          "name": "S.1428-1",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/s/R-REC-S.1428-1-200102-I!!PDF-E.pdf"
+        }
+      ]
+    },
+    {
+      "id": "ITU-R S.524-9",
+      "group": "antenna",
+      "title": {
+        "zh": "地球站离轴 EIRP 密度上限",
+        "en": "Off-axis EIRP density limits for GSO earth stations"
+      },
+      "use": {
+        "zh": "上行邻星干扰的 6、13、14、30 GHz 频段掩模，其他频段为工程外推",
+        "en": "Uplink interference masks in the 6, 13, 14 and 30 GHz bands with engineering extrapolation outside them"
+      },
+      "links": [
+        {
+          "name": "S.524-9",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/s/R-REC-S.524-9-200604-I!!PDF-E.pdf"
+        }
+      ]
+    },
+    {
+      "id": "ITU-R S.1325-3",
+      "group": "antenna",
+      "title": {
+        "zh": "非静止卫星系统短时干扰统计仿真",
+        "en": "Short-term interference simulation involving non-GSO systems"
+      },
+      "use": {
+        "zh": "§2.7.2–2.7.3 · 动态干扰采样步长与星座回归周期",
+        "en": "§§2.7.2–2.7.3 · Time step and constellation repeat period for dynamic interference simulation"
+      },
+      "links": [
+        {
+          "name": "S.1325-3",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/s/R-REC-S.1325-3-200310-I!!PDF-E.pdf#page=18"
+        }
+      ]
+    },
+    {
+      "id": "ITU-R S.672-4",
+      "group": "antenna",
+      "title": {
+        "zh": "静止卫星天线参考方向图",
+        "en": "GSO satellite antenna design pattern"
+      },
+      "use": {
+        "zh": "建议 1 · 反射面口径模型的可选旁瓣包络下界",
+        "en": "Recommends 1 · Optional sidelobe floor for the reflector aperture model"
+      },
+      "links": [
+        {
+          "name": "S.672-4",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/s/R-REC-S.672-4-199709-I!!PDF-E.pdf"
+        }
+      ]
+    },
+    {
+      "id": "ITU-R S.1528-0",
+      "group": "antenna",
+      "title": {
+        "zh": "非静止卫星天线参考方向图（2001）",
+        "en": "Non-GSO satellite antenna patterns (2001)"
+      },
+      "use": {
+        "zh": "§1.2–1.4 · PFD 掩模与干扰分析的发射天线离轴增益",
+        "en": "§§1.2–1.4 · Off-axis transmit gain for PFD masks and interference studies"
+      },
+      "links": [
+        {
+          "name": "S.1528-0",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/s/R-REC-S.1528-0-200106-S!!PDF-E.pdf"
+        }
+      ]
+    },
+    {
+      "id": "ITU-R S.1528-1",
+      "group": "antenna",
+      "title": {
+        "zh": "非静止卫星天线参考方向图（2026）",
+        "en": "Non-GSO satellite antenna patterns (2026)"
+      },
+      "use": {
+        "zh": "§1.2 · 波束合成中反射面口径模型的可选旁瓣包络下界",
+        "en": "§1.2 · Optional sidelobe floor for synthesized reflector beams"
+      },
+      "links": [
+        {
+          "name": "S.1528-1",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/s/R-REC-S.1528-1-202608-I!!PDF-E.pdf#page=4"
+        }
+      ]
+    },
+    {
+      "id": "ITU-R M.2101-0",
+      "group": "antenna",
+      "title": {
+        "zh": "共享与兼容性研究中的阵列天线建模",
+        "en": "Array modelling for sharing and compatibility studies"
+      },
+      "use": {
+        "zh": "§5 · 以阵元方向图和阵因子近似相控阵发射包络",
+        "en": "§5 · Approximate phased-array transmit envelope from the element pattern and array factor"
+      },
+      "links": [
+        {
+          "name": "M.2101-0",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/m/R-REC-M.2101-0-201702-I!!PDF-E.pdf#page=29"
+        }
+      ]
+    },
+    {
+      "id": "STK Gaussian",
+      "group": "antenna",
+      "title": {
+        "zh": "高斯天线模型",
+        "en": "Gaussian antenna model"
+      },
+      "use": {
+        "zh": "由频率、口径和效率计算增益、波束宽度及离轴衰减",
+        "en": "Gain, beamwidth and off-axis attenuation from frequency, aperture and efficiency"
+      },
+      "links": [
+        {
+          "name": "STK",
+          "url": "https://help.agi.com/stk/Content/comm/GaussianAntenna.htm"
+        }
+      ]
+    },
+    {
+      "id": "TICRA SATSOFT",
+      "group": "antenna",
+      "title": {
+        "zh": "卫星覆盖与波束合成",
+        "en": "Satellite coverage and beam synthesis"
+      },
+      "use": {
+        "zh": "椭圆高斯波束与赋形覆盖的建模参考，优化器由平台实现",
+        "en": "Reference for elliptical Gaussian beams and shaped coverage with a platform-specific optimizer"
+      },
+      "links": [
+        {
+          "name": "SATSOFT",
+          "url": "https://www.ticra.com/software/satsoft/"
+        }
+      ]
+    },
+    {
+      "id": "C. A. Balanis",
+      "group": "antenna",
+      "title": {
+        "zh": "天线理论与设计",
+        "en": "Antenna Theory: Analysis and Design"
+      },
+      "use": {
+        "zh": "TE₁₁ 圆波导馈源、带底座的抛物线口径照射及远场方向图",
+        "en": "TE₁₁ circular waveguide feed, parabolic-on-pedestal aperture illumination and far-field pattern"
+      },
+      "links": [
+        {
+          "name": "Wiley",
+          "url": "https://www.wiley.com/en-us/antenna-theory-analysis-and-design-4th-edition-p-9781118642061"
+        }
+      ]
+    },
+    {
+      "id": "S. Silver",
+      "group": "antenna",
+      "title": {
+        "zh": "微波天线理论与设计",
+        "en": "Microwave Antenna Theory and Design"
+      },
+      "use": {
+        "zh": "轴对称圆口径照射的远场积分与方向性",
+        "en": "Far-field integrals and directivity of axisymmetric circular aperture illumination"
+      },
+      "links": [
+        {
+          "name": "IET",
+          "url": "https://shop.theiet.org/microw-ant-theory-design"
+        }
+      ]
+    },
+    {
+      "id": "Abramowitz & Stegun",
+      "group": "antenna",
+      "title": {
+        "zh": "数学函数手册",
+        "en": "Handbook of Mathematical Functions"
+      },
+      "use": {
+        "zh": "§9.2、§9.4 · 天线口径模型中贝塞尔函数的渐近展开和多项式近似",
+        "en": "§§9.2 and 9.4 · Asymptotic expansions and polynomial approximations to Bessel functions for aperture patterns"
+      },
+      "links": [
+        {
+          "name": "NIST",
+          "url": "https://www.nist.gov/mathematics-statistics/handbook-mathematical-functions-abramowitz-and-stegun"
+        }
+      ]
+    },
+    {
+      "id": "A. C. Ludwig (1973)",
+      "group": "antenna",
+      "title": {
+        "zh": "交叉极化的定义",
+        "en": "The definition of cross polarization"
+      },
+      "use": {
+        "zh": "第三定义 · GRD 极化基变换与共极化、交叉极化分解",
+        "en": "Definition 3 · Polarization basis transformations and co- and cross-polar components in GRD patterns"
+      },
+      "links": [
+        {
+          "name": "IEEE",
+          "url": "https://doi.org/10.1109/TAP.1973.1140406"
+        }
+      ]
+    },
+    {
+      "id": "Chu & Turrin (1973)",
+      "group": "antenna",
+      "title": {
+        "zh": "偏置反射面天线的去极化",
+        "en": "Depolarization properties of offset reflector antennas"
+      },
+      "use": {
+        "zh": "线极化馈源的口径场旋转与交叉极化远场一阶近似",
+        "en": "First-order approximation of aperture polarization rotation and cross-polar far field for a linearly polarized feed"
+      },
+      "links": [
+        {
+          "name": "IEEE",
+          "url": "https://doi.org/10.1109/TAP.1973.1140479"
+        }
+      ]
+    },
+    {
+      "id": "Adatia & Rudge (1975)",
+      "group": "antenna",
+      "title": {
+        "zh": "圆极化偏置反射面天线的波束斜视",
+        "en": "Beam squint in circularly polarised offset-reflector antennas"
+      },
+      "use": {
+        "zh": "由偏置角、焦距与波长估算左右旋圆极化波束的指向偏移",
+        "en": "Beam pointing offsets for opposite senses of circular polarization from offset angle, focal length and wavelength"
+      },
+      "links": [
+        {
+          "name": "IET",
+          "url": "https://doi.org/10.1049/el:19750396"
+        }
+      ]
+    },
+    {
+      "id": "J. Ruze (1966)",
+      "group": "antenna",
+      "title": {
+        "zh": "天线容差理论",
+        "en": "Antenna tolerance theory — A review"
+      },
+      "use": {
+        "zh": "反射面随机误差引起的相干增益损失与散射旁瓣",
+        "en": "Coherent gain loss and scattered sidelobes due to random reflector surface errors"
+      },
+      "links": [
+        {
+          "name": "IEEE",
+          "url": "https://doi.org/10.1109/PROC.1966.4784"
+        }
+      ]
+    },
+    {
+      "id": "Madsen (1975) · Hald & Madsen (1981)",
+      "group": "antenna",
+      "title": {
+        "zh": "赋形波束的极小极大优化",
+        "en": "Minimax optimization for shaped beams"
+      },
+      "use": {
+        "zh": "序列线性规划与信赖域迭代，最大化覆盖区最差站点余量",
+        "en": "Sequential linear programming and trust-region iterations to maximize the worst site margin"
+      },
+      "links": [
+        {
+          "name": "Madsen",
+          "url": "https://doi.org/10.1093/imamat/16.3.321"
+        },
+        {
+          "name": "Hald & Madsen",
+          "url": "https://doi.org/10.1007/BF01589332"
+        }
+      ]
+    },
+    {
+      "id": "S. Mehrotra (1992)",
+      "group": "antenna",
+      "title": {
+        "zh": "原对偶内点法的实现",
+        "en": "On the implementation of a primal-dual interior point method"
+      },
+      "use": {
+        "zh": "预估校正法求解赋形优化中的线性规划子问题",
+        "en": "Predictor-corrector solution of the linear programming subproblems in beam synthesis"
+      },
+      "links": [
+        {
+          "name": "SIAM",
+          "url": "https://doi.org/10.1137/0802028"
+        }
+      ]
+    },
+    {
+      "id": "ITU-R S.1525-1",
+      "group": "sun",
+      "title": {
+        "zh": "太阳干扰对静止卫星链路的影响",
+        "en": "Impact of interference from the Sun into a geostationary-satellite orbit fixed-satellite service link"
+      },
+      "use": {
+        "zh": "附件 1、附件 2 §3.5 · 日凌噪温与链路恶化、几何窗口半角 (θ₃dB + 0.48°)/2",
+        "en": "Annex 1 and Annex 2 §3.5 · Solar noise and link degradation, geometric window half-angle (θ₃dB + 0.48°)/2"
+      },
+      "links": [
+        {
+          "name": "S.1525-1",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/s/R-REC-S.1525-1-200209-I!!PDF-E.pdf"
+        }
+      ],
+      "report": {
+        "lb": "sun",
+        "sla": "sun"
+      },
+      "sla": {
+        "zh": "附件 1 · 日凌噪温与载噪比恶化的参考模型",
+        "en": "Annex 1 · Reference model for solar noise and carrier-to-noise degradation"
+      }
+    },
+    {
+      "id": "NoRP",
+      "group": "sun",
+      "title": {
+        "zh": "野边山射电偏振计观测与标定",
+        "en": "Nobeyama Radio Polarimeters analysis manual"
+      },
+      "use": {
+        "zh": "多频太阳射电流量与高频标定点，供平台拟合亮温谱并计算日面与天线主瓣的耦合",
+        "en": "Multi-frequency flux and calibration points for the fitted brightness spectrum and solar-disc beam coupling"
+      },
+      "links": [
+        {
+          "name": "NoRP v0.4",
+          "url": "https://solar.nro.nao.ac.jp/norp/doc/man_v04e.pdf"
+        }
+      ]
+    },
+    {
+      "id": "DRAO F10.7",
+      "group": "sun",
+      "title": {
+        "zh": "加拿大太阳射电流量观测档案",
+        "en": "Canadian solar radio flux measurement archive"
+      },
+      "use": {
+        "zh": "历史回放和射电谱回归使用 2.8 GHz 地球处实测日值",
+        "en": "Observed daily 2.8 GHz flux at Earth for historical replay and spectral regression"
+      },
+      "links": [
+        {
+          "name": "DRAO",
+          "url": "https://www.spaceweather.gc.ca/forecast-prevision/solar-solaire/solarflux/sx-5-en.php"
+        }
+      ]
+    },
+    {
+      "id": "NOAA SWPC",
+      "group": "sun",
+      "title": {
+        "zh": "太阳射电流量观测与太阳周预报",
+        "en": "Solar radio flux observations and solar cycle forecasts"
+      },
+      "use": {
+        "zh": "F10.7 观测、短期预报和月预测值，供日凌射电模型按日期取值",
+        "en": "Observed, short-range and monthly F10.7 values selected by date for solar interference estimates"
+      },
+      "links": [
+        {
+          "name": "F10.7",
+          "url": "https://www.swpc.noaa.gov/phenomena/f107-cm-radio-emissions"
+        },
+        {
+          "name": "Solar Cycle",
+          "url": "https://www.swpc.noaa.gov/products/solar-cycle-progression"
+        }
+      ]
+    },
+    {
+      "id": "3GPP TR 38.811",
+      "group": "air",
+      "title": {
+        "zh": "NR 非地面网络研究",
+        "en": "Study on New Radio (NR) to support non-terrestrial networks"
+      },
+      "use": {
+        "zh": "NR-NTN 卫星场景与链路几何参考",
+        "en": "Reference scenarios and link geometry for NR-NTN"
+      },
+      "links": [
+        {
+          "name": "TR 38.811",
+          "url": "https://www.3gpp.org/ftp/Specs/archive/38_series/38.811/"
+        }
+      ]
+    },
+    {
+      "id": "3GPP TS 38.331 V17.5.0",
+      "group": "air",
+      "title": {
+        "zh": "NR 无线资源控制协议",
+        "en": "NR radio resource control (RRC) protocol"
+      },
+      "use": {
+        "zh": "NR 重复次数上限与 PUSCH 跨时隙传输折算",
+        "en": "NR repetition limits and equivalent repetitions for multi-slot PUSCH"
+      },
+      "links": [
+        {
+          "name": "TS 38.331",
+          "url": "https://www.etsi.org/deliver/etsi_ts/138300_138399/138331/17.05.00_60/ts_138331v170500p.pdf"
+        }
+      ],
+      "report": {
+        "lb": "nr"
+      }
+    },
+    {
+      "id": "3GPP TS 38.212 V17.4.0",
+      "group": "air",
+      "title": {
+        "zh": "NR 复用与信道编码",
+        "en": "NR multiplexing and channel coding"
+      },
+      "use": {
+        "zh": "NR 传输块大小计算中的 CRC 开销与码块分段参考",
+        "en": "CRC overhead and code block segmentation underlying NR transport block sizing"
+      },
+      "links": [
+        {
+          "name": "TS 38.212",
+          "url": "https://www.etsi.org/deliver/etsi_ts/138200_138299/138212/17.04.00_60/ts_138212v170400p.pdf"
+        }
+      ],
+      "report": {
+        "lb": "nr"
+      }
+    },
+    {
+      "id": "3GPP TS 36.212 V17.1.0",
+      "group": "air",
+      "title": {
+        "zh": "E-UTRA 复用与信道编码",
+        "en": "E-UTRA multiplexing and channel coding"
+      },
+      "use": {
+        "zh": "NB-IoT 有效码率中的 24 bit 传输块 CRC",
+        "en": "24-bit transport block CRC in the effective NB-IoT code rate"
+      },
+      "links": [
+        {
+          "name": "TS 36.212",
+          "url": "https://www.etsi.org/deliver/etsi_ts/136200_136299/136212/17.01.00_60/ts_136212v170100p.pdf"
+        }
+      ]
+    },
+    {
+      "id": "Hong et al., arXiv:2503.05384",
+      "group": "air",
+      "title": {
+        "zh": "面向 5G NR 的流体天线系统",
+        "en": "Fluid Antenna System Empowering 5G NR"
+      },
+      "use": {
+        "zh": "表 II · BLER 为 10% 时的信噪比，用于拟合 NR 预设解调门限",
+        "en": "Table II · SNR at 10% BLER for fitting the preset NR demodulation thresholds"
+      },
+      "links": [
+        {
+          "name": "arXiv:2503.05384",
+          "url": "https://arxiv.org/pdf/2503.05384#page=9"
+        }
+      ],
+      "report": {
+        "lb": "nr"
+      }
+    },
+    {
+      "id": "C. E. Shannon, 1948",
+      "group": "air",
+      "title": {
+        "zh": "通信的数学理论",
+        "en": "A Mathematical Theory of Communication"
+      },
+      "use": {
+        "zh": "定理 17 · 由频谱效率反推白噪声信道的信噪比下限，用于拟合 NR 预设门限",
+        "en": "Theorem 17 · SNR lower bound from spectral efficiency for fitting the preset NR thresholds"
+      },
+      "links": [
+        {
+          "name": "Shannon 1948",
+          "url": "https://web.mit.edu/6.441/spring05/reading/shannon1948.pdf#page=43"
+        }
+      ],
+      "report": {
+        "lb": "nr"
+      }
+    },
+    {
+      "id": "MathWorks · Optical ISL",
+      "group": "link",
+      "title": {
+        "zh": "光卫星通信链路预算分析",
+        "en": "Optical Satellite Communication Link Budget Analysis"
+      },
+      "use": {
+        "zh": "再生式激光星间链路的望远镜增益、光学效率、指向损耗与接收功率",
+        "en": "Telescope gain, optical efficiency, pointing loss and received power for regenerative optical inter-satellite links"
+      },
+      "links": [
+        {
+          "name": "MathWorks",
+          "url": "https://ww2.mathworks.cn/help/satcom/ug/optical_satellite_communication_link_budget_analysis.html?lang=en"
+        }
+      ],
+      "report": {
+        "lb": "laser"
+      }
+    },
+    {
+      "id": "Liang et al., WoWMoM 2022",
+      "group": "link",
+      "title": {
+        "zh": "自由空间光卫星网络链路预算分析",
+        "en": "Link Budget Analysis for Free-Space Optical Satellite Networks"
+      },
+      "use": {
+        "zh": "激光星间链路的发射端与接收端指向损耗模型",
+        "en": "Transmitter and receiver pointing loss model for optical inter-satellite links"
+      },
+      "links": [
+        {
+          "name": "arXiv:2204.13177",
+          "url": "https://arxiv.org/pdf/2204.13177#page=2"
+        }
+      ],
+      "report": {
+        "lb": "laser"
+      }
+    },
+    {
+      "id": "Pratt & Allnutt, 3rd ed.",
+      "group": "link",
+      "title": {
+        "zh": "卫星通信",
+        "en": "Satellite Communications"
+      },
+      "use": {
+        "zh": "逐段合计发射功率、增益与损耗，按接收端 G/T 与噪声带宽换算 C/N。频谱效率取信息速率与分配带宽之比",
+        "en": "Power, gain and loss by hop, C/N from receiver G/T and noise bandwidth, and spectral efficiency from information rate and allocated bandwidth"
+      },
+      "links": [
+        {
+          "name": "Wiley",
+          "url": "https://www.wiley.com/en-gb/satellite-communications-3rd-edition-p-9781119482178"
+        }
+      ]
+    },
+    {
+      "id": "Roddy et al., 5th ed.",
+      "group": "link",
+      "title": {
+        "zh": "卫星通信",
+        "en": "Satellite Communications"
+      },
+      "use": {
+        "zh": "GSO 链路的单程传播时延取上、下行斜距之和除以光速",
+        "en": "One-way GSO propagation delay from the sum of the uplink and downlink slant ranges divided by the speed of light"
+      },
+      "links": [
+        {
+          "name": "McGraw Hill",
+          "url": "https://www.mheducation.com/highered/mhp/product/satellite-communications-fifth-edition.html"
+        }
+      ]
+    },
+    {
+      "id": "Maral, Bousquet & Sun, 6th ed.",
+      "group": "orbit",
+      "title": {
+        "zh": "卫星通信系统",
+        "en": "Satellite Communications Systems"
+      },
+      "use": {
+        "zh": "第 2 章 · 轨道周期、最低仰角与地面覆盖范围",
+        "en": "Chapter 2 · Orbital period, minimum elevation and ground coverage"
+      },
+      "links": [
+        {
+          "name": "Wiley",
+          "url": "https://www.wiley.com/en-us/satellite-communications-systems-systems-techniques-and-technology-6th-edition-p-9781119673811"
+        }
+      ]
+    },
+    {
+      "id": "J. R. Wertz, 2001",
+      "group": "orbit",
+      "title": {
+        "zh": "任务几何与轨道星座设计",
+        "en": "Mission Geometry, Orbit and Constellation Design and Management"
+      },
+      "use": {
+        "zh": "星地链路几何、覆盖地心半角与斜距",
+        "en": "Earth–space link geometry, Earth central half-angle of coverage and slant range"
+      },
+      "links": [
+        {
+          "name": "Springer",
+          "url": "https://link.springer.com/book/9780792371489"
+        }
+      ]
+    },
+    {
+      "id": "AIAA 2006-6753",
+      "group": "orbit",
+      "title": {
+        "zh": "Vallado 等对 Spacetrack 第 3 号报告的修订",
+        "en": "Vallado et al. · Revisiting Spacetrack Report #3"
+      },
+      "use": {
+        "zh": "SGP4 近地与深空分支、TEME 坐标及历元星下点经度",
+        "en": "Near-Earth and deep-space SGP4 propagation, TEME coordinates and epoch sub-satellite longitude"
+      },
+      "links": [
+        {
+          "name": "AIAA 2006-6753",
+          "url": "https://celestrak.org/publications/AIAA/2006-6753/AIAA-2006-6753.pdf"
+        },
+        {
+          "name": "satellite.js",
+          "url": "https://github.com/shashwatak/satellite-js"
+        }
+      ],
+      "report": {
+        "lb": "orbit"
+      }
+    },
+    {
+      "id": "CelesTrak GP",
+      "group": "orbit",
+      "title": {
+        "zh": "通用摄动轨道数据格式",
+        "en": "A New Way to Obtain GP Data (aka TLEs)"
+      },
+      "use": {
+        "zh": "GP 平根数导入、历元解析及 TLE 固定列格式",
+        "en": "GP mean elements, epoch parsing and fixed-column TLE records"
+      },
+      "links": [
+        {
+          "name": "GP",
+          "url": "https://celestrak.org/NORAD/documentation/gp-data-formats.php"
+        },
+        {
+          "name": "TLE",
+          "url": "https://celestrak.org/NORAD/documentation/tle-fmt.php"
+        }
+      ]
+    },
+    {
+      "id": "CCSDS 505.0-B-3",
+      "group": "orbit",
+      "title": {
+        "zh": "导航数据报文 XML 规范",
+        "en": "XML Specification for Navigation Data Messages"
+      },
+      "use": {
+        "zh": "OMM 平根数与 OEM 轨道星历的 XML 读写",
+        "en": "XML import and export of OMM mean elements and OEM ephemerides"
+      },
+      "links": [
+        {
+          "name": "505.0-B-3",
+          "url": "https://ccsds.org/Pubs/505x0b3e2.pdf"
+        }
+      ]
+    },
+    {
+      "id": "IGS SP3-c / SP3-d",
+      "group": "orbit",
+      "title": {
+        "zh": "Hilla 精密轨道星历格式",
+        "en": "Hilla · The Extended Standard Product 3 Orbit Format"
+      },
+      "use": {
+        "zh": "地固系精密星历解析、时标转换及分段拉格朗日插值",
+        "en": "Earth-fixed orbit records, time-scale conversion and segment-wise Lagrange interpolation"
+      },
+      "links": [
+        {
+          "name": "SP3-c",
+          "url": "https://files.igs.org/pub/data/format/sp3c.txt"
+        },
+        {
+          "name": "SP3-d",
+          "url": "https://files.igs.org/pub/data/format/sp3d.pdf"
+        }
+      ]
+    },
+    {
+      "id": "STK Ephemeris",
+      "group": "orbit",
+      "title": {
+        "zh": "外部星历文件格式（.e）",
+        "en": "Ephemeris File Format (*.e)"
+      },
+      "use": {
+        "zh": "星历采样点、坐标系和插值参数读写，支持拉格朗日与三次 Hermite 插值",
+        "en": "State samples, frames and interpolation settings for Lagrange and cubic Hermite interpolation"
+      },
+      "links": [
+        {
+          "name": "STK .e",
+          "url": "https://help.agi.com/stk/Content/stk/importfiles-02.htm"
+        }
+      ]
+    },
+    {
+      "id": "ICD-GPS-240D / IS-GPS-200N",
+      "group": "orbit",
+      "title": {
+        "zh": "GPS 年历格式与轨道参数",
+        "en": "GPS almanac formats and orbital parameters"
+      },
+      "use": {
+        "zh": "YUMA / SEM 年历转 OMM，按 SGP4 近似传播",
+        "en": "YUMA / SEM almanac conversion to OMM for approximate SGP4 propagation"
+      },
+      "links": [
+        {
+          "name": "ICD-GPS-240D",
+          "url": "https://navcen.uscg.gov/sites/default/files/pdf/gps/ICD_GPS_240D.pdf#page=39"
+        },
+        {
+          "name": "IS-GPS-200N",
+          "url": "https://www.gps.gov/sites/default/files/2025-07/IS-GPS-200N.pdf#page=134"
+        }
+      ]
+    },
+    {
+      "id": "IERS TN 21",
+      "group": "orbit",
+      "title": {
+        "zh": "IERS 规范（1996 年）",
+        "en": "IERS Conventions (1996)"
+      },
+      "use": {
+        "zh": "第 5 章，IAU 1976 岁差与 IAU 1980 章动。外部星历用 106 项，日凌用 63 项",
+        "en": "Ch. 5 · IAU 1976 precession and IAU 1980 nutation with 106 terms for ephemeris conversion and 63 for solar interference"
+      },
+      "links": [
+        {
+          "name": "IERS TN 21",
+          "url": "https://ilrs.gsfc.nasa.gov/docs/1996/iers_1996_conventions.pdf#page=26"
+        }
+      ]
+    },
+    {
+      "id": "IERS Bulletin C",
+      "group": "orbit",
+      "title": {
+        "zh": "闰秒公告与历史记录",
+        "en": "Leap-second announcements and historical offsets"
+      },
+      "use": {
+        "zh": "由 TAI−UTC 表换算星历与日凌时标",
+        "en": "TAI−UTC offsets for ephemeris and solar interference time conversions"
+      },
+      "links": [
+        {
+          "name": "Bulletin C",
+          "url": "https://datacenter.iers.org/data/latestVersion/bulletinC.txt"
+        },
+        {
+          "name": "TAI−UTC",
+          "url": "https://hpiers.obspm.fr/iers/bul/bulc/Leap_Second.dat"
+        }
+      ]
+    },
+    {
+      "id": "USNO TT / GAST",
+      "group": "orbit",
+      "title": {
+        "zh": "地球时与视恒星时",
+        "en": "Terrestrial time and apparent sidereal time"
+      },
+      "use": {
+        "zh": "TT = TAI + 32.184 s，日凌太阳位置计算与地球自转角换算",
+        "en": "TT = TAI + 32.184 s, solar position and Earth rotation in solar interference calculations"
+      },
+      "links": [
+        {
+          "name": "TT",
+          "url": "https://aa.usno.navy.mil/faq/TT"
+        },
+        {
+          "name": "GAST",
+          "url": "https://aa.usno.navy.mil/faq/GAST"
+        }
+      ]
+    },
+    {
+      "id": "Brent (1971, 1973)",
+      "group": "orbit",
+      "title": {
+        "zh": "一维求根与无导数极值搜索",
+        "en": "Root finding and minimization without derivatives"
+      },
+      "use": {
+        "zh": "可见性与过境窗口的仰角门限交点、峰值时刻",
+        "en": "Elevation threshold crossings and peak times in satellite visibility windows"
+      },
+      "links": [
+        {
+          "name": "Brent 1971",
+          "url": "https://maths-people.anu.edu.au/~brent/pd/rpb006i.pdf"
+        },
+        {
+          "name": "Brent 1973",
+          "url": "https://maths-people.anu.edu.au/~brent/pub/pub011.html"
+        }
+      ]
+    },
+    {
+      "id": "CelesTrak SATCAT",
+      "group": "space",
+      "title": {
+        "zh": "卫星编目字段与代码",
+        "en": "SATCAT Format Documentation"
+      },
+      "use": {
+        "zh": "空间态势统计中的目标类型、运行状态、所有者、发射场及轨道参数",
+        "en": "Object types, status, owners, launch sites and orbital parameters for catalogue statistics"
+      },
+      "links": [
+        {
+          "name": "SATCAT",
+          "url": "https://celestrak.org/satcat/satcat-format.php"
+        }
+      ]
+    },
+    {
+      "id": "IADC-02-01",
+      "group": "space",
+      "title": {
+        "zh": "空间碎片减缓指南（第 2 次修订）",
+        "en": "IADC Space Debris Mitigation Guidelines, Rev. 2"
+      },
+      "use": {
+        "zh": "§3.3.2 低轨保护区上限 2,000 km。平台按半长轴划分低轨",
+        "en": "§3.3.2 · 2,000 km LEO protected region boundary adapted to a semi-major axis cutoff"
+      },
+      "links": [
+        {
+          "name": "IADC-02-01",
+          "url": "https://orbitaldebris.jsc.nasa.gov/library/IADC-Space-Debris-Guidelines-Revision-2.pdf#page=8"
+        }
+      ]
+    },
+    {
+      "id": "ESA GEN-DB-LOG-00288-OPS-SD",
+      "group": "space",
+      "title": {
+        "zh": "欧洲空间局年度空间环境报告",
+        "en": "ESA’s Annual Space Environment Report"
+      },
+      "use": {
+        "zh": "低轨空间密度剖面参考。平台按 SATCAT 轨道在各高度壳层的停留时间加权",
+        "en": "LEO density profile reference. Platform estimates use SATCAT orbits weighted by time in each altitude shell"
+      },
+      "links": [
+        {
+          "name": "ESA",
+          "url": "https://www.sdo.esoc.esa.int/environment_report/Space_Environment_Report_latest.pdf"
+        }
+      ]
+    },
+    {
+      "id": "VSOP87",
+      "group": "sun",
+      "title": {
+        "zh": "Bretagnon 与 Francou 的行星运动理论（1988 年）",
+        "en": "Bretagnon & Francou · Planetary theories in rectangular and spherical variables (1988)"
+      },
+      "use": {
+        "zh": "地面日凌采用截断的 VSOP87D 地球级数，三维行星位置采用 VSOP87B",
+        "en": "Truncated VSOP87D Earth series for ground solar interference and VSOP87B for 3D planetary positions"
+      },
+      "links": [
+        {
+          "name": "VSOP87",
+          "url": "https://articles.adsabs.harvard.edu/pdf/1988A&A...202..309B"
+        },
+        {
+          "name": "IMCCE",
+          "url": "https://ftp.imcce.fr/pub/ephem/planets/vsop87/"
+        }
+      ]
+    },
+    {
+      "id": "IERS Bulletin A",
+      "group": "sun",
+      "title": {
+        "zh": "地球定向参数与预报",
+        "en": "Earth orientation parameters and predictions"
+      },
+      "use": {
+        "zh": "地面日凌在 finals2000A 快照范围内插值 DUT1 和极移，范围外取 UT1 ≈ UTC、极移为零",
+        "en": "Ground solar interference uses interpolated DUT1 and polar motion within the finals2000A snapshot. Outside it, UT1 ≈ UTC and polar motion is set to zero"
+      },
+      "links": [
+        {
+          "name": "finals2000A",
+          "url": "https://maia.usno.navy.mil/ser7/readme.finals2000A"
+        }
+      ]
+    },
+    {
+      "id": "USNO Solar Coordinates",
+      "group": "sun",
+      "title": {
+        "zh": "太阳坐标近似式",
+        "en": "Computing Approximate Solar Coordinates"
+      },
+      "use": {
+        "zh": "按太阳赤纬预筛地面日凌候选日期",
+        "en": "Approximate solar declination for candidate-day screening in ground solar interference searches"
+      },
+      "links": [
+        {
+          "name": "USNO",
+          "url": "https://aa.usno.navy.mil/faq/sun_approx"
+        }
+      ]
+    },
+    {
+      "id": "Espenak & Meeus",
+      "group": "sun",
+      "title": {
+        "zh": "历史 ΔT 分段多项式",
+        "en": "Polynomial Expressions for Delta T"
+      },
+      "use": {
+        "zh": "1900–1971 年地面日凌的 TT−UT1 估算",
+        "en": "TT−UT1 estimates for ground solar interference in 1900–1971"
+      },
+      "links": [
+        {
+          "name": "NASA GSFC",
+          "url": "https://eclipse.gsfc.nasa.gov/SEhelp/deltatpoly2004.html"
+        }
+      ]
+    },
+    {
+      "id": "Meeus (2nd ed.)",
+      "group": "space",
+      "title": {
+        "zh": "《天文算法》第 2 版",
+        "en": "Astronomical Algorithms, 2nd ed."
+      },
+      "use": {
+        "zh": "第 22、25、27、47、48 章与附录 II。章动、晨昏线、分点、月球位置与月相、星侧太阳方向",
+        "en": "Chs. 22, 25, 27, 47, 48 and Appendix II · Nutation, terminator, equinoxes, lunar position and phase, and solar direction for satellites"
+      },
+      "links": [
+        {
+          "name": "Open Library",
+          "url": "https://openlibrary.org/books/OL389940M/Astronomical_algorithms"
+        }
+      ]
+    },
+    {
+      "id": "IAU 2012 B2 / 2015 B3",
+      "group": "space",
+      "title": {
+        "zh": "天文单位与名义太阳半径",
+        "en": "Astronomical unit and nominal solar radius"
+      },
+      "use": {
+        "zh": "日地距离、卫星日照及日面遮挡几何，太阳翼功率估算采用名义太阳辐照度 1,361 W/m²",
+        "en": "Sun–Earth distance, spacecraft illumination and occultation of the solar disc, nominal solar irradiance of 1,361 W/m² for array power"
+      },
+      "links": [
+        {
+          "name": "2012 B2",
+          "url": "https://syrte.obspm.fr/IAU_resolutions/Res_IAU2012_B2.pdf"
+        },
+        {
+          "name": "2015 B3",
+          "url": "https://www.iau.org/common/Uploaded%20files/IAUGA2015-Resolution-B3-recommended-nominal-conversion.pdf"
+        }
+      ]
+    },
+    {
+      "id": "JPL DE440 / DE441",
+      "group": "space",
+      "title": {
+        "zh": "美国喷气推进实验室行星与月球星历",
+        "en": "The JPL Planetary and Lunar Ephemerides DE440 and DE441"
+      },
+      "use": {
+        "zh": "仅用于数值验证。DE440s 对照地面日凌，Horizons / DE441 对照月球与行星位置",
+        "en": "Validation only. DE440s for ground solar interference and Horizons / DE441 for lunar and planetary positions"
+      },
+      "links": [
+        {
+          "name": "Park et al. (2021)",
+          "url": "https://ssd.jpl.nasa.gov/doc/Park.2021.AJ.DE440.pdf"
+        }
+      ]
+    },
+    {
+      "id": "IAU WGCCRE 2009 / 2015",
+      "group": "space",
+      "title": {
+        "zh": "国际天文学联合会天体制图坐标与自转参数",
+        "en": "IAU reports on cartographic coordinates and rotational elements"
+      },
+      "use": {
+        "zh": "2009 年月球极向与本初子午线模型，2015 年土星与天王星极向",
+        "en": "2009 lunar pole and prime meridian model and 2015 pole directions for Saturn and Uranus"
+      },
+      "links": [
+        {
+          "name": "WGCCRE 2009",
+          "url": "https://link.springer.com/article/10.1007/s10569-010-9320-4"
+        },
+        {
+          "name": "WGCCRE 2015",
+          "url": "https://link.springer.com/article/10.1007/s10569-017-9805-5"
+        }
+      ]
+    },
+    {
+      "id": "Danjon (1951)",
+      "group": "space",
+      "title": {
+        "zh": "地影扩大修正",
+        "en": "Enlargement of Earth’s Shadows"
+      },
+      "use": {
+        "zh": "月食可视化按 1/85 放大地球半径，近似计算本影与半影",
+        "en": "Earth’s radius enlarged by 1/85 for approximate umbral and penumbral geometry in lunar eclipse rendering"
+      },
+      "links": [
+        {
+          "name": "NASA GSFC",
+          "url": "https://eclipse.gsfc.nasa.gov/LEcat5/shadow.html"
+        }
+      ]
+    },
+    {
+      "id": "Mallama & Hilton (2018)",
+      "group": "space",
+      "title": {
+        "zh": "行星视星等计算",
+        "en": "Computing Apparent Planetary Magnitudes for The Astronomical Almanac"
+      },
+      "use": {
+        "zh": "行星星等取距离、相位角等主要修正项，省略火星自转及季节项",
+        "en": "Leading distance and phase terms for planetary brightness, omitting Martian rotation and seasonal corrections"
+      },
+      "links": [
+        {
+          "name": "arXiv 1808.01973",
+          "url": "https://arxiv.org/pdf/1808.01973"
+        }
+      ]
+    },
+    {
+      "id": "Yale BSC5",
+      "group": "space",
+      "title": {
+        "zh": "耶鲁亮星表第 5 版",
+        "en": "Yale Bright Star Catalogue, 5th edition"
+      },
+      "use": {
+        "zh": "三维星空的恒星位置、自行、视星等及 B−V 色指数",
+        "en": "Star positions, proper motions, visual magnitudes and B−V colours for the 3D sky"
+      },
+      "links": [
+        {
+          "name": "HEASARC",
+          "url": "https://heasarc.gsfc.nasa.gov/W3Browse/star-catalog/bsc5p.html"
+        }
+      ]
+    },
+    {
+      "id": "D3 Geo",
+      "group": "geo",
+      "title": {
+        "zh": "地图投影与反投影",
+        "en": "Map projections and inverse projections"
+      },
+      "use": {
+        "zh": "二维地图的墨卡托、等积地球、罗宾逊、阿尔伯斯和方位等距投影",
+        "en": "Mercator, Equal Earth, Robinson, Albers and azimuthal equidistant projections for 2D maps"
+      },
+      "links": [
+        {
+          "name": "d3-geo",
+          "url": "https://d3js.org/d3-geo/projection"
+        },
+        {
+          "name": "d3-geo-projection",
+          "url": "https://github.com/d3/d3-geo-projection"
+        }
+      ]
+    },
+    {
+      "id": "IANA tzdb / timezone-boundary-builder",
+      "group": "geo",
+      "title": {
+        "zh": "时区规则与地理边界",
+        "en": "Time zone rules and geographic boundaries"
+      },
+      "use": {
+        "zh": "按经纬度匹配时区，按日期换算 UTC 偏移和夏令时",
+        "en": "Location-based time zones, UTC offsets and date-specific daylight saving rules"
+      },
+      "links": [
+        {
+          "name": "IANA tzdb",
+          "url": "https://www.iana.org/time-zones"
+        },
+        {
+          "name": "Time zone boundaries",
+          "url": "https://github.com/evansiroky/timezone-boundary-builder"
+        }
+      ]
+    },
+    {
+      "id": "Walker Delta / Star",
+      "group": "orbit",
+      "title": {
+        "zh": "Walker 星座构型",
+        "en": "Walker constellation design"
+      },
+      "use": {
+        "zh": "按总星数、轨道面数和相位因子分配升交点赤经与平近点角",
+        "en": "Distribution of RAAN and mean anomaly from satellite count, plane count and phasing factor"
+      },
+      "links": [
+        {
+          "name": "STK Walker",
+          "url": "https://help.agi.com/stk/Content/stk/tools-12.htm"
+        }
+      ]
+    },
+    {
+      "id": "Nielson & Hamann (1991)",
+      "group": "geo",
+      "title": {
+        "zh": "等值线鞍点的渐近判别法",
+        "en": "The Asymptotic Decider"
+      },
+      "use": {
+        "zh": "链路预算设计空间图按双线性插值鞍点值确定等值线连接方式",
+        "en": "Bilinear saddle values resolve ambiguous contour connections in link budget design charts"
+      },
+      "links": [
+        {
+          "name": "IEEE VIS 1991",
+          "url": "https://graphics.stanford.edu/courses/cs164-10-spring/Handouts/paper_p83-nielson.pdf"
+        }
+      ]
+    },
+    {
+      "id": "Mirtich (1996) / Eberly",
+      "group": "model",
+      "title": {
+        "zh": "多面体质量特性计算",
+        "en": "Polyhedral mass properties"
+      },
+      "use": {
+        "zh": "对闭合三角网格积分，计算体积、质心和惯性张量",
+        "en": "Integration over closed triangle meshes for volume, centre of mass and inertia tensor"
+      },
+      "links": [
+        {
+          "name": "Eberly",
+          "url": "https://www.geometrictools.com/Documentation/PolyhedralMassProperties.pdf"
+        },
+        {
+          "name": "Mirtich",
+          "url": "https://people.eecs.berkeley.edu/~jfc/mirtich/massProps.html"
+        }
+      ]
+    },
+    {
+      "id": "ANSI/AIAA S-120A-2015 (R2019)",
+      "group": "model",
+      "title": {
+        "zh": "空间系统质量特性控制",
+        "en": "Mass Properties Control for Space Systems"
+      },
+      "use": {
+        "zh": "部件质量分布与整星质心估算参考，密度假设由平台设定",
+        "en": "Reference for estimating spacecraft centre of mass from component masses using platform density assumptions"
+      },
+      "links": [
+        {
+          "name": "S-120A",
+          "url": "https://webstore.ansi.org/standards/aiaa/ANSIAIAA120A2015R2019"
+        }
+      ]
+    },
+    {
+      "id": "CubeSat CDS Rev. 14.1 / NASA SOA 2023",
+      "group": "model",
+      "title": {
+        "zh": "立方星设计规范与结构参数",
+        "en": "CubeSat Design Specification and small spacecraft structures"
+      },
+      "use": {
+        "zh": "1U–12U 模板尺寸取 NASA 表 6-1，估算质量取 CDS 表 1 典型上限",
+        "en": "CubeSat template dimensions from NASA Table 6-1 and mass estimates from CDS Table 1 typical limits for 1U–12U"
+      },
+      "links": [
+        {
+          "name": "CDS 14.1",
+          "url": "https://static1.squarespace.com/static/5418c831e4b0fa4ecac1bacd/t/62193b7fc9e72e0053f00910/1645820809779/CDS+REV14_1+2022-02-09.pdf#page=12"
+        },
+        {
+          "name": "NASA SOA",
+          "url": "https://www.nasa.gov/wp-content/uploads/2024/02/6.soa-structures-2023.pdf#page=5"
+        }
+      ]
+    },
+    {
+      "id": "ISO 668:2020",
+      "group": "model",
+      "title": {
+        "zh": "系列 1 集装箱分类、尺寸与额定值",
+        "en": "Series 1 freight containers — Classification, dimensions and ratings"
+      },
+      "use": {
+        "zh": "船舶与地面设施模型的集装箱外形尺寸",
+        "en": "Freight container dimensions in ship and ground facility models"
+      },
+      "links": [
+        {
+          "name": "ISO 668",
+          "url": "https://www.iso.org/standard/76912.html"
+        }
+      ]
+    }
+  ],
   "standards": [
     {
       "id": "ITU-R P.618-14",
@@ -43,6 +1570,15 @@
           "en": "slant-path rain attenuation",
           "valex": "已知偏差",
           "valexNote": "A_Rain 同输入最大绝对误差 1.21×10⁻¹³ dB。采用 P.837-8 预计算图时，降雨率与工作簿完整方法不同，最大差 0.015106 dB。"
+        },
+        {
+          "ref": "§2.2.4.1",
+          "zh": "双站分集降雨相关性与联合中断概率",
+          "en": "rain correlation and joint outage probability for two-site diversity",
+          "only": [
+            "diversity"
+          ],
+          "valex": null
         },
         {
           "ref": "§2.4.1–2.4.3",
@@ -75,6 +1611,7 @@
         },
         {
           "ref": "§8",
+          "when": "s8",
           "zh": "非地球静止卫星轨道链路的超越概率加权统计",
           "en": "time-weighted exceedance probability for non-GSO links",
           "valex": "达标",
@@ -94,7 +1631,14 @@
       "sla": {
         "zh": "总大气衰减与传播可用度",
         "en": "Total atmospheric attenuation and propagation availability"
-      }
+      },
+      "links": [
+        {
+          "name": "P.618-14",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.618-14-202308-I!!PDF-E.pdf"
+        }
+      ],
+      "keywords": "雨衰 站点分集 大气传播 G/T NGSO"
     },
     {
       "id": "ITU-R P.676-13",
@@ -110,6 +1654,7 @@
       "clauses": [
         {
           "ref": "附件 1",
+          "when": "gasLayered",
           "zh": "氧气与水汽吸收的逐线计算及分层射线积分",
           "en": "line-by-line oxygen and water vapour absorption and layered ray integration",
           "valex": "达标",
@@ -118,6 +1663,7 @@
         },
         {
           "ref": "附件 2",
+          "when": "gasStatistics",
           "zh": "斜路径大气气体吸收衰减的统计预测",
           "en": "statistical prediction of slant-path gaseous attenuation",
           "valex": "达标",
@@ -134,7 +1680,13 @@
       "sla": {
         "zh": "氧气与水汽的路径吸收",
         "en": "Oxygen and water-vapour path absorption"
-      }
+      },
+      "links": [
+        {
+          "name": "P.676-13",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.676-13-202208-I!!PDF-E.pdf"
+        }
+      ]
     },
     {
       "id": "ITU-R P.837-8",
@@ -166,7 +1718,13 @@
       "sla": {
         "zh": "年超越概率 0.01% 的降雨率 R₀.₀₁",
         "en": "Rain rate R₀.₀₁ exceeded for 0.01% of an average year"
-      }
+      },
+      "links": [
+        {
+          "name": "P.837-8",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.837-8-202509-I!!PDF-E.pdf"
+        }
+      ]
     },
     {
       "id": "ITU-R P.838-3",
@@ -198,7 +1756,13 @@
       "sla": {
         "zh": "由降雨率求比衰减 γR",
         "en": "Specific attenuation γR from rain rate"
-      }
+      },
+      "links": [
+        {
+          "name": "P.838-3",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.838-3-200503-I!!PDF-E.pdf"
+        }
+      ]
     },
     {
       "id": "ITU-R P.839-4",
@@ -230,7 +1794,13 @@
       "sla": {
         "zh": "年平均雨高",
         "en": "Mean annual rain height"
-      }
+      },
+      "links": [
+        {
+          "name": "P.839-4",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.839-4-201309-I!!PDF-E.pdf"
+        }
+      ]
     },
     {
       "id": "ITU-R P.840-9",
@@ -269,7 +1839,13 @@
       "sla": {
         "zh": "云雾衰减",
         "en": "Attenuation due to clouds and fog"
-      }
+      },
+      "links": [
+        {
+          "name": "P.840-9",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.840-9-202308-I!!PDF-E.pdf"
+        }
+      ]
     },
     {
       "id": "ITU-R P.836-6",
@@ -285,8 +1861,8 @@
       "clauses": [
         {
           "ref": "附件 1、2",
-          "zh": "地表水汽密度与柱水汽总量",
-          "en": "surface water vapour density and integrated water vapour content",
+          "zh": "环境场的地表水汽密度与柱水汽总量",
+          "en": "surface water vapour density and total column water vapour for environmental maps",
           "valex": "达标",
           "valexNote": "WV 年统计 ρ 和 V 各 32 例。",
           "refEn": "Annex 1、2"
@@ -294,7 +1870,13 @@
       ],
       "dataVersion": "P.836-6 年度 18 个概率档 (1.125°, p836_v2.bin, Float64)",
       "valex": "达标",
-      "report": {}
+      "report": {},
+      "links": [
+        {
+          "name": "P.836-6",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.836-6-201712-I!!PDF-E.pdf"
+        }
+      ]
     },
     {
       "id": "ITU-R P.835-7",
@@ -311,8 +1893,8 @@
         {
           "ref": "附件 1",
           "refEn": "Annex 1",
-          "zh": "年均全球参考大气（仰角低于 5° 时 P.676 分层射线的大气廓线）",
-          "en": "mean annual global reference atmosphere (profiles for the P.676 layered-ray path below 5° elevation)",
+          "zh": "全球参考大气廓线，供低仰角或高空终端等场景分层积分",
+          "en": "global reference atmosphere for layered integration at low elevations or high terminal altitudes",
           "valex": null,
           "valexNote": "通过 P.676-13 A_Gas_A1 验证参考大气廓线。"
         }
@@ -320,8 +1902,15 @@
       "dataVersion": null,
       "valex": null,
       "report": {
-        "lb": "ground"
-      }
+        "lb": "gasLayered",
+        "sla": "gasLayered"
+      },
+      "links": [
+        {
+          "name": "P.835-7",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.835-7-202408-I!!PDF-E.pdf"
+        }
+      ]
     },
     {
       "id": "ITU-R P.525-5",
@@ -347,7 +1936,13 @@
       "report": {
         "lb": "ground",
         "sla": "always"
-      }
+      },
+      "links": [
+        {
+          "name": "P.525-5",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.525-5-202411-I!!PDF-E.pdf"
+        }
+      ]
     },
     {
       "id": "ITU-R P.2145-0",
@@ -372,9 +1967,15 @@
       "dataVersion": "P.2145-0 Parts 01, 14 (0.25°, p2145/manifest.json)",
       "valex": "达标",
       "report": {
-        "lb": "ground",
-        "sla": "always"
-      }
+        "lb": "gasStatistics",
+        "sla": "gasStatistics"
+      },
+      "links": [
+        {
+          "name": "P.2145-0",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.2145-0-202208-I!!PDF-E.pdf"
+        }
+      ]
     },
     {
       "id": "ITU-R P.834-9",
@@ -400,7 +2001,13 @@
       "report": {
         "lb": "ground",
         "sla": "always"
-      }
+      },
+      "links": [
+        {
+          "name": "P.834-9",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.834-9-201712-I!!PDF-E.pdf"
+        }
+      ]
     },
     {
       "id": "ITU-R P.1144-13",
@@ -427,7 +2034,13 @@
       "report": {
         "lb": "ground",
         "sla": "always"
-      }
+      },
+      "links": [
+        {
+          "name": "P.1144-13",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.1144-13-202511-I!!PDF-E.pdf"
+        }
+      ]
     },
     {
       "id": "ITU-R P.2041-1",
@@ -437,21 +2050,28 @@
       "current": true,
       "group": "prop",
       "title": {
-        "zh": "机载平台与空间、机载平台与地面之间链路的路径衰减预测",
-        "en": "Prediction of path attenuation on links between an airborne platform and Space and between an airborne platform and the surface of the Earth"
+        "zh": "机载终端与空间、机载终端与地面之间链路的路径衰减预测",
+        "en": "Prediction of path attenuation on links between an airborne terminal and Space and between an airborne terminal and the surface of the Earth"
       },
       "clauses": [
         {
-          "ref": "§4.2",
-          "zh": "气体：氧气按离地高度 e^(−h/h_o) 折减、水汽取机高处 V(p)",
-          "en": "gases: oxygen reduced by e^(−h/h_o) with height above ground, water vapour V(p) taken at the aircraft height",
-          "valex": null,
-          "valexNote": "ValEx 无此表；离地高度为 0 时与 P.676-13 附件 2 统计法逐位相同"
+          "guideOnly": true,
+          "ref": "平台判据",
+          "refEn": "Platform criterion",
+          "zh": "星地链路预算与大气传播分析中，非空间终端海拔 ≥ 9 km，或海拔在 0.5–9 km 之间且高出地形超过 1 km",
+          "en": "Earth–space budgets and atmospheric propagation analysis, excluding space terminals, at altitudes ≥ 9 km or between 0.5 and 9 km with terrain clearance > 1 km",
+          "valex": null
         },
         {
           "ref": "§4.3",
-          "zh": "云：雨高至 6 km 之间线性削减柱液态水",
+          "zh": "高空终端的柱液态水含量在雨高与 6 km 之间线性递减",
           "en": "clouds: columnar liquid water reduced linearly between the rain height and 6 km",
+          "valex": null
+        },
+        {
+          "ref": "§4.4",
+          "zh": "雨衰按终端海拔计算，达到雨高时取零",
+          "en": "rain path starts at terminal altitude, with zero rain loss at or above rain height",
           "valex": null
         },
         {
@@ -459,13 +2079,29 @@
           "zh": "闪烁：终端高于雨高时忽略",
           "en": "scintillation: neglected for terminals above the rain height",
           "valex": null
+        },
+        {
+          "guideOnly": true,
+          "ref": "低仰角云衰减",
+          "refEn": "Low-elevation cloud loss",
+          "zh": "仰角低于 5° 时，P.840 的工程扩展借用 §4.3 云层边界估算球壳路径长度",
+          "en": "below 5°, the platform extends P.840 using the cloud boundaries in §4.3 to estimate path length through a spherical shell",
+          "valex": null
         }
       ],
       "dataVersion": null,
       "valex": null,
       "report": {
-        "lb": "airborne"
-      }
+        "lb": "airborne",
+        "sla": "airborne"
+      },
+      "links": [
+        {
+          "name": "P.2041-1",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.2041-1-202609-I!!PDF-E.pdf#page=8"
+        }
+      ],
+      "keywords": "高空终端 机载"
     },
     {
       "id": "RR Art.21 Table 21-4 (RR 2024)",
@@ -495,7 +2131,13 @@
       "valex": null,
       "report": {
         "lb": "pfd"
-      }
+      },
+      "links": [
+        {
+          "name": "RR Vol. 1",
+          "url": "https://search.itu.int/history/HistoryDigitalCollectionDocLibrary/1.49.48.en.101.pdf#page=298"
+        }
+      ]
     },
     {
       "id": "RR Nos. 5.3–5.9 (RR 2024)",
@@ -524,7 +2166,13 @@
       "valex": null,
       "report": {
         "lb": "pfd"
-      }
+      },
+      "links": [
+        {
+          "name": "RR Vol. 1",
+          "url": "https://search.itu.int/history/HistoryDigitalCollectionDocLibrary/1.49.48.en.101.pdf#page=47"
+        }
+      ]
     },
     {
       "id": "SGP4 / SDP4 (Hoots & Roehrich, Spacetrack Report No. 3)",
@@ -549,18 +2197,24 @@
       "valex": null,
       "report": {
         "lb": "orbit"
-      }
+      },
+      "links": [
+        {
+          "name": "Spacetrack No. 3",
+          "url": "https://celestrak.org/NORAD/documentation/spacetrk.pdf#page=13"
+        }
+      ]
     },
     {
       "id": "CCSDS 502.0-B-3",
       "doc": "CCSDS 502.0",
       "version": "B-3",
-      "date": "",
+      "date": "04/2023",
       "current": true,
       "group": "orbit",
       "title": {
-        "zh": "轨道数据报文（OMM）",
-        "en": "Orbit Data Messages (Orbit Mean-Elements Message)"
+        "zh": "轨道数据报文（OMM / OEM）",
+        "en": "Orbit Data Messages (OMM / OEM)"
       },
       "clauses": [
         {
@@ -574,7 +2228,13 @@
       "valex": null,
       "report": {
         "lb": "orbit"
-      }
+      },
+      "links": [
+        {
+          "name": "502.0-B-3",
+          "url": "https://ccsds.org/Pubs/502x0b3e1.pdf#page=30"
+        }
+      ]
     },
     {
       "id": "WGS 84 (NIMA TR8350.2)",
@@ -599,7 +2259,13 @@
       "valex": null,
       "report": {
         "lb": "orbit"
-      }
+      },
+      "links": [
+        {
+          "name": "NIMA TR 8350.2",
+          "url": "https://geodesy.unr.edu/hanspeterplag/library/geodesy/wgs84fin.pdf#page=38"
+        }
+      ]
     },
     {
       "id": "ETSI EN 302 307-1 V1.4.1 (2014-11)",
@@ -631,7 +2297,13 @@
       "sla": {
         "zh": "准无误码（QEF）定义：TS 包差错率 PER < 10⁻⁷（DVB-S2 门限的判据）",
         "en": "Quasi-error-free (QEF) definition: transport-stream PER < 10⁻⁷ (criterion of the DVB-S2 thresholds)"
-      }
+      },
+      "links": [
+        {
+          "name": "EN 302 307-1",
+          "url": "https://www.etsi.org/deliver/etsi_en/302300_302399/30230701/01.04.01_60/en_30230701v010401p.pdf#page=36"
+        }
+      ]
     },
     {
       "id": "ETSI EN 302 307-2 V1.4.1 (2024-08)",
@@ -663,7 +2335,13 @@
       "sla": {
         "zh": "准无误码（QEF）定义：FER = 10⁻⁵（DVB-S2X 门限的判据）与 FECFRAME 长度",
         "en": "Quasi-error-free (QEF) definition: FER = 10⁻⁵ (criterion of the DVB-S2X thresholds) and FECFRAME lengths"
-      }
+      },
+      "links": [
+        {
+          "name": "EN 302 307-2",
+          "url": "https://www.etsi.org/deliver/etsi_en/302300_302399/30230702/01.04.01_60/en_30230702v010401p.pdf#page=53"
+        }
+      ]
     },
     {
       "id": "ETSI EN 301 545-2 V1.5.1 (2026-04)",
@@ -690,7 +2368,13 @@
       "valex": null,
       "report": {
         "lb": "rcs2"
-      }
+      },
+      "links": [
+        {
+          "name": "EN 301 545-2",
+          "url": "https://www.etsi.org/deliver/etsi_en/301500_301599/30154502/01.05.01_60/en_30154502v010501p.pdf#page=240"
+        }
+      ]
     },
     {
       "id": "ETSI EN 300 421 V1.1.2 (1997-08)",
@@ -706,15 +2390,21 @@
       "clauses": [
         {
           "ref": "",
-          "zh": "DVB-S 预设表的门限 Eb/N₀",
-          "en": "threshold Eb/N₀ of the DVB-S preset table",
+          "zh": "DVB-S 的 QPSK 信道编码与调制参考。预设门限未经逐值核验",
+          "en": "QPSK coding and modulation for DVB-S. Preset thresholds have not been verified individually",
           "valex": null,
           "valexNote": "未核实：门限未与原文逐值核对（8PSK / 16QAM 档也不出自本标准），故不进报告参考文献"
         }
       ],
       "dataVersion": null,
       "valex": null,
-      "report": {}
+      "report": {},
+      "links": [
+        {
+          "name": "EN 300 421",
+          "url": "https://www.etsi.org/deliver/etsi_en/300400_300499/300421/01.01.02_60/en_300421v010102p.pdf"
+        }
+      ]
     },
     {
       "id": "3GPP TS 38.101-5 / TR 38.821",
@@ -739,12 +2429,22 @@
       "valex": null,
       "report": {
         "lb": "nr"
-      }
+      },
+      "links": [
+        {
+          "name": "TS 38.101-5 V19.5.0",
+          "url": "https://www.etsi.org/deliver/etsi_ts/138100_138199/13810105/19.05.00_60/ts_13810105v190500p.pdf"
+        },
+        {
+          "name": "TR 38.821 V16.2.0",
+          "url": "https://www.3gpp.org/ftp/Specs/archive/38_series/38.821/"
+        }
+      ]
     },
     {
       "id": "3GPP TS 38.214",
       "doc": "3GPP TS 38.214",
-      "version": "V17.0.0",
+      "version": "V17.4.0",
       "date": "",
       "current": true,
       "group": "air",
@@ -764,7 +2464,13 @@
       "valex": null,
       "report": {
         "lb": "nr"
-      }
+      },
+      "links": [
+        {
+          "name": "TS 38.214 V17.4.0",
+          "url": "https://www.etsi.org/deliver/etsi_ts/138200_138299/138214/17.04.00_60/ts_138214v170400p.pdf"
+        }
+      ]
     },
     {
       "id": "3GPP TS 38.215",
@@ -789,7 +2495,13 @@
       "valex": null,
       "report": {
         "lb": "nr"
-      }
+      },
+      "links": [
+        {
+          "name": "TS 38.215 V16.2.0",
+          "url": "https://www.etsi.org/deliver/etsi_ts/138200_138299/138215/16.02.00_60/ts_138215v160200p.pdf"
+        }
+      ]
     },
     {
       "id": "3GPP TS 38.306",
@@ -814,7 +2526,13 @@
       "valex": null,
       "report": {
         "lb": "nr"
-      }
+      },
+      "links": [
+        {
+          "name": "TS 38.306 V17.4.0",
+          "url": "https://www.etsi.org/deliver/etsi_ts/138300_138399/138306/17.04.00_60/ts_138306v170400p.pdf"
+        }
+      ]
     },
     {
       "id": "Méndez-Monsanto et al., VTC2024-Fall",
@@ -824,14 +2542,15 @@
       "current": true,
       "group": "air",
       "title": {
-        "zh": "NR-NTN 链路级性能评估",
-        "en": "Link-level performance evaluation for NR-NTN"
+        "zh": "最优量化下 5G NR 各调制编码方案的 AWGN 误块率与信噪比曲线",
+        "en": "BLER-SNR Curves for 5G NR MCS under AWGN Channel with Optimum Quantization"
       },
       "clauses": [
         {
-          "ref": "",
-          "zh": "NR 五张 MCS 表的解调门限锚点",
-          "en": "Demodulation threshold anchors for the five NR MCS tables",
+          "ref": "表 II",
+          "refEn": "Table II",
+          "zh": "NR 解调门限拟合参考点（AWGN）",
+          "en": "reference points for fitting NR demodulation thresholds in AWGN",
           "valex": null
         }
       ],
@@ -839,7 +2558,13 @@
       "valex": null,
       "report": {
         "lb": "nr"
-      }
+      },
+      "links": [
+        {
+          "name": "VTC2024-Fall",
+          "url": "https://yo-ran.org/wp-content/uploads/2024/09/BLER-SNR-Curves-for-5G-NR-MCS-under-AWGN-Channel-with-Optimum-Quantization-VTC_Paper.pdf#page=6"
+        }
+      ]
     },
     {
       "id": "3GPP TS 36.213 / TR 36.763",
@@ -864,7 +2589,17 @@
       "valex": null,
       "report": {
         "lb": "nbiot"
-      }
+      },
+      "links": [
+        {
+          "name": "TS 36.213 V17.4.0",
+          "url": "https://www.etsi.org/deliver/etsi_ts/136200_136299/136213/17.04.00_60/ts_136213v170400p.pdf"
+        },
+        {
+          "name": "TR 36.763 V17.0.0",
+          "url": "https://www.3gpp.org/ftp/Specs/archive/36_series/36.763/"
+        }
+      ]
     },
     {
       "id": "3GPP TS 36.102",
@@ -889,7 +2624,13 @@
       "valex": null,
       "report": {
         "lb": "nbiot"
-      }
+      },
+      "links": [
+        {
+          "name": "TS 36.102 V18.11.0",
+          "url": "https://www.etsi.org/deliver/etsi_ts/136100_136199/136102/18.11.00_60/ts_136102v181100p.pdf"
+        }
+      ]
     },
     {
       "id": "3GPP TS 36.211",
@@ -914,7 +2655,13 @@
       "valex": null,
       "report": {
         "lb": "nbiot"
-      }
+      },
+      "links": [
+        {
+          "name": "TS 36.211 V14.2.0",
+          "url": "https://www.etsi.org/deliver/etsi_ts/136200_136299/136211/14.02.00_60/ts_136211v140200p.pdf"
+        }
+      ]
     },
     {
       "id": "Kodheli et al., AdHoc-Now 2019",
@@ -939,7 +2686,13 @@
       "valex": null,
       "report": {
         "lb": "nbiot"
-      }
+      },
+      "links": [
+        {
+          "name": "AdHoc-Now 2019",
+          "url": "https://orbilu.uni.lu/bitstream/10993/40028/1/AdHocNow2019_final.pdf#page=11"
+        }
+      ]
     },
     {
       "id": "3GPP TS 38.211 / TS 38.214",
@@ -964,7 +2717,18 @@
       "valex": null,
       "report": {
         "sla": "ntn"
-      }
+      },
+      "links": [
+        {
+          "name": "TS 38.211 V17.4.0",
+          "url": "https://www.etsi.org/deliver/etsi_ts/138200_138299/138211/17.04.00_60/ts_138211v170400p.pdf"
+        },
+        {
+          "name": "TS 38.214 V17.4.0",
+          "url": "https://www.etsi.org/deliver/etsi_ts/138200_138299/138214/17.04.00_60/ts_138214v170400p.pdf"
+        }
+      ],
+      "keywords": "5G NR 物理层"
     },
     {
       "id": "3GPP TS 36.211 (NB-IoT)",
@@ -990,7 +2754,14 @@
       "valex": null,
       "report": {
         "sla": "ntn"
-      }
+      },
+      "links": [
+        {
+          "name": "TS 36.211 V14.2.0",
+          "url": "https://www.etsi.org/deliver/etsi_ts/136200_136299/136211/14.02.00_60/ts_136211v140200p.pdf"
+        }
+      ],
+      "guide": false
     },
     {
       "id": "ITU-R P.841-7",
@@ -1020,7 +2791,13 @@
       "sla": {
         "zh": "平均年与平均最坏月超越概率换算",
         "en": "Conversion between average annual and average worst-month exceedance probabilities"
-      }
+      },
+      "links": [
+        {
+          "name": "P.841-7",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.841-7-202208-I!!PDF-E.pdf"
+        }
+      ]
     },
     {
       "id": "ITU-R S.579-6",
@@ -1036,8 +2813,8 @@
       "clauses": [
         {
           "ref": "",
-          "zh": "可用度指标的口径基准",
-          "en": "reference convention for the availability objective",
+          "zh": "15 GHz 以下固定卫星业务的可用度指标的口径基准",
+          "en": "Reference convention for the availability objective for the fixed-satellite service below 15 GHz",
           "valex": null
         }
       ],
@@ -1047,9 +2824,15 @@
         "sla": "always"
       },
       "sla": {
-        "zh": "可用度指标的口径基准",
-        "en": "Reference convention for the availability objective"
-      }
+        "zh": "15 GHz 以下固定卫星业务的可用度指标的口径基准",
+        "en": "Reference convention for the availability objective for the fixed-satellite service below 15 GHz"
+      },
+      "links": [
+        {
+          "name": "S.579-6",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/s/R-REC-S.579-6-200504-I!!PDF-E.pdf"
+        }
+      ]
     },
     {
       "id": "ITU-R S.1062-4",
@@ -1065,8 +2848,8 @@
       "clauses": [
         {
           "ref": "",
-          "zh": "误码与差错性能指标的口径基准",
-          "en": "reference convention for the error performance objectives",
+          "zh": "15 GHz 以下固定卫星业务的误码与差错性能指标的口径基准",
+          "en": "Reference convention for the error performance objectives for the fixed-satellite service below 15 GHz",
           "valex": null
         }
       ],
@@ -1076,9 +2859,15 @@
         "sla": "always"
       },
       "sla": {
-        "zh": "误码与差错性能指标的口径基准",
-        "en": "Reference convention for the error performance objectives"
-      }
+        "zh": "15 GHz 以下固定卫星业务的误码与差错性能指标的口径基准",
+        "en": "Reference convention for the error performance objectives for the fixed-satellite service below 15 GHz"
+      },
+      "links": [
+        {
+          "name": "S.1062-4",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/s/R-REC-S.1062-4-200701-I!!PDF-E.pdf"
+        }
+      ]
     },
     {
       "id": "ITU-R P.453-14",
@@ -1111,7 +2900,13 @@
       "report": {
         "lb": "ground",
         "sla": "always"
-      }
+      },
+      "links": [
+        {
+          "name": "P.453-14",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.453-14-201908-I!!PDF-E.pdf"
+        }
+      ]
     },
     {
       "id": "ITU-R P.372-16",
@@ -1163,7 +2958,13 @@
       "report": {
         "lb": "ground",
         "sla": "always"
-      }
+      },
+      "links": [
+        {
+          "name": "P.1511-3",
+          "url": "https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.1511-3-202408-I!!PDF-E.pdf"
+        }
+      ]
     },
     {
       "id": "ITU-R P.531-16",

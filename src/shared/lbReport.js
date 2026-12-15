@@ -15,7 +15,7 @@
 // 只有数值、单位与出处。报告要说的话由读者从数字里读，不由软件替他下结论。
 
 // 参考文献只从标准台账（packages/core/data/standards.json）出，见 methodology ② 与 shared/stdLedger.js
-import { reportRefGroups } from './stdLedger.js'
+import { lbConditions, reportRefGroups } from './stdLedger.js'
 
 // —— 报告元信息（导出对话框填写，按窗口记住上次输入）——
 // 字段只留《技术文档标准模板》封面上真有栏位的那五项：名称 / 编号 / 密级 / 编制单位 / 日期。
@@ -82,13 +82,13 @@ export function schemeOf(orbitType, regenMode) {
 export const schemeName = (scheme, lang) => (lang === 'en' ? scheme.labelEn : scheme.label)
 export const schemeSub = (scheme, lang) => (lang === 'en' ? scheme.subLabelEn : scheme.subLabel)
 
-// 预算、SLA、容量报告共用同一前缀。保留原调用签名，自动标题不再取频段。
+// 预算、SLA、容量报告共用同一前缀。
 export function reportSubject(satName, lang) {
   const sat = String(satName || '').trim()
-  return (sat ? sat + ' ' : '') + (lang === 'en' ? 'Satellite ' : '卫星')
+  return (sat && !/^(卫星|Satellite)$/i.test(sat) ? sat + ' ' : '') + (lang === 'en' ? 'Satellite ' : '卫星')
 }
 
-export function reportTitle(satName, _band, lang, orbitType) {
+export function reportTitle(satName, lang, orbitType) {
   if (orbitType === 'E2E') return lang === 'en' ? 'End-to-End Link Budget Report' : '端到端链路预算报告'
   return reportSubject(satName, lang) + (lang === 'en' ? 'Link Budget Report' : '链路预算报告')
 }
@@ -97,11 +97,11 @@ export function reportTitle(satName, _band, lang, orbitType) {
 // logo：{ dataUrl, w, h } —— 用户上传的台标，贴在三份文件的右上角。矢量图（SVG）在上传时
 // 就已在渲染端栅格化成 PNG（Excel 与 Word 的图都只吃位图），故这里一律是 PNG 的 data URL。
 // ★ 编制单位一律留空由用户填——软件不替任何人预设单位名。
-export function defaultDocInfo(scheme, satName, lang, band) {
+export function defaultDocInfo(scheme, satName, lang) {
   const d = new Date()
   const p = (n) => String(n).padStart(2, '0')
   return {
-    title: reportTitle(satName, band, lang, scheme && scheme.orbitType),
+    title: reportTitle(satName, lang, scheme && scheme.orbitType),
     docNo: '', classification: '', org: '',
     date: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`,
     logo: null
@@ -109,43 +109,34 @@ export function defaultDocInfo(scheme, satName, lang, band) {
 }
 
 // —— 报告名称的「钉住」（导出对话框按窗口存一份；全报告与 SLA 报告各存各的，规则相同）——
-// 旧版用含频段的标题作存储键。沿用键以保留同星不同频段分别设置的手动标题。
-export function reportTitlePinKey(autoTitle, satName, band, lang) {
-  const bd = String(band || '').trim()
-  const prefix = reportSubject(satName, lang)
-  if (!bd || !autoTitle.startsWith(prefix)) return autoTitle
-  const sat = String(satName || '').trim()
-  const head = sat ? prefix : ''
-  const scope = lang === 'en' ? bd + '-Band ' : (sat ? ' ' : '') + bd + ' 频段'
-  return head + scope + autoTitle.slice(prefix.length)
-}
-
 // stored：本地存的 { title, titleDefault, pins }；老版本只存了一对 { title, titleDefault }，当作只钉了一条读进来。
 const TITLE_PIN_MAX = 32
 function titlePins(stored) {
   const pins = {}
   if (!stored || typeof stored !== 'object') return pins
-  if (stored.pins && typeof stored.pins === 'object') {
-    for (const k of Object.keys(stored.pins)) {
-      const v = stored.pins[k]
-      if (typeof v === 'string' && v.trim() && v.trim() !== k) pins[k] = v
-    }
-  } else if (typeof stored.title === 'string' && stored.title.trim() && stored.titleDefault && stored.title !== stored.titleDefault) {
-    pins[stored.titleDefault] = stored.title
+  const entries = stored.pins && typeof stored.pins === 'object' ? Object.entries(stored.pins)
+    : stored.titleDefault ? [[stored.titleDefault, stored.title]] : []
+  // 仅迁移旧版自动生成的存储键。相同卫星沿用最近一次手动标题，标题正文始终原样保留。
+  for (const [key, title] of entries) {
+    if (typeof key !== 'string' || typeof title !== 'string' || !title.trim() || title.trim() === key) continue
+    const name = key
+      .replace(/(^| 卫星 )[\w-]+(?: \/ [\w-]+)* 频段(?=链路预算报告$|容量汇总$|服务等级指标（SLA）$)/, (_, prefix) => prefix ? ' 卫星' : '卫星')
+      .replace(/(^| Satellite )[\w-]+(?: \/ [\w-]+)*-Band (?=Link Budget Report$|Capacity Summary$|Service Level Metrics \(SLA\)$)/, (_, prefix) => prefix || 'Satellite ')
+    pins[name.replace(/^(?:卫星|Satellite) (?=卫星|Satellite )/i, '')] = title
   }
   return pins
 }
 // 打开对话框时显示的名称：当前自动名名下钉过就用钉住的，否则就是自动名
-export function resolveReportTitle(stored, autoTitle, key = autoTitle) {
-  return titlePins(stored)[key] || autoTitle
+export function resolveReportTitle(stored, autoTitle) {
+  return titlePins(stored)[autoTitle] || autoTitle
 }
 // 存盘：这次的名称记到当前自动名名下（与自动名相同或留空＝没钉，删掉这一条），只留最近 TITLE_PIN_MAX 条。
 // title / titleDefault 两键照旧写——老版本读这份存档时行为与从前一样。
-export function pinReportTitle(stored, autoTitle, title, key = autoTitle) {
+export function pinReportTitle(stored, autoTitle, title) {
   const pins = titlePins(stored)
   const t = String(title == null ? '' : title)
-  delete pins[key]
-  if (t.trim() && t.trim() !== autoTitle) pins[key] = t
+  delete pins[autoTitle]
+  if (t.trim() && t.trim() !== autoTitle) pins[autoTitle] = t
   const keys = Object.keys(pins)
   for (let i = 0; i < keys.length - TITLE_PIN_MAX; i++) delete pins[keys[i]]
   return { title: t, titleDefault: autoTitle, pins }
@@ -164,7 +155,7 @@ export function pinReportTitle(stored, autoTitle, title, key = autoTitle) {
 const OP_KEYS = { paPowerW: 'powerW', opPowerW: 'powerW' }
 
 // 引擎应用默认值之后的快照才是报告的取值源。保留求解选项和引擎不消费的
-// 元信息；不要在报告里按 schema.def 再推一遍默认值（频段、极化等会影响它）。
+// 元信息；不要在报告里按 schema.def 再推一遍默认值（频率、极化等会影响它）。
 export function reportInputParams(params, effectiveInputs) {
   if (!effectiveInputs) return params
   return {
@@ -240,10 +231,6 @@ export function buildInputDigest(groups, params, lang) {
     if (!grp || grp.key === 'station') continue      // 地球站库随两端站块一起出
     const title = t(grp.title || '')
     const rows = digestRows(grp.fields, params, grp.key === 'downlink' ? 'rx' : 'tx', t)
-    // 工作频段由上下行中心频率确定，报告保留引擎实际使用的频段。
-    if (grp.key === 'sat' && params?.satParams?.frequencyBand && !grp.fields.some(f => f.key === 'frequencyBand')) {
-      rows.splice(1, 0, { label: t('工作频段'), value: params.satParams.frequencyBand, unit: '' })
-    }
     if (grp.key === 'uplink') push(grp.key, title, rows.concat(digestRows(bySide('tx'), params, 'tx', t)))
     else if (grp.key === 'downlink') push(grp.key, title, rows.concat(digestRows(bySide('rx'), params, 'rx', t)))
     else push(grp.key, title, rows)
@@ -311,7 +298,7 @@ export const LB_REPORT_EN = {
   '封面 / 目录 / 总报告为 A4 纵向，逐链路详情为 A4 横向': 'Cover / contents / master report in A4 portrait; per-link details in A4 landscape',
   '图表区已关闭（功能区「视图 → 图表」），本次导出没有图': 'The figure pane is hidden (View → Figures); this export will contain no figures',
   '逐条链路生成地理场图与链路视图（每条链路需重新执行一次网格扫描，链路较多时耗时增加）': 'Renders the geographic field and link view for every link (each re-runs a full grid sweep — slow with many links)',
-  '卫星': 'Satellite', '频段': 'Band', '体制': 'Scheme', '计算方式': 'Calculation Mode',
+  '卫星': 'Satellite', '体制': 'Scheme', '计算方式': 'Calculation Mode',
   '参数': 'Parameter', '数值': 'Value', '量纲': 'Dimension', '说明': 'Note',
   '计算失败': 'Calculation failed', '本条链路未计算成功，故无结果与图': 'This link did not compute successfully; no results or figures are available.',
   '图': 'Figure', '表': 'Table', '目标链路余量': 'Target link margin', '超发量': 'Overdrive',
@@ -330,7 +317,7 @@ export const LB_REPORT_EN = {
   '上行功率控制': 'Uplink power control', '上行功率补偿量': 'Uplink power compensation',
   '上行其他路径损耗': 'Other uplink path losses', '下行其他路径损耗': 'Other downlink path losses',
   '天线噪声温度模式': 'Antenna noise temperature mode', '天线噪声温度': 'Antenna noise temperature',
-  '接收机等效噪声温度': 'Equivalent receiver noise temperature', '卫星名称': 'Satellite Name', '工作频段': 'Frequency Band',
+  '接收机等效噪声温度': 'Equivalent receiver noise temperature', '卫星名称': 'Satellite Name',
   '上行中心频率': 'Uplink centre frequency', '上行极化方式': 'Uplink polarization',
   '下行中心频率': 'Downlink centre frequency', '下行极化方式': 'Downlink polarization',
   '卫星轨位经度': 'Satellite orbital longitude', '参考 SFD': 'Reference SFD', '参考 G/T': 'Reference G/T',
@@ -408,7 +395,7 @@ export const reportT = (lang) => (s) => translate(s, lang)
 // 只写引擎真正做了的事：没实现的不写、没核实的不写（宁可少一条，不可多一条错的）。
 // used = 本份报告各链路实际用到的载波体制与终端类型（usedStandards(links)，决定 ② 里列哪几份体制标准与 P.2041）；
 // 缺省按改前口径（DVB-S2/S2X 与 3GPP 两族照列，RCS2 与机载不列）。
-export function methodology(scheme, lang, used, rainTail = false) {
+export function methodology(scheme, lang, used, rainTail = false, sun = false) {
   const en = lang === 'en'
   const e2e = scheme.orbitType === 'E2E'
   // ★ ngso 只管「引擎是否走 §8 仰角统计 + SGP4 站星最差工况」——端到端不在其中：
@@ -419,8 +406,9 @@ export function methodology(scheme, lang, used, rainTail = false) {
   // 再生式按【报告里真出现的模块】取旗标：一份配置装了上行 + 星间时，几何一段要两种都说到
   const rmodes = regen ? (Array.isArray(scheme.regenModes) && scheme.regenModes.length ? scheme.regenModes : [scheme.regenMode]) : []
   const isl = regen && rmodes.some((m) => m === 'isl' || m === 'laser')
-  const laser = regen && rmodes.includes('laser')
-  const ground = !regen || rmodes.some((m) => m === 'uplink' || m === 'downlink')
+  const refContext = { orbitType: scheme.orbitType, regenModes: rmodes, used, rainTail, sun }
+  const { laser, ground } = lbConditions(refContext)
+  const s8 = ground && ngso && used?.s8 !== false
 
   // ① 计算链路与口径
   const basis = []
@@ -516,14 +504,14 @@ export function methodology(scheme, lang, used, rainTail = false) {
     put(['可用度与统计口径',
       '传播余量按年时间百分比统计：给定链路可用度对应的超越时间百分比即雨衰预测的输入。晴空工况不推算年停时，'
     + '系统可用度由两段联合给出。降雨率取 ITU-R P.837-8 的 0.01% 超越降雨率（可按站址自动取值或手工指定）。'
-    + (ngso ? '非地球静止卫星轨道链路采用长期统计模式时，按 ITU-R P.618-14 §8 将工作仰角区间分箱，'
+    + (s8 ? '非地球静止卫星轨道链路采用长期统计模式时，按 ITU-R P.618-14 §8 将工作仰角区间分箱，'
       + '雨衰与总大气衰减分别按可见时间加权。单星年度可用度计入可见时间占比，同站上下行取较低值。' : '')],
     ['Availability and statistical basis',
       'Propagation margins are stated as annual time percentages: the exceedance percentage corresponding to the required link '
     + 'availability is the input to the rain-attenuation prediction. Clear sky implies no annual estimate. System '
     + 'availability follows from the two hops jointly. Rain rate is the 0.01 % exceedance value of ITU-R P.837-8 (taken automatically '
     + 'from the site coordinates or entered manually).'
-    + (ngso ? ' For long-term non-GSO statistics, ITU-R P.618-14 §8 weights the exceedance probabilities of rain and total atmospheric '
+    + (s8 ? ' For long-term non-GSO statistics, ITU-R P.618-14 §8 weights the exceedance probabilities of rain and total atmospheric '
       + 'attenuation in each elevation interval by the fraction of operating time '
       + 'in that interval. Single-satellite service includes visibility and uses the lower availability for co-located paths.' : '')])
 
@@ -578,7 +566,7 @@ export function methodology(scheme, lang, used, rainTail = false) {
   //    轨道组只在 NGSO / 再生式 / 端到端；体制组按各链路载波的标准取
   //    （DVB-S2 → EN 302 307-1 V1.4.1、DVB-S2X → -2 V1.4.1、RCS2、NR / NB-IoT 各自那几份）；P.2041-1 只在有机载终端时。
   const G = (zh, e) => (en ? e : zh)
-  const refGroups = reportRefGroups({ orbitType: scheme.orbitType, regenModes: rmodes, used: used || null }, lang)
+  const refGroups = reportRefGroups(refContext, lang)
 
   // ③ 物理常数与基准
   const constants = [
@@ -616,7 +604,7 @@ export function labelBundle(lang) {
     title: t('名称'), docNo: t('编号'), org: t('编制单位'),
     classification: t('密级'),
     date: t('日期'), generated: t('生成时间'), appVersion: t('软件版本'),
-    scheme: t('体制'), satellite: t('卫星'), band: t('频段'), calcMode: t('计算方式'),
+    scheme: t('体制'), satellite: t('卫星'), calcMode: t('计算方式'),
     calcFailed: t('计算失败'), noResult: t('本条链路未计算成功，故无结果与图'),
     figure: t('图'), table: t('表'), continued: lang === 'en' ? '(continued)' : '（续）',
     // 三线表列头（与屏幕瀑布表同一套译法，见 shared/lbDocI18n.js）
@@ -671,22 +659,51 @@ export function carrierIdentity(forms, opts, lang) {
 //   载波：各链路 link.carrier.keys（端到端逐跳）；一条链路都没带键 → 载波未知，体制一族按改前口径照列。
 //   DVB-S2X 正常帧表里的 S2 遗留档门限出自 EN 302 307-1 表 13，故 S2X 正常帧连带列 -1。
 // 历史记录仅根据明确的终端类型标识，禁止由海拔、离地高度推断终端类型。
-const isAirborneOne = (d) => !!d && String(d.terminalTypeResult || '').toLowerCase() === 'airborne'
-const isAirborne = (d) => isAirborneOne(d) || (!!d && Array.isArray(d.hops) && d.hops.some(isAirborneOne))
+const isAirborneOne = (d) => !!d && (d.uplinkAirborne === true || d.downlinkAirborne === true ||
+  d.propagation?.airborne === true || String(d.terminalTypeResult || '').toLowerCase() === 'airborne')
+export function propagationUsage(paths) {
+  const hops = paths.flatMap(d => d.hops || [])
+  const flags = {
+    airborne: paths.some(isAirborneOne) || hops.some(isAirborneOne),
+    rainTail: paths.some(d => d.uplinkRainExtrapolated || d.downlinkRainExtrapolated) ||
+      hops.some(h => h.propagation?.extrapolated)
+  }
+  const gas = paths.flatMap(d => [d.uplinkGasMethod, d.downlinkGasMethod])
+    .concat(hops.map(h => h.propagation?.gasMethod)).filter(m => m && m !== 'space')
+  if (gas.length) {
+    // 低仰角气柱法同时用分层参考廓线和 5° 处的站点统计量。
+    flags.gasLayered = gas.some(m => m === 'annex1-layered' || m === 'annex1-column')
+    flags.gasStatistics = gas.some(m => m === 'annex2-stat' || m === 'annex1-column')
+  }
+  if (hops.length) {
+    flags.laser = hops.some(h => h.type === 'laser')
+    flags.spaceOnly = hops.every(h => h.type === 'isl' || h.type === 'laser')
+  }
+  if (paths.some(d => 'uplinkS8' in d || 'downlinkS8' in d)) {
+    flags.s8 = paths.some(d => d.uplinkS8?.applied || d.downlinkS8?.applied)
+  }
+  return flags
+}
 export function usedStandards(links) {
-  const list = Array.isArray(links) ? links : []
-  const airborne = list.some((l) => l && isAirborne(l.data))
+  const list = Array.isArray(links) ? links.filter(l => l && l.ok !== false) : []
+  const flags = propagationUsage(list.map(l => l.data).filter(Boolean))
   const keys = []
   let known = false
   for (const l of list) {
     const k = l && l.carrier && Array.isArray(l.carrier.keys) ? l.carrier.keys : null
-    if (k) { known = true; keys.push(...k.map(String)) }
+    if (k) {
+      known = true
+      if (l.regenMode !== 'laser' && l.data?.linkType !== 'laser') {
+        keys.push(...k.filter((_, i) => !l.data?.segments?.[i]?.laser).map(String))
+      }
+    }
   }
-  if (!known) return airborne ? { dvbS2: true, dvbS2x: true, rcs2: false, nr: true, nbiot: true, airborne } : null
+  if (!known && !flags.airborne && !flags.rainTail && flags.laser === undefined &&
+      flags.s8 === undefined && flags.gasLayered === undefined) return null
   const has = (re) => keys.some((k) => re.test(k))
   return {
     dvbS2: has(/^DVB-S2X?$/), dvbS2x: has(/^DVB-S2X/), rcs2: has(/^DVB-RCS2$/),
-    nr: has(/^3GPP NR-NTN/), nbiot: has(/^3GPP NB-IoT NTN/), airborne
+    nr: has(/^3GPP NR-NTN/), nbiot: has(/^3GPP NB-IoT NTN/), ...flags
   }
 }
 
@@ -696,9 +713,10 @@ export function usedStandards(links) {
 export function buildReportModel(o) {
   const {
     lang = 'zh', orbitType = 'GEO', regenMode = 'uplink',
-    doc = {}, links = [], calc = {}, appVersion = '', satelliteName = '', frequencyBand = '',
+    doc = {}, links = [], calc, appVersion = '', satelliteName = calc?.satelliteName || '',
     adaptUnits = false, slaParams = null, sections = null, capacity = null
   } = o || {}
+  const used = usedStandards(links)
   // 分节（再生式一份配置装了几个计算模块）：sections = [{ key, regenMode, title, short, count }]，
   // 各链路以 link.sec（节下标）归属；体制描述子按全部模块取（副标题并列、方法学按并集）。
   // 不分节的窗口（GSO / NGSO / 端到端 / 只有一个模块的再生式）照旧只传 regenMode。
@@ -727,14 +745,14 @@ export function buildReportModel(o) {
     adaptUnits: !!adaptUnits,
     scheme,
     t: labelBundle(lang),
-    doc: Object.assign({}, defaultDocInfo(scheme, satelliteName, lang, frequencyBand), doc, {
+    doc: Object.assign({}, defaultDocInfo(scheme, satelliteName, lang), doc, {
       appVersion,
       generatedAt: new Date().toISOString()
     }),
-    calc: Object.assign({ satelliteName, frequencyBand }, calc),
+    calc: { satelliteName, mode: calc?.mode || '' },
     links,
-    method: methodology(scheme, lang, usedStandards(links), links.some(l =>
-      l?.data?.uplinkRainExtrapolated || l?.data?.downlinkRainExtrapolated || l?.data?.hops?.some(h => h.propagation?.extrapolated)))
+    method: methodology(scheme, lang, used, used?.rainTail,
+      links.some(l => l?.sla?.rows?.some(r => r.key === 'sunOutage' || r.key === 'sunService')))
   }
 }
 

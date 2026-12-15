@@ -11,8 +11,8 @@
 // 每个字段 target：'sat'/'link' 只用于三窗的引擎入参分流，本窗口不走那条路——链描述子由
 // buildChain() 直接按语义组装（见文件末），故此处字段声明只管 UI 渲染与默认值。
 
-import { satelliteBand } from '../shared/lbSatBand.js'
 import { halfStr } from '../shared/num.js'   // 全角减号/数字归一到半角，避免负数被 parseFloat 吞掉
+import { stripRetiredNodeKeys } from '../shared/lbRetiredKeys.js'
 import { RE_KM } from '../shared/slantRange.js'
 import geometry from '../../packages/core/utils/stationGeometry.js'
 import { rateFactors } from '../shared/carrierRate.js'   // 调制因子/FEC/帧效率/扩频：与引擎同一套换算链
@@ -57,7 +57,7 @@ export const defaultCarrier = () => ({
 })
 
 // ============ 地球站库（一份配置 = 一种站型的收发射频参数）============
-// 一座站 = 一面天线：口径收发共用（side:'common'），效率按收发频段分设。
+// 一座站 = 一面天线：口径收发共用（side:'common'），效率按收发方向分设。
 // 频率 / 极化在链路段上（一条链每一段频率各异），干扰在卫星上——与平台既定归属一致。
 export const ES_FIELDS = [
   { key: 'antennaDiameter', label: '天线口径', tip: '收发共用天线的物理口径', side: 'common', unit: 'm', type: 'num', min: 0.1, max: 50, def: '9.0' },
@@ -361,7 +361,6 @@ export function buildChain(row, resolve) {
     const o = { link: h.link || 'rf' }
     if (t === 'up' || t === 'down') {
       for (const f of HOP_GS_FIELDS) o[f.key] = val(f, h[f.key])
-      if (t === 'down') nodes[i].frequencyBand = satelliteBand({ rxCenterFrequency: o.frequency })
     } else if (t === 'laser') {
       o.rangeKm = val({ type: 'num' }, h.rangeKm)
       o.laser = {}
@@ -414,7 +413,10 @@ export function serializeChainsState(chains, geoMode, slaParams) {
     })
   }
   if (slaParams) st.slaParams = slaParams
-  return JSON.parse(JSON.stringify(st))
+  // 节点与旧版行内覆盖中的退役属性都不进入新场景；不改动响应式源对象。
+  const state = JSON.parse(JSON.stringify(st))
+  for (const chain of state.chains) for (const node of chain.nodes) stripRetiredNodeKeys(node)
+  return state
 }
 
 // ============ 手动几何的派生建议值（纯闭式，渲染端就地算）============

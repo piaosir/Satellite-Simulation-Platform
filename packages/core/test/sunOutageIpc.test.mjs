@@ -20,6 +20,7 @@ delete process.env.SATSIM_SWPC_BUNDLE_DIR
 
 const handlers = new Map()
 let closedCalled = 0
+let toolContext
 const fakeElectron = {
   ipcMain: { handle: (ch, fn) => handlers.set(ch, fn), on: () => {}, removeHandler: () => {} },
   dialog: { showSaveDialog: async () => ({ canceled: true }) },
@@ -42,7 +43,9 @@ const { register } = require(ROOT + '/electron/ipc/register.js')
 register({
   core: () => core, storage: {}, report,
   coverage: {}, coverageGrd: {}, coverageGxt: {}, share: {}, grd: {},
-  openSunOutage: () => {}, confirmCloseSunOutage: () => { closedCalled++ },
+  openSunOutage: () => ({ webContents: {
+    isLoading: () => false, send: (ch, ctx) => { if (ch === 'tool:context') toolContext = ctx }
+  } }), confirmCloseSunOutage: () => { closedCalled++ },
   activation: { current: () => ({ active: true }), start: () => {} },
   perfWin: {}, freqPlan: {}, weather: {}, gfs: {}, updater: {}
 })
@@ -59,6 +62,14 @@ ok('注册了 sunoutage:exportIcs', handlers.has('sunoutage:exportIcs'))
 ok('注册了 suntool:confirmClose', handlers.has('suntool:confirmClose'))
 ok('注册了 sunoutage:solarFlux', handlers.has('sunoutage:solarFlux'))
 ok('注册了 sunoutage:solarFluxRefresh', handlers.has('sunoutage:solarFluxRefresh'))
+await call('tool:open', 'suntool', { sites: [
+  { name: 'A', lat: 31, lon: 121, diaM: 4.5, altM: 0 },
+  { name: 'B', lat: 30, lon: 120, diaM: -1, altM: Infinity }
+] })
+assert.deepEqual(toolContext.sites, [
+  { name: 'A', lat: 31, lon: 121, role: '', diaM: 4.5, altM: 0 },
+  { name: 'B', lat: 30, lon: 120, role: '' }
+])
 
 const BASE = { lat: 39.9042, lon: 116.4074, satLon: 130.5, diameter: 2.4, band: 'Ku', customFreq: 12.5, sysTemp: 150, year: 2026, degThreshold: 1 }
 
@@ -106,7 +117,34 @@ const BASE = { lat: 39.9042, lon: 116.4074, satLon: 130.5, diameter: 2.4, band: 
 {
   const out = await call('sunoutage:computeBatch', [{ ...BASE, criterion: 'geometric', seasons: ['autumnal'] }])
   const r = out[0].autumnal
-  ok('③ 纯几何档过 IPC', r.error === false && r.thresholdAngle === r.beamWidth && r.model.thresholdAngleSource === 'beamwidth')
+  ok('③ 纯几何档过 IPC', r.error === false && r.beamWidth === 0.7 && r.thresholdAngle === 0.59 &&
+    r.model.thresholdAngleSource === 'itu-s1525-1-annex2')
+  const solarFlux = require(ROOT + '/electron/services/solarFlux.js')
+  const { snapshot, refresh } = solarFlux
+  let reads = 0, updates = 0
+  solarFlux.snapshot = () => { reads++; return snapshot() }
+  solarFlux.refresh = async () => { updates++ }
+  try {
+    const p = { ...BASE, criterion: 'geometric', includeRadio: false, seasons: ['autumnal'] }
+    const windows = x => x.dailyResults.map(d => [d.startMs, d.peakMs, d.endMs])
+    for (const first of [true, false]) {
+      const [result] = await call('sunoutage:computeBatch', [p], { batchId: 'geometry', first, last: !first })
+      const g = result.autumnal
+      assert.deepEqual(windows(g), windows(r))
+      assert.equal(g.thresholdAngle, 0.59)
+      assert.equal(g.model.thresholdAngleSource, 'itu-s1525-1-annex2')
+      for (const key of ['sysTemp', 'solarTemp', 'degThreshold', 'f107']) assert.ok(!(key in g.model))
+      assert.ok(g.dailyResults.every(d => !('peakCNdeg' in d || 'intensity' in d || 'f107' in d)))
+    }
+    assert.deepEqual([reads, updates], [0, 0])
+    const [geom, link] = await call('sunoutage:computeBatch', [p, BASE])
+    assert.deepEqual(windows(geom.autumnal), windows(r))
+    assert.ok(Number.isFinite(link.autumnal.model.f107))
+    assert.deepEqual([reads, updates], [1, 1])
+    ok('③ 独立时间表不读取或刷新射电流量，混合批次仍按需取数', true)
+  } finally {
+    Object.assign(solarFlux, { snapshot, refresh })
+  }
 }
 
 // ④ 结果过结构化克隆（IPC 的硬约束）

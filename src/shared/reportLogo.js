@@ -61,7 +61,7 @@ export async function fileToPng(file) {
   }
 }
 
-// 同一条路，入口换成一个 URL（用于「用平台标志」：src/assets/logo.png 由打包器给出带哈希的 URL）。
+// 同一条路，入口换成一个 URL（用于「用平台标志」：由打包器给出带哈希的 URL）。
 // 走 fetch → Blob → fileToPng 而不是另写一遍 canvas：缩放、最长边上限、toDataURL 的口径必须与
 // 用户自己选图那条完全一致，否则同一枚标志从两个入口进来会得到两种像素尺寸。
 export async function urlToPng(url, name) {

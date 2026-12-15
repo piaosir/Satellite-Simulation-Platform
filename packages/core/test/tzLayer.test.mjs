@@ -431,7 +431,7 @@ for (const d of DETAILS) {
 // ==================== ⑨ 源码级不变量 ====================
 {
   const page = SRC('src/pages/ConstellationMap3D.vue')
-  const app = SRC('src/App.vue')
+  const app = SRC('src/App.vue').replaceAll('\r\n', '\n')
   const s0 = page.indexOf('data-sec="view-tz"'), s1 = page.indexOf('class="sview"', s0)
   const sec = s0 >= 0 && s1 > s0 ? page.slice(s0, s1) : ''
   ok('⑨ 视图菜单及工具栏时区紧随卫星图，地图设置无重复入口', !page.includes('geo-tz') && /label: '卫星图'.*\n.*label: '时区'/.test(app) && /tip: '卫星图'.*\n.*tip: '时区'/.test(app))

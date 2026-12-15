@@ -124,4 +124,46 @@ for (const path of ['linkbudget/StationGrid.vue', 'ngso/StationGrid.vue']) {
   await app.confirmDelete()
 }
 
-console.log('lbLibraryRefs: 四窗默认站型及引用删除守卫通过')
+// 端到端：同名项按引用联动，重选时列表、编辑器和检查器仍须各自定位。
+{
+  const sel = {}, libTab = {}, selEsId = {}, selSatId = {}, showLibrary = { value: true }
+  const nodes = [{ kind: 'es', esId: 'es8' }, { kind: 'regen', satId: 's8' }, { kind: 'es', esId: 'gone' }]
+  const list = { scrollTop: 10, clientHeight: 60, querySelector: () => ({ offsetTop: 120, offsetHeight: 20 }) }
+  const editor = { scrollTop: 70 }, inspector = { scrollTop: 90 }
+  const library = extract('components/LbLibrary.vue', ['revealSelected'], {
+    listEl: { value: list }, editorEl: { value: editor }
+  })
+  const { onSelect, toggleLibrary } = extract('e2e/E2eLinkBudgetApp.vue',
+    ['resolveEs', 'resolveSat', 'editInLibrary', 'followLibrary', 'toggleLibrary', 'onSelect'], {
+      esConfigs: [{ id: 'es5' }, { id: 'es8' }], satConfigs: [{ id: 's5', name: '甲星' }, { id: 's8', name: '甲星' }],
+      sel, libTab, selEsId, selSatId, showLibrary, cur: { value: { nodes } }, library: { value: library },
+      inspector: { value: inspector }, carrierSection: { value: { offsetTop: 210 } }, nextTick: (fn) => fn(),
+      toggleSide: () => { showLibrary.value = !showLibrary.value }
+    })
+  onSelect({ type: 'node', index: 1 })
+  assert.deepEqual([libTab.value, selSatId.value, inspector.scrollTop], ['sat', 's8', 0])
+  inspector.scrollTop = 150
+  onSelect({ type: 'node', index: 1 })
+  assert.deepEqual([list.scrollTop, editor.scrollTop, inspector.scrollTop], [80, 0, 0], '重选同一节点')
+  onSelect({ type: 'hop', index: 0 })
+  assert.deepEqual([sel.type, libTab.value, selEsId.value], ['hop', 'station', 'es8'], '段取发端资源')
+
+  const strip = readFileSync(new URL('../../../src/e2e/ChainStrip.vue', import.meta.url), 'utf8')
+  const box = { scrollTop: 32, scrollLeft: 0, clientWidth: 180, querySelector: () => ({ offsetLeft: 200, offsetWidth: 120 }) }
+  const { selectPart } = extract('e2e/ChainStrip.vue', ['selectPart', 'revealSelection'], {
+    props: { sel }, strip: { value: box }, emit: (event, target) => { assert.equal(event, 'select'); onSelect(target) }
+  })
+  const clickBand = new Function('sg', 'selectPart', strip.match(/class="cs-band"[^>]*@click="([^"]+)"/)[1])
+  clickBand(e2e.segmentsOf(nodes)[1], selectPart)
+  assert.deepEqual([sel.type, sel.index, libTab.value, inspector.scrollTop], ['node', 1, 'sat', 210], '第二跳定位起点调制')
+  clickBand(e2e.segmentsOf(nodes)[1], selectPart)
+  assert.deepEqual([box.scrollLeft, box.scrollTop], [140, 32], '链路条仅横向滚动')
+  toggleLibrary()
+  onSelect({ type: 'node', index: 2 })
+  assert.deepEqual([showLibrary.value, libTab.value, sel.index, inspector.scrollTop], [false, 'sat', 2, 0])
+  toggleLibrary()
+  assert.deepEqual([libTab.value, selEsId.value, nodes[2].esId], ['station', 'es5', 'gone'], '重开跟随当前节点，悬空引用只回退显示')
+
+}
+
+console.log('lbLibraryRefs: 四窗默认站型、引用删除守卫及端到端联动通过')

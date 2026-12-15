@@ -2,6 +2,7 @@
 const { Document, Packer } = require('docx')
 const { paragraphStyles, characterStyles, defaultStyles, P, docTable, logoHeader, pageFooter, sectPage } = require('./reportContractDocx')
 const { buildCompactReport } = require('./reportCompact')
+const { wordReferences, referenceRows } = require('./references')
 
 async function buildSlaDocx(model) {
   const brief = buildCompactReport({ ...model, kind: 'sla' }), doc = model.doc || {}
@@ -15,6 +16,7 @@ async function buildSlaDocx(model) {
     children.push(docTable(table.head, table.rows, { widths: table.widths, align: table.align, keyRows: table.groupRows, groupRows: table.groupRows }))
   })
   for (const note of brief.notes) children.push(P(note, 'RptNote', { spacing: { before: 60, after: 0, line: 240 } }))
+  children.push(...wordReferences(referenceRows(model), model.lang === 'en', true))
   return Packer.toBuffer(new Document({
     creator: doc.org || '', title: brief.title, description: model.schemeText || '',
     styles: {

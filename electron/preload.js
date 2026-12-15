@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer, webUtils } = require('electron')
+const { contextBridge, ipcRenderer, webFrame, webUtils } = require('electron')
 
 // ── 星侧太阳侵入的渲染端半截（api.sunOutage.satIntrusion）──
 // ① GRD 树天线键 folder|name → {found, file, cfg}：卫星树与各天线设置由 3D 页持久化在 localStorage('globe3d/settings').grd
@@ -244,6 +244,9 @@ contextBridge.exposeInMainWorld('api', {
   // 端到端链路预算独立窗口的开窗/关窗守卫（计算走 linkBudget.chainCompute，几何全部手填）
   e2e: {
     open: () => ipcRenderer.invoke('e2e:open'),
+    setZoomFactor: (factor) => {
+      if (Number.isFinite(factor) && factor >= 0.7 && factor <= 1.5) webFrame.setZoomFactor(factor)
+    },
     onCloseRequested: (cb) => onGuard('e2e:closeRequested', cb),
     confirmClose: () => confirmGuard('e2e:confirmClose')
   },
@@ -365,6 +368,7 @@ contextBridge.exposeInMainWorld('api', {
   app: {
     deviceId: () => ipcRenderer.invoke('app:deviceId'),
     version: () => ipcRenderer.invoke('app:version'),
+    openReference: (url) => ipcRenderer.invoke('app:openReference', url),
     // 退出程序（主窗菜单「退出」）：主进程逐个关计算窗（各走各的关窗守卫），全部关完再退出；任一窗取消则中止。立即返回
     quit: () => ipcRenderer.invoke('app:quit').then(() => undefined)
   },

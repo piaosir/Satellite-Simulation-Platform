@@ -13,15 +13,28 @@ body { margin: 0; color: var(--rp-ink); font: var(--rp-fs)/1.15 var(--rp-font-bo
 .rp-cv-title { font: italic 700 16pt/1.15 var(--rp-font-head); color: var(--rp-navy); margin: 0 0 1.5mm; }
 .rp-opening { margin-bottom: 2mm; }
 .rp-origin, .rp-note { margin: .6mm 0 1.3mm; font-size: 8.3pt; line-height: 1.2; color: var(--rp-muted); overflow-wrap: anywhere; }
-.rp-solution-intro { margin: 1mm 0 1.5mm; line-height: 1.35; overflow-wrap: anywhere; }
-.rp-overview-line { margin: 1.4mm 0 2mm; padding: 1mm 0; font-size: 9pt; border-top: .5pt solid var(--rp-navy); border-bottom: .5pt solid var(--rp-rule); }
+.rp-ref { break-inside: avoid; line-height: 1.4; }
+.rp-ref a { color: #285e8c; text-underline-offset: 2px; }
+.rp-overview { margin-bottom: 2.5mm; break-inside: avoid; color: #405467; line-height: 1.25; }
+.rp-facts { display: flex; flex-wrap: wrap; gap: 1mm 7mm; margin: 1mm 0 2mm; overflow-wrap: anywhere; }
+.rp-facts strong { margin-left: 1.2mm; color: #172b40; }
+.rp-totals, .rp-readings { margin: 0; border-bottom: .5pt solid #b6c4d2; }
+.rp-totals { display: grid; grid-template-columns: repeat(4, 1fr); text-align: center; border-top: .75pt solid #667d91; }
+.rp-totals > div { padding: 1.6mm 1mm; font-size: 8.5pt; }
+.rp-totals > div + div, .rp-readings dt:nth-child(3) { border-left: .5pt solid #d6dfe7; }
+.rp-overview dd { margin: 0; color: #172b40; font-weight: 700; font-variant-numeric: tabular-nums; }
+.rp-totals dd { margin-top: .5mm; font-size: 12pt; }
+.rp-readings > div { display: grid; grid-template-columns: 32% 18% 32% 18%; align-items: baseline; font-size: 9pt; }
+.rp-readings > div + div { border-top: .4pt solid #d6dfe7; }
+.rp-readings dt, .rp-readings dd { padding: .9mm 2.2mm; }
+.rp-readings dd { text-align: right; }
 .rp-tb { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--rp-fs-cap); line-height: 1.12; margin: .8mm 0 1.8mm; }
 .rp-tb th, .rp-tb td { vertical-align: middle; padding: .22mm 1.1mm; border-bottom: .3pt solid #e2e6ec; overflow-wrap: anywhere; white-space: pre-line; }
 .rp-tb thead { display: table-header-group; }
 .rp-tb thead th { color: var(--rp-navy); border-bottom: .65pt solid var(--rp-navy); font-weight: 700; font-style: italic; background: #f6f7fa; padding-top: .5mm; padding-bottom: .5mm; }
 .rp-tb tr, .rp-budget-table tr { break-inside: avoid; }
 .rp-tb thead, .rp-budget-table thead, .rp-budget-subgroup { break-after: avoid; }
-.rp-detail-name, .rp-cv-title, .rp-h2, .rp-fail, .rp-overview-line { overflow-wrap: anywhere; }
+.rp-detail-name, .rp-cv-title, .rp-h2, .rp-fail { overflow-wrap: anywhere; }
 .rp-budget-table tbody tr:first-child, .rp-tb tbody:first-of-type tr:first-child { break-before: avoid; }
 .rp-budget-table tbody tr:nth-last-child(-n+2) { break-before: avoid; }
 .rp-budget-short { break-inside: avoid; }

@@ -50,14 +50,14 @@ async function trashOrUnlink(fp) {
 
 // tool:open 的上下文载荷清洗：只认身份与站址，现造纯数据并限长（渲染端 Proxy / 超长串 / 非法坐标一律挡在这里）。
 //   sat   = { id, name, noradId, geo, slotLon, folder, altKm, inclDeg }（身份与定点经度；不送 satrec）
-//   sites = [{ name, lat, lon, role }]，role ∈ 'tx' | 'rx' | 'both' | ''（链路预算按它写发 / 收哪一侧）
+//   sites = [{ name, lat, lon, role, diaM?, altM? }]，role ∈ 'tx' | 'rx' | 'both' | ''（链路预算按它写发 / 收哪一侧）
 //   links = [{ name, nameAuto, nodes, hops, grp?, sl? }]：图上链路（形状见 packages/core/models/mapLinks.mjs 的 chainPayload / linkStrands）——
 //           nodes 为 {t:'es', name, lat, lon, diaM?, radome?, pwrW?, altM?} | {t:'sat', key, name, noradId, geo, slotLon, folder, altKm, inclDeg, regen}，
 //           hops[i].type ∈ up | down | isl | laser（节点 i → i+1）；坏节点 / 跳数对不上的整条丢掉。
 //           Polygon / 航迹节点在主窗已按支路展开成单点载荷：altM = 航迹代表点的实际高度（m），grp = 来源链路 id，sl = 支路名；
 //           一条链路至多 512 条支路，故条数上限放到 2000
 // 三样都没有就返回 null（不送）。
-function sanitizeToolContext(o) {
+function sanitizeToolContext(o, kind) {
   if (!o || typeof o !== 'object') return null
   const str = (v, n) => (v == null ? '' : String(v)).slice(0, n)
   const num = (v) => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null))
@@ -77,7 +77,13 @@ function sanitizeToolContext(o) {
       if (!x || typeof x !== 'object') continue
       const lat = num(x.lat), lon = num(x.lon)
       if (lat == null || lon == null || Math.abs(lat) > 90 || Math.abs(lon) > 360) continue
-      sites.push({ name: str(x.name, 120), lat, lon, role: ['tx', 'rx', 'both'].includes(x.role) ? x.role : '' })
+      const site = { name: str(x.name, 120), lat, lon, role: ['tx', 'rx', 'both'].includes(x.role) ? x.role : '' }
+      if (kind === 'suntool') {
+        const d = num(x.diaM), h = num(x.altM)
+        if (d > 0 && d <= 1000) site.diaM = d
+        if (h != null && h >= -1000 && h <= 100000) site.altM = h
+      }
+      sites.push(site)
     }
     if (sites.length) out.sites = sites
   }
@@ -163,7 +169,7 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
   // 凡是「产出交付物」的一律不在表里：计算、导出、落盘、导入、对外分享。
   const UNGATED = new Set([
     // ① 授权与外壳
-    'activation:status', 'activation:refresh', 'app:version', 'app:deviceId',
+    'activation:status', 'activation:refresh', 'app:version', 'app:deviceId', 'app:openReference',
     'window:setOverlay', 'window:setTheme', 'font:pdf',
     'store:settings:get', 'store:settings:set',
     // 检查更新：拿不到激活的老版本也得能升到修好的版本
@@ -956,7 +962,7 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
     const open = TOOL_OPENERS[kind]
     if (!open) return false
     const win = open()
-    const c = sanitizeToolContext(ctx)
+    const c = sanitizeToolContext(ctx, kind)
     if (win && c) {
       const send = () => { try { win.webContents.send('tool:context', c) } catch { /* 窗口已关 */ } }
       if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send)
@@ -965,7 +971,7 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
     return true
   }))
 
-  // ---- 雨衰计算（独立窗口 · 通用于各类卫星 · 批量/单算例/曲线计算 + Excel 导出）----
+  // ---- 大气传播分析（独立窗口 · 通用于各类卫星 · 批量/单算例/曲线计算 + Excel 导出）----
   ipcMain.handle('rain:open', gate(() => { if (openRain) openRain(); return true }))
   // 干扰分析（C/I）独立窗口：只读消费者——读三库与 GRD，不写回任何库
   ipcMain.handle('ci:open', gate(() => { if (openCi) openCi(); return true }))
@@ -1201,17 +1207,14 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
     try { return core().solveMultiSite(Array.isArray(cases) ? cases : [], opt || {}) }
     catch (err) { return { error: true, message: err.message || String(err) } }
   })
-  // 曲线扫描（雨衰 vs 可用度/频率/降雨率），供交互式坐标系绘制
-  ipcMain.handle('rain:sweep', (_e, p, axis, range) => {
-    try { return core().sweepRainAttenuation(p || {}, axis, range || {}) }
-    catch (err) { return { axis, points: [], error: true, message: err.message || String(err) } }
-  })
+  // NGSO 多指标扫描在工作线程逐点计算，避免阻塞其余窗口。
+  ipcMain.handle('rain:sweep', require('../services/rainSweep').createRainSweep(core))
   // 批量结果 Excel 导出（批量结果 sheet + 每算例详情 sheet）
   ipcMain.handle('rain:exportExcel', async (e, payload) => {
     const win = BrowserWindow.fromWebContents(e.sender)
     const lang = await senderLang(e, payload && payload.lang)
     const { canceled, filePath } = await dialog.showSaveDialog(win, {
-      defaultPath: safeSaveName(payload && payload.defaultName, dtFile('雨衰计算结果.xlsx', lang)),
+      defaultPath: safeSaveName(payload && payload.defaultName, dtFile('大气传播分析结果.xlsx', lang)),
       filters: [{ name: dt('Excel 工作簿', lang), extensions: ['xlsx'] }]
     })
     if (canceled || !filePath) return { ok: false, canceled: true }
@@ -1384,34 +1387,27 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
       return r
     } catch (err) { return { error: err.message || String(err) } }
   })
-  // 地面日凌统一走工作线程。整批固定星历版本和 SWPC 本地快照，逐 UTC 日取值。
-  const sunBatch = require('../services/sunBatch').createSunBatch(customSats, solarFlux)
-  // 算完顺手在后台刷一次 SWPC（一天一次的闸门由服务自己管）；不 await —— 计算永不等网络
+  // 地面日凌统一走工作线程。只有需要射电计算的批次才使用 SWPC 快照和后台刷新。
   const bumpSolarFlux = () => { try { solarFlux.refresh().catch(() => {}) } catch (e) { /* 刷不动不影响计算 */ } }
+  const sunBatch = require('../services/sunBatch').createSunBatch(customSats, solarFlux, bumpSolarFlux)
 
   // ---- 日凌预报（独立窗口 + 计算 + Excel/Word/ICS 导出）----
   ipcMain.handle('suntool:open', gate(() => { if (openSunOutage) openSunOutage(); return true }))
   ipcMain.handle('suntool:confirmClose', () => { if (confirmCloseSunOutage) confirmCloseSunOutage(); return true })
   ipcMain.handle('sunoutage:compute', async (e, p) => {
     try {
-      const r = await sunBatch.compute(e.sender, [p || {}], null, true)
-      bumpSolarFlux()
-      return r
+      return await sunBatch.compute(e.sender, [p || {}], null, true)
     } catch (err) { return { error: true, status: 'failed', message: err.message || String(err) } }
   })
-  // F10.7 数据的读数（顶栏那一行）：status() 是同步只读，顺手在后台刷一次
+  // 保留 F10.7 查询和刷新接口供射电计算调用方使用。
   ipcMain.handle('sunoutage:solarFlux', () => { const s = solarFlux.status(); bumpSolarFlux(); return s })
-  // 点读数 = 硬刷一遍全链路（绕过一天一次的闸门），刷完回新的 status
   ipcMain.handle('sunoutage:solarFluxRefresh', async () => {
     try { await solarFlux.refresh({ force: true }) } catch (e) { /* 失败照样回 status，读数如实显示旧数据 */ }
     return solarFlux.status()
   })
   // 旧调用方仍可一次传整表。分块调用方用 batchId 绑定版本，跨块发生变更时整批作废。
-  ipcMain.handle('sunoutage:computeBatch', async (e, list, options) => {
-    const result = await sunBatch.compute(e.sender, Array.isArray(list) ? list : [], options)
-    if (!options?.batchId || options.last) bumpSolarFlux()
-    return result
-  })
+  ipcMain.handle('sunoutage:computeBatch', (e, list, options) =>
+    sunBatch.compute(e.sender, Array.isArray(list) ? list : [], options))
   ipcMain.handle('sunoutage:cancel', (e, batchId) => sunBatch.cancel(e.sender, batchId))
   // ---- 星侧太阳侵入（模型工作台「分析」页；二期 §6.8 / DESIGN2 D10–D13；进门禁）----
   // 太阳落进星上接收天线方向图 → 噪温升 ΔT 与等效 G/T 损失 ΔG/T = 10·lg(1 + ΔT/T_sys)。物理全在日凌核
@@ -2179,6 +2175,10 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
   })
   // ---- 应用版本（帮助 → 关于 对话框显示）----
   ipcMain.handle('app:version', () => require('electron').app.getVersion())
+  ipcMain.handle('app:openReference', async (_e, url) => {
+    if (!require('../services/references').isReferenceUrl(url)) return false
+    try { await require('electron').shell.openExternal(url); return true } catch { return false }
+  })
 
   // ---- 自动更新（帮助 → 检查更新）：state 读快照；check 立即检查并等到检查结束；install 立即重启安装。
   //      三条都在 UNGATED 里：更新入口不能锁在激活之后 ----

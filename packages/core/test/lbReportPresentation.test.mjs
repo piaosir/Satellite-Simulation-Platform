@@ -18,8 +18,10 @@ const links = [
   { no: 6, txName: 'TX', rxName: 'RX3', ok: false, error: 'Invalid site', data: { linkmargin: '-999' }, segments: [], inputs: [] }
 ]
 for (const lang of ['zh', 'en']) {
-  const model = buildReportModel({ lang, links, satelliteName: 'SAT-A', frequencyBand: 'Ku' })
+  const model = buildReportModel({ lang, links, satelliteName: 'SAT-A', calc: { mode: 'TEST-MODE', frequencyBand: 'Ku' } })
   const p = buildReportPresentation(model)
+  assert.equal('frequencyBand' in model.calc, false)
+  assert.deepEqual(p.facts.map(f => f.value), [lang === 'en' ? model.scheme.labelEn : model.scheme.label, 'SAT-A'])
   assert.equal(p.cards[1].value, '2')
   assert.equal(p.cards[2].value, '1')
   assert.equal(p.cards[3].value, '0.00', 'A real zero is retained; blanks and failed values cannot become the minimum')
@@ -34,6 +36,12 @@ for (const lang of ['zh', 'en']) {
   const zip = await JSZip.loadAsync(await buildReportDocx(model))
   const body = await zip.file('word/document.xml').async('string')
   assert.ok(body.includes(p.title) && body.includes('TX') && body.includes('RX3') && body.includes('Invalid site'))
+  const opening = body.slice(0, body.indexOf('</w:tbl>'))
+  assert.doesNotMatch(opening, /TEST-MODE|频段|Frequency band|\bKu\b|计算方式|Calculation mode/i)
+  const firstTables = body.match(/<w:tbl>[\s\S]*?<\/w:tbl>/g).slice(0, 2)
+  assert.doesNotMatch(firstTables.join(''), /<w:shd\b/, 'Overview and link schedule have no background fill')
+  assert.ok(opening.includes('SAT-A') && opening.includes('0.00 dB') && opening.includes('#4'))
+  assert.equal((opening.match(/<w:tr>/g) || []).length, 3, 'Counts, values and linked readings use separate rows')
   assert.ok(body.includes('DVB-S2'), 'Engineering carrier data remains in the solution')
   assert.ok(body.includes('<w:tblLayout w:type="fixed"/>'), 'Word column widths are fixed instead of collapsing into a narrow label column')
   assert.ok(/<w:pgSz[^>]*w:w="11906"[^>]*w:h="16838"/.test(body), 'The continuous contract-style report uses portrait A4')

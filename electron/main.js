@@ -459,11 +459,11 @@ function confirmCloseModel() {
   if (_modelWin && !_modelWin.isDestroyed()) _modelWin.close()
 }
 
-// 雨衰计算：独立 BrowserWindow，单例复用（通用于各类卫星；与链路预算工作台同模式，带关窗守卫）。
+// 大气传播分析：独立 BrowserWindow，单例复用（通用于各类卫星；与链路预算工作台同模式，带关窗守卫）。
 let _rainWin = null
 let _rainAllowClose = false
 function createRainWindow() {
-  _rainWin = openTool(_rainWin, { key: 'rain', page: 'rain.html', title: '雨衰计算', w: 1440, h: 900, minW: 1100, minH: 720, guard: 'rain:closeRequested' },
+  _rainWin = openTool(_rainWin, { key: 'rain', page: 'rain.html', title: '大气传播分析', w: 1440, h: 900, minW: 1100, minH: 720, guard: 'rain:closeRequested' },
     { allowed: () => _rainAllowClose, setAllowed: (v) => { _rainAllowClose = v }, onClosed: () => { _rainWin = null } })
   return _rainWin
 }

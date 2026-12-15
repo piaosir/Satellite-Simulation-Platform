@@ -150,6 +150,7 @@ const chain = core.computeLinkChain({
 })
 assert.ok(chain.success, chain.message)
 for (const item of chain.data.hops) {
+  assert.ok(!item.propagation.airborne)
   assert.equal(item.propagation.xpdStatus, 'ok')
   close(item.propagation.XPD, standalone.rainXPD)
   for (const term of ['AG','AC','AR','AS','AT']) close(item.propagation[term], standalone.propagation[term])
@@ -173,6 +174,7 @@ for (const [engine, params, orbitType, sides] of [
   const rows = core.buildWaterfallSegments({ results: r.data, orbitType }).find(s => s.id === 'propagation').rows
   const row = rows.find(v => v.id === sides[0] + 'ScintillationResult')
   for (const [i, side] of sides.entries()) {
+    assert.equal(r.data[side + 'Airborne'], true)
     for (const term of ['OxygenAttenuation', 'WaterVapourAttenuation', 'AtmosphericAttenuation'])
       assert.ok(x[side + term + 'Result'] > 0)
     const ag = x[side+'AtmosphericAttenuationResult']
@@ -188,6 +190,8 @@ for (const [engine, params, orbitType, sides] of [
 }
 const mixed = core.computeLinkMode(sat, { ...input, rxAltitude: 60000, rxDownlinkAvailability: 100 }, { mode: 'margin' })
 assert.ok(mixed.success, mixed.message)
+assert.ok(!mixed.data.uplinkAirborne)
+assert.equal(mixed.data.downlinkAirborne, true)
 close(mixed.data.exact.uplinkAtmosphericAttenuationResult, g.exact.uplinkAtmosphericAttenuationResult)
 assert.ok(mixed.data.exact.downlinkTotalAttenuationResult > 0)
 assert.equal(mixed.data.exact.downlinkScintillationResult, 0)
@@ -217,6 +221,7 @@ const highChain = core.computeLinkChain({
 })
 assert.ok(highChain.success, highChain.message)
 for (const { propagation: path, scintResult } of highChain.data.hops) {
+  assert.equal(path.airborne, true)
   assert.ok(path.AO>0 && path.AW>0)
   close(path.AG, path.AO+path.AW)
   assert.equal(path.AS,0)

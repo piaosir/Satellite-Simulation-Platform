@@ -40,7 +40,8 @@ assert.ok(Math.abs(solve({ lat: 42.2059 }).dailyResults[0].durationExactSec - 29
 const polar = check(solve({ lat: 70 }))
 assert.ok(polar.eventCount > 0)
 assert.ok(check(solve({ season: 'vernal', lat: -33, lon: 150 })).eventCount > 0)
-const long = { lat: 0, lon: 180, satLon: 180, criterion: 'geometric', beamwidthDeg: 30 }
+// 固定 30° 角距窗，以便跨年、跨季的边界继续落在窗内。
+const long = { lat: 0, lon: 180, satLon: 180, criterion: 'geometric', beamwidthDeg: 2 * 30 - 0.48 }
 const both = calc.calculateSunOutageSeasons({ ...base, ...long })
 const year = [...check(both.vernal).dailyResults, ...check(both.autumnal).dailyResults]
 assert.equal(year.length, 365)
@@ -166,7 +167,7 @@ assert.ok(cold.dailyResults.every(w => w.epochAgeDays > 20 && w.epochAgeDays < 2
 }
 // 极区短暂日照落在角距窗内，最近接近点位于日出一侧。
 {
-  const r = check(solve({ lat: 75.72685266975299, lon: 0, satLon: 15, criterion: 'geometric', beamwidthDeg: 28 }))
+  const r = check(solve({ lat: 75.72685266975299, lon: 0, satLon: 15, criterion: 'geometric', beamwidthDeg: 2 * 28 - 0.48 }))
   const w = r.dailyResults.find(d => d.date === '2026-11-01')
   assert.ok(w.peakMs - w.startMs < 10)
 }

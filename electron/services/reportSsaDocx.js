@@ -21,6 +21,7 @@
 //   两端各数各的，规则一分岔，同一张表就有两个号。packages/core/test/ssaDocx.test.mjs 的 screenNumbers() 是裁判。
 // 纯数字：本文件不产出任何「达标 / 拥挤 / 正常 / 健康」一类文字判定（见仓库根 CLAUDE.md）。
 const { Document, Packer, Paragraph, TextRun, Tab, PageOrientation } = require('docx')
+const { wordLink, primaryUrl } = require('./references')
 const {
   paragraphStyles, characterStyles, coverSection, pageFooter, pngSizeOf, half, runFonts, TPL
 } = require('./reportDocxKit')
@@ -110,7 +111,10 @@ function figureBlock(model, sec, b, ctr) {
 }
 
 // 「[n]」与著录之间走制表符：悬挂缩进 2 字，续行与著录首字对齐
-const refsBlock = (b) => (b.items || []).map((t, i) => new Paragraph({ style: 'SsaRef', children: [new TextRun({ children: ['[' + (i + 1) + ']', new Tab(), String(t)] })] }))
+const refsBlock = (b) => (b.items || []).map((t, i) => new Paragraph({ style: 'SsaRef', children: [
+  new TextRun({ children: ['[' + (i + 1) + ']', new Tab()] }),
+  wordLink(String(t), primaryUrl(b.sourceIds?.[i]))
+] }))
 
 // ============================ 节 ============================
 

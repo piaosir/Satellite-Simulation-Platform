@@ -1044,51 +1044,6 @@ export function guessBand(fMHz) {
   return 'V'
 }
 
-// 链路预算侧的频段档位（按上下行频率识别）。
-// 与上面的 BANDS / guessBand 是两套，各管各的：BANDS 是计划自己的汇总行用的粗分（8 档），
-// 这一套要落进链路预算表单，多出「扩展C / 扩展Ku / Ku-BSS」三档——而这三档与 C / Ku 的分界
-// 只在上行看得出来（下行频段互相重叠：Ku-BSS 下行 11.7~12.75 与 Ku 下行是同一段），
-// 故判定顺序是【上行 → 下行 → guessBand 兜底】。
-// 区间按卫星固定业务的实际划分取，段与段之间刻意留空隙：落在空隙里就说明这不是标准业务频段，
-// 与其硬塞进最近的一档，不如退回粗分。
-const LINK_BAND_UP = [
-  [0, 2000, 'L'], [2000, 3000, 'S'],
-  [5850, 6425, 'C'],            // 标准 C 上行 5.925~6.425
-  [6425, 7100, 'ExtC'],         // 扩展 C 上行 6.425~6.725
-  [7900, 8400, 'X'],
-  [12750, 14000, 'ExtKu'],      // 扩展 Ku 上行 13.75~14.0
-  [14000, 14800, 'Ku'],
-  [17300, 18400, 'Ku-BSS'],     // BSS 馈电上行
-  [27000, 31000, 'Ka'],
-  [42500, 51400, 'Q'], [51400, Infinity, 'V']
-]
-const LINK_BAND_DN = [
-  [0, 2000, 'L'], [2000, 3000, 'S'],
-  [3400, 3700, 'ExtC'], [3700, 4200, 'C'],
-  [7200, 7800, 'X'],
-  [10700, 11700, 'ExtKu'], [11700, 12750, 'Ku'],
-  [17700, 21200, 'Ka'],
-  [37500, 42500, 'Q'], [47200, 50200, 'V']
-]
-// ★ 空值必须先挡掉再 Number()：Number(null) 和 Number('') 都是 0，而 0 是有限数，
-//   会一路落进 L 段那一档 —— 单向计划（只有上行或只有下行）就会被判成 L。
-const finMHz = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v))
-const inBands = (table, fMHz) => {
-  const f = finMHz(fMHz)
-  if (!Number.isFinite(f)) return ''
-  for (const [lo, hi, band] of table) if (f >= lo && f < hi) return band
-  return ''
-}
-
-/**
- * 转发器上/下行频率 → 链路预算的「工作频段」。任一为空即跳过该级判定。
- * 都判不出来时退回 guessBand（8 档粗分）。
- */
-export function guessLinkBand(upMHz, dnMHz) {
-  const u = finMHz(upMHz), d = finMHz(dnMHz)
-  return inBands(LINK_BAND_UP, u) || inBands(LINK_BAND_DN, d) || guessBand(Number.isFinite(u) ? u : d)
-}
-
 // ---- 校验 ----
 // 只出数值与定位，不下文字结论（遵循平台「结果输出纯数字」口径）：每条 issue 给出
 // 严重度 + 涉及通道 + 两个可比对的数，判断留给人。
@@ -1253,16 +1208,10 @@ export function channelAtFreq(plan, fMHz, side = 'up', pol = null) {
   return null
 }
 
-// 频率计划 → 链路预算卫星字段。这是「引用」的口径咽喉：链路预算只认这六项 + 可选的转发器属性。
-// ★「工作频段」按转发器的实际上/下行频率判定（guessLinkBand），不取 plan.band——后者只有 8 档，
-//   扩展C / 扩展Ku / Ku-BSS 会被降级；而频段不只是标签：引擎按它给收信站噪声温度分档
-//   （linkCalculator 的 antennaNoiseTemp / receiverNoiseTemp，C 与 ExtC 一档、其余一档），
-//   站表那两格留空时判错档就直接算错 T_sys。
+// 频率计划 → 链路预算卫星字段，只带入该通道的上下行频率、极化、带宽和可选转发器参数。
 export function channelToLinkFields(plan, ch) {
   const r = resolveChannel(plan, ch)
   const out = {}
-  const band = guessLinkBand(r.up?.fc, r.dn?.fc)
-  if (band) out.frequencyBand = band
   if (r.up) {
     out.centerFrequency = toGHz(r.up.fc)      // 链路预算的频率字段单位是 GHz
     out.uplinkPolarization = r.up.pol

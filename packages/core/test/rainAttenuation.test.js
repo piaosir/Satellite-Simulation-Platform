@@ -115,6 +115,32 @@ const swF = core.sweepRainAttenuation(
 );
 ok('频率扫描点数正确', swF.points.length === 20);
 ok('雨衰随频率总体上升', swF.points[swF.points.length - 1].y > swF.points[0].y);
+ok('单指标扫描保留原返回结构', swF.points.every(p => Object.keys(p).join() === 'x,y,extrapolated'));
+
+// 多指标扫描的每个采样点直接对齐同输入的单站详情，保留零值和缺测。
+{
+  const { points } = core.sweepRainAttenuation(ANCHOR, 'availability', {
+    min: 99, max: 99.99999, steps: 6, spacing: 'log-unavail', multi: true, target: 'totalAtten',
+    anchors: [99.999, 99, 99.9, 99.95, 99.95, 99.99999, 98, 100, NaN, null]
+  });
+  ok('关键点去重排序并保留两端', points.map(p => p.x).join() === '99,99.9,99.95,99.99,99.999,99.9999,99.99999');
+  const keys = ['rainAtten', 'totalAtten', 'dnd', 'gtDegradation', 'gasAtten', 'cloudAtten', 'scintillation',
+    'oxygenAtten', 'waterAtten', 'skyTemp', 'rainNoiseTemp', 'unavailPct', 'downtimeYear',
+    'worstMonthAvail', 'downtimeWorstMonth', 'elevation'];
+  ok('各曲线、停时、晴空噪温与单站结果一致', points.every(({ x, y, values, extrapolated }) => {
+    const single = core.calculateRainAttenuation({ ...ANCHOR, availability: x });
+    return y === single.totalAtten && extrapolated === single.extrapolated &&
+      keys.every(k => values[k] === single[k]) && values.clearSky === single.propagation.clearSky &&
+      values.annualAvailability === null && Object.keys(values).length === keys.length + 2;
+  }));
+  ok('外推段不填补独立闪烁值', points.at(-1).extrapolated && points.at(-1).values.scintillation === null);
+  const up = core.sweepRainAttenuation({ ...ANCHOR, direction:'up' }, 'rainRate',
+    { min: 0, max: 100, steps: 2, multi: true }).points[0].values;
+  ok('上行保留零雨衰、下行专属量留空', up.rainAtten === 0 && up.gtDegradation === null && up.dnd === null);
+  const missing = core.sweepRainAttenuation(ANCHOR, 'elevation', { min: -1, max: 60, steps: 2, multi: true }).points;
+  ok('失败点全空且不丢失后续有效点', missing[0].y === null &&
+    Object.values(missing[0].values).every(v => v === null) && Number.isFinite(missing[1].y));
+}
 
 // ---------------------------------------------------------------------------
 // 4~6 GHz 雨致 XPD：递归进 6 GHz 公式时必须换成 **6 GHz 上的** 雨衰
@@ -193,6 +219,13 @@ ok('雨衰随频率总体上升', swF.points[swF.points.length - 1].y > swF.poin
   approx('§8 等效仰角同源', eq.elevEq, n.elevation, 1e-12);
   approx('§8 总大气衰减同源', eq.info.atten, n.totalAtten, 1e-12);
   ok('NGSO 不沿用 GEO 轨位或方位角', n.satLon === null && n.azimuth === null && n.slantRange === null);
+  const curve = RA.sweepRainAttenuation(q, 'availability', { min: q.availability, max: 99.99, steps: 2, multi: true, target:'dnd' }).points[0];
+  ok('NGSO 保留独立分位数与全时段可用度', curve.y === n.dnd && curve.values.rainAtten === n.rainAtten &&
+    curve.values.annualAvailability === n.annualAvailability && curve.values.worstMonthAvail === null);
+  const fixed = RA.sweepRainAttenuation(q, 'elevation', { min: 30, max: 60, steps: 2, multi: true }).points[0].values;
+  const ref = RA.calculateRainAttenuation({ ...q, ngsoStat: false, satLon: undefined, elevation: 30 });
+  ok('NGSO 仰角扫描使用固定仰角传播结果', fixed.elevation === 30 && fixed.rainAtten === ref.rainAtten &&
+    fixed.dnd === ref.dnd && fixed.annualAvailability === null);
 }
 
 console.log(`\n=== ${pass} passed, ${fail} failed ===`);

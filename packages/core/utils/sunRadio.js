@@ -282,12 +282,31 @@ function measuredBeam(rows) {
   };
 }
 
+// 旧调用方即使按几何定窗也会取峰值恶化。独立时间表显式关闭射电计算。
+function needsRadio(p) {
+  return p?.criterion !== 'geometric' || p.includeRadio !== false;
+}
+
+// 70λ/D，频率用 GHz，口径用 m，结果为半功率全宽（度）。
+const beamwidth = (freq, diameter) => 20.98547 / (freq * diameter);
+
+// ITU-R S.1525-1 附件 2 §3.5 的中心穿越总角宽为 B + 0.48°。
+// 连续搜索比较两中心的角距，取该总角宽的一半。这里的固定光学直径与射电盘径独立。
+const geometricThreshold = thetaB => (thetaB + 0.48) / 2;
+
+function createGeometric(freq, diameter) {
+  const thetaB = beamwidth(freq, diameter);
+  if (!(thetaB > 0 && Number.isFinite(thetaB))) throw new RangeError('日凌参数超出数值范围');
+  const model = { criterion: 'geometric', thetaB, thetaTh: geometricThreshold(thetaB) };
+  return { maxUpperDeg: model.thetaTh, modelAt: () => model };
+}
+
 function settings(p) {
   const freq = read(p.freq ?? p.customFreq, undefined, 'customFreq');
   const diameter = read(p.diameter, undefined, 'diameter');
   const sysTemp = read(p.sysTemp, undefined, 'sysTemp');
   const measured = p.radialPattern == null ? null : measuredBeam(p.radialPattern);
-  const thetaB = read(p.beamwidthDeg, measured?.width ?? 20.98547 / (freq * diameter), 'beamwidthDeg');
+  const thetaB = read(p.beamwidthDeg, measured?.width ?? beamwidth(freq, diameter), 'beamwidthDeg');
   if (thetaB > 180 && p.beamwidthDeg) throw new RangeError('日凌参数无效 beamwidthDeg');
   const criterion = member(p.criterion, ['degradation', 'geometric', 'service'], 'criterion');
   const degThreshold = criterion === 'service' ? read(p.marginDb, undefined, 'marginDb') : read(p.degThreshold, 1, 'degThreshold');
@@ -316,7 +335,7 @@ function settings(p) {
 
 // 积分区域面积 × 最大密度。θ>r 时盘内每点离波束轴至少 θ−r。
 function upper(s, Tb, diam) {
-  if (s.criterion === 'geometric') return s.thetaB;
+  if (s.criterion === 'geometric') return geometricThreshold(s.thetaB);
   if (s.measured) return s.measured.upper(diam / 2, Tb * s.transfer / s.dTth);
   const r = diam / 2, a = LN2_4 / (s.thetaB * s.thetaB);
   const q = Tb * s.transfer / s.dTth;
@@ -329,7 +348,7 @@ function buildModel(s, Tb, thetaD) {
   const effective = Tb * transfer;
   const dTmax = effective * (s.measured ? s.measured.coupling(0, thetaD) : couplingAt(0, thetaB, thetaD));
   let thetaTh = -1;
-  if (s.criterion === 'geometric') thetaTh = thetaB;
+  if (s.criterion === 'geometric') thetaTh = geometricThreshold(thetaB);
   else if (dTmax > dTth) {
     const ratio = dTth / effective;
     const key = thetaB + '|' + thetaD + '|' + ratio;
@@ -355,7 +374,10 @@ function buildModel(s, Tb, thetaD) {
 // 兼容星侧太阳噪温与既有调用签名。
 function outageModel(freq, diameter, sysTemp, solarTemp, degThreshold, sunRadDeg, criterion, options = {}) {
   const s = settings({ ...options, freq, diameter, sysTemp, degThreshold, criterion });
-  return buildModel(s, solarTemp, 2 * sunRadDeg);
+  const model = buildModel(s, solarTemp, 2 * sunRadDeg);
+  // 仅显式复算旧版定轨表时保留原全宽门限。
+  if (options.legacyCalculation && criterion === 'geometric') model.thetaTh = s.thetaB;
+  return model;
 }
 
 function degradationAt(sepDeg, model, sysTemp, share = 1) {
@@ -427,6 +449,6 @@ function createRadio(params) {
 
 module.exports = {
   solarFluxAt, solarTempAt, solarTempLegacy, couplingAt, outageModel,
-  degradationAt, serviceDegradationAt, createRadio, clearRadioCache, radioStats,
+  degradationAt, serviceDegradationAt, needsRadio, createGeometric, createRadio, clearRadioCache, radioStats,
   SUN_DIAM_1AU, F107_DEFAULT
 };

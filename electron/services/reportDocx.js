@@ -1,15 +1,16 @@
 // Contract-style solution report. Keep all technical inputs and results while
 // letting tables flow continuously, without cover/TOC pages or repeated essays.
-const { Document, Packer, Paragraph, ImageRun, AlignmentType, TPL, half, paragraphStyles,
-  characterStyles, runFonts, defaultStyles, P, docTable, sectPage, logoHeader, pageFooter } = require('./reportContractDocx')
+const { Document, Packer, Paragraph, TextRun, ImageRun, AlignmentType, paragraphStyles,
+  characterStyles, defaultStyles, P, docTable, overviewTable, sectPage, logoHeader, pageFooter } = require('./reportContractDocx')
 const { buildReportPresentation } = require('./reportPresentation')
+const { wordReferences, referenceRows } = require('./references')
 const { buildCompactReport } = require('./reportCompact')
 const { splitColumns } = require('./reportBudget')
 const { pngSizeOf } = require('./reportDocxKit')
 const S = (v) => v === null || v === undefined || v === '' ? '—' : String(v)
 // Native Word merges adjacent tables and repeats the first batch's link
 // numbers on later pages. A narrow paragraph keeps their headers independent.
-const continuation = () => new Paragraph({ spacing: { before: 0, after: 0, line: 60, lineRule: 'exact' }, keepNext: true })
+const continuation = (line = 60) => new Paragraph({ spacing: { before: 0, after: 0, line, lineRule: 'exact' }, keepNext: true })
 
 function inputTable(link, L) {
   const rows = [], groups = []
@@ -39,18 +40,22 @@ async function overview(model) {
   const en = model.lang === 'en', L = model.t || {}, p = buildReportPresentation(model), d = model.doc || {}
   const out = [P(d.title || p.eyebrow, 'Title')]
   const meta = [[L.cvDocNo, d.docNo], [L.org, d.org], [L.date, d.date], [L.cvClass, d.classification]]
-    .filter((r) => r[1]).map((r) => r[0] + '：' + r[1]).join('　　')
+    .filter((r) => r[1]).map((r) => r[0] + (en ? ': ' : '：') + r[1]).join('　　')
   if (meta) out.push(P(meta, 'RptNote'))
-  out.push(P(en ? '1 Solution overview' : '一、方案概述', 'RptH1'), P(p.intro, 'RptBody'))
-  if (p.facts.length) out.push(P(p.facts.map((r) => r.label + '：' + r.value).join('；'), 'RptNote'))
-  if (p.cards.length) out.push(P(p.cards.map((c) => c.label + ' ' + c.value + (c.unit ? ' ' + c.unit : '')).join('　'), 'RptNote'))
+  out.push(P((en ? '1 ' : '一、') + p.title, 'RptH1'))
+  if (p.facts.length) out.push(new Paragraph({ style: 'RptNote', keepNext: true, spacing: { after: 100 },
+    children: p.facts.flatMap((r, i) => [
+      new TextRun({ text: (i ? '　　 ' : '') + r.label + '  ', color: '536172' }),
+      new TextRun({ text: String(r.value), bold: true, color: '172B40' })
+    ]) }))
+  out.push(overviewTable(p))
   const schedule = (model.links || []).map((l) => {
     const route = l.topology?.nodes?.length ? l.topology.nodes.map((n) => n.name).join(' → ') : [l.txName, l.rxName].map(S).join(' → ')
     const r = p.routes.find((r) => r.no === '#' + l.no)
     return ['#' + l.no, route, r?.carrier || '—', r?.margin || '—']
   })
-  if (schedule.length) out.push(docTable([L.link, en ? 'Communications path' : '通信路径', en ? 'Carrier' : '载波', en ? 'Margin dB' : '余量 dB'], schedule,
-    { widths: [8, 51, 25, 16], align: ['left', 'left', 'left', 'right'] }))
+  if (schedule.length) out.push(continuation(140), docTable([L.link, en ? 'Communications path' : '通信路径', en ? 'Carrier' : '载波', en ? 'Margin dB' : '余量 dB'], schedule,
+    { plain: true, widths: [8, 51, 25, 16], align: ['left', 'left', 'left', 'right'] }))
   const reference = require('./reportTopologyReference').topologyReference(model)
   if (reference) {
     const w = model.scheme?.orbitType === 'REGEN' ? 590 : 510, h = Math.round(w * reference.h / reference.w)
@@ -112,8 +117,7 @@ async function buildReportDocx(model) {
         transformation: { width: Math.round(size.w * k), height: Math.round(size.h * k) } })] }), P(f.title, 'RptCaptionFig'))
     }
   }
-  const ids = (model.method?.refGroups || []).flatMap((g) => (g.items || []).map((r) => r.id))
-  if (ids.length) children.push(P((en ? 'Calculation references: ' : '计算依据：') + [...new Set(ids)].join(en ? ', ' : '；'), 'RptNote', { keepLines: true }))
+  children.push(...wordReferences(referenceRows(model), en))
   const doc = new Document({ creator: model.doc?.org || '', title: model.doc?.title || '',
     styles: { default: defaultStyles(model.doc),
       paragraphStyles: paragraphStyles(model.doc), characterStyles: characterStyles(model.doc) },

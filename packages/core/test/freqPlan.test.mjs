@@ -11,11 +11,12 @@
 import {
   newPlan, newChannel, newLo, newBeam, normalizePlan, downlinkFc, resolveChannel, resolveAll,
   validatePlan, errorCount, genSeries, channelToLinkFields, channelByNo,
-  channelAtFreq, planExtent, toMHz, POL_ORTHO, planSummary, guessBand, guessLinkBand,
+  channelAtFreq, planExtent, toMHz, POL_ORTHO, planSummary, guessBand,
   beamLabel, bwToMHz, bwFromMHz, freqToMHz, freqFromMHz, fmtFreqNum, fmtFreqU,
   setChannelFc, setDnDecoupled, isDnLinked, loValueOf, dnFromUp, upFromDn, cleanFreq,
   channelEdges, setChannelEdge, setChannelSpan, setChannelBw, uplinkBw, downlinkBw
 } from '../../../src/shared/freqPlanModel.js'
+import { applyChannel } from '../../../src/shared/lbFreqPlanRef.js'
 // 波束占段（HTS 频分占用 / 常规同频共用共用同一套结构，见 freqPlanModel 的「波束占段」那一段）
 import { beamSegs, setBeamSegBw, setBeamSegFc, setBeamSegEdge } from '../../../src/shared/freqPlanModel.js'
 // 波束只剩「叫什么、多宽」（频率是转发器的事，见上一行的占段）
@@ -229,14 +230,20 @@ ok('toMHz: 1000 当 MHz（边界）', near(toMHz(1000), 1000))
   ok('下行极化', f.downlinkPolarization === 'V')
   ok('SFD 带出', near(f.sfdRef, -84))
   ok('G/T 带出', near(f.sfdGtRef, 2))
-  // 工作频段跟着一起走：引擎按它给收信站噪温分档，停在旧值就会静默算错 T_sys
-  ok('工作频段带出', f.frequencyBand === 'Ku', '得到 ' + f.frequencyBand)
+  ok('引用不生成频段', !('frequencyBand' in f))
   // 未填的转发器属性不得出现在结果里（出现了就会把卫星配置里手填的值冲成 null）
   ok('未填项不带出', !('BOi' in f) && !('xpdrIntermodFactor' in f))
 
   ok('按编号取通道', channelByNo(plan, 'C5') === ch)
   ok('按频率定位通道（上行）', channelAtFreq(plan, 14190, 'up')?.no === 'C5')
   ok('按频率定位通道（带外返回 null）', channelAtFreq(plan, 15000, 'up') === null)
+
+  const mixed = newChannel({ no: 'A', up: { fcMHz: 6000, bwMHz: 36, pol: 'V' }, dn: { fcMHz: 19450, pol: 'H' } })
+  const form = {}
+  const r = applyChannel(form, newPlan({ band: 'Ku', channels: [mixed] }), 'A')
+  ok('引用跨频转发器仅传实际数值与极化', r.ok && form.centerFrequency === '6' && form.rxCenterFrequency === '19.45' &&
+    form.transponderBandwidth === '36' && form.uplinkPolarization === 'V' && form.downlinkPolarization === 'H' &&
+    !('frequencyBand' in form) && !('frequencyBand' in r.applied))
 }
 
 /* ---------- ⑨ 规范化：悬挂引用必须清掉 ---------- */
@@ -575,33 +582,6 @@ ok('toMHz: 1000 当 MHz（边界）', near(toMHz(1000), 1000))
   ok('Ku 下行', guessBand(12272) === 'Ku')
   ok('Ka 上行', guessBand(27750) === 'Ka')
   ok('L 段', guessBand(1600) === 'L')
-}
-
-/* ---------- ⑪b 链路预算侧的频段判定（11 档，含扩展C/扩展Ku/Ku-BSS）---------- */
-{
-  // 主判上行：扩展档与标准档的分界只有上行看得出来
-  ok('Ku 上行', guessLinkBand(14250, 12500) === 'Ku')
-  ok('扩展Ku 上行', guessLinkBand(13850, 11550) === 'ExtKu')
-  ok('C 上行', guessLinkBand(6150, 3950) === 'C')
-  ok('扩展C 上行', guessLinkBand(6545, 3540) === 'ExtC')
-  ok('Ku-BSS 上行', guessLinkBand(17500, 11900) === 'Ku-BSS')
-  ok('Ka 上行', guessLinkBand(29500, 19450) === 'Ka')
-  // 下行同为 Ku 段，判定必须以上行为准，否则扩展Ku 会被读成 Ku
-  ok('上行优先于下行', guessLinkBand(13850, 12500) === 'ExtKu')
-  // 只有下行（单向计划）
-  ok('无上行退下行 · Ku', guessLinkBand(null, 12500) === 'Ku')
-  ok('无上行退下行 · 扩展C', guessLinkBand(undefined, 3540) === 'ExtC')
-  // 落在业务频段之间的空隙 → 退回 8 档粗分，不硬塞进最近的一档
-  ok('空隙退回粗分', guessLinkBand(22000, null) === 'Ka')
-  ok('两侧皆空退回兜底', guessLinkBand(null, null) === 'Ku')
-
-  // 自洽：判出来的档必须是卫星表单「工作频段」下拉的合法值，否则 select 会显示空白
-  const BANDS_LB = ['L', 'S', 'X', 'ExtC', 'C', 'ExtKu', 'Ku', 'Ku-BSS', 'Ka', 'Q', 'V']
-  const probes = [1600, 2100, 3540, 3950, 6150, 6545, 7250, 8000, 11550, 12500, 13850, 14250, 17500, 19450, 22000, 29500, 42500, 52000]
-  ok('输出恒在下拉取值域内', probes.every((f) => BANDS_LB.includes(guessLinkBand(f, null)) && BANDS_LB.includes(guessLinkBand(null, f))))
-  // 已知例外：BAND_FREQ 的 Q 档预设是 up=30/dn=42.5（上下行写反了，Q 段实为 37.5~42.5 下行、
-  // V 段 47.2~50.2 上行）。按 30 GHz 上行判必得 Ka —— 那是预设表的问题，不在判定表这一侧修。
-  ok('Q 档预设按上行判成 Ka（已知例外）', guessLinkBand(30000, 42500) === 'Ka')
 }
 
 /* ---------- ⑫ 空计划与边界 ---------- */

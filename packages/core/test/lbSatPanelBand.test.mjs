@@ -1,5 +1,7 @@
 // 资源库卫星编辑器：四窗字段、旧库频段与手填频率。运行 npm test -- lbSatPanelBand
-import { satelliteBand } from '../../../src/shared/lbSatBand.js'
+import { ngsoSatFacts } from '../../../src/shared/lbSatFacts.js'
+import { withoutRetiredKeys } from '../../../src/shared/lbRetiredKeys.js'
+import { buildMiniConfig } from '../../../src/shared/lbMiniExport.js'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -19,9 +21,33 @@ function ok(name, cond, extra) {
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
 
 for (const file of ['linkbudget/params', 'ngso/ngsoParams', 'regen/regenParams', 'e2e/e2eParams']) {
-  const { SAT_FIELDS } = await import('../../../src/' + file + '.js')
+  const P = await import('../../../src/' + file + '.js')
+  const { SAT_FIELDS } = P
   ok(file + ' 卫星库无旧选项', !SAT_FIELDS.some(f => ['rainXpdMode', 'frequencyBand', 'art21Date', 'art21Res147'].includes(f.key)))
   if (file === 'linkbudget/params') ok('GSO 轨位为主参数', SAT_FIELDS.find(f => f.key === 'orbitPosition')?.hero)
+  if (file === 'linkbudget/params' || file === 'ngso/ngsoParams') {
+    const satForm = { frequencyBand: 'C', centerFrequency: '6', rxCenterFrequency: '19.45' }
+    const m = buildMiniConfig({ P, mod: file.startsWith('ngso') ? 'NGSO' : 'GEO', forms: { satForm } })
+    ok(file + ' 小程序导出保留混合频率、不带旧档位', !('frequencyBand' in m.satelliteParams) &&
+      m.linkParams[1].centerFrequency === '6' && m.linkParams[1].rxCenterFrequency === '19.45')
+    const old = reactive(withoutRetiredKeys({ frequencyBand: 'C', centerFrequency: '', rxCenterFrequency: '' }))
+    const sat = structuredClone(P.splitForm(old).satParams)
+    ok(file + ' 旧配置的缺省数值可通过 IPC', sat.rxNoiseDefaults?.receiver === 40 && !('frequencyBand' in sat))
+  }
+}
+
+{
+  const legacy = { frequencyBand: 'C', centerFrequency: '6', rxCenterFrequency: '19.45', uplinkPolarization: 'V', downlinkPolarization: 'H' }
+  const { freq } = ngsoSatFacts({ form: legacy })
+  ok('NGSO / 再生式工作台只列上行、下行与极化', freq.map(f => f.label).join(',') === '上行,下行,极化' &&
+    freq.map(f => f.value).join(',') === '6,19.45,V/H')
+  const clean = withoutRetiredKeys(legacy)
+  ok('旧配置移除标签且不改显式频率', !('frequencyBand' in clean) && !('rxNoiseDefaults' in clean) &&
+    clean.centerFrequency === '6' && clean.rxCenterFrequency === '19.45' && legacy.frequencyBand === 'C')
+  const empty = withoutRetiredKeys({ frequencyBand: 'ExtC', centerFrequency: '', rxCenterFrequency: '' })
+  ok('旧配置双空时保留历史噪温数值', !('frequencyBand' in empty) && empty.rxNoiseDefaults?.antenna === 30 && empty.rxNoiseDefaults?.receiver === 40)
+  const e2e = withoutRetiredKeys({ frequencyBand: 'C', orbitClass: 'GSO' })
+  ok('端到端卫星库只剥离旧字段', !('frequencyBand' in e2e) && !('rxNoiseDefaults' in e2e) && e2e.orbitClass === 'GSO')
 }
 
 // —— ① 静态：三窗库编辑器带 :key="cfg.id" ——
@@ -31,6 +57,7 @@ for (const [win, tag] of [
   ['src/regen/RegenLinkBudgetApp.vue', 'RegenSatPanel']
 ]) {
   const src = read(win)
+  ok(`${win.split('/').pop()}：工作台及报告入口不再展示或生成频段`, !/frequencyBand|satelliteBand|sceneBand|:band=|label: ['"]频段/.test(src))
   const at = src.indexOf('<' + tag + ' ')
   const end = at < 0 ? -1 : src.indexOf('/>', at)
   const el = at < 0 || end < 0 ? '' : src.slice(at, end)
@@ -157,7 +184,7 @@ for (const P of PANELS) {
     selId.value = 'sat2'; await tick()
     ok(`${P.name}（:key）：换到 C 条目即重建、手填频率不动`, m.made() === 2 && freqOf(sats[1]) === '5.925/3.7', `实例数 ${m.made()} · ${freqOf(sats[1])}`)
     sats[1].form.frequencyBand = 'Ku'; await tick()
-    ok(`${P.name}（:key）：重建后仍按实际频率识别 C 频段`, freqOf(sats[1]) === '5.925/3.7' && satelliteBand(sats[1].form) === 'C', freqOf(sats[1]))
+    ok(`${P.name}（:key）：重建后旧字段不影响实际频率`, freqOf(sats[1]) === '5.925/3.7', freqOf(sats[1]))
     // 库从盘上重载（applyLibrary 整组换成新对象，id 不变）：组件不重建、form 换了身份，频段也不同——不是用户改频段
     sats.splice(0, sats.length, ...mkSats().map((c) => (c.id === 'sat2' ? { ...c, form: { frequencyBand: 'Ka', centerFrequency: '27.8', rxCenterFrequency: '17.9' } } : c)))
     await tick()

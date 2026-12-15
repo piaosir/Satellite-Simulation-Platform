@@ -182,7 +182,6 @@ function buildCompactReport(model = {}, { excel = false } = {}) {
   add(t.org || L('编制单位', 'Organisation'), doc.org)
   add(t.date || L('日期', 'Date'), doc.date)
   add(t.satellite || L('卫星', 'Satellite'), calc.satelliteName)
-  add(t.band || L('频段', 'Band'), calc.frequencyBand)
   if (sla) {
     add(t.period || L('考核周期', 'Assessment period'), model.monthly ? (t.periodMonth || L('最坏月', 'Worst month')) : (t.periodYear || L('年平均', 'Annual mean')))
     const missing = list(model.links).filter((l) => !list(l.sla && l.sla.rows).length).map((l) => '#' + S(l.no))

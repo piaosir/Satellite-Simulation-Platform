@@ -5,7 +5,7 @@
 // 列表本身就是全库速览——信息密度与「同屏一个上下文」两头都占。
 // 两种排布（layout）：'row' = 左列表右编辑器（宽区）；'column' = 上列表下编辑器（右侧「资源库」侧栏）。
 // 「复制名称」（行内钮 / 名称旁的钮 / 选中条目按 Ctrl+C）把条目名送进剪贴板，到链路表的配置列 Ctrl+V 即套用。
-import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue'
+import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import Icon from './Icon.vue'
 import { byLang } from '../shared/i18n/lang.js'   // 空名占位是界面语汇，却画在打了 skip 的名字位上（呈现层翻不到），故在这里按语言出字
 
@@ -58,16 +58,27 @@ watch(() => [props.items.length, props.modelValue], () => {
 // 把整个工作台带跑）；已在视野内则一动不动。
 const listEl = ref(null)
 const editorEl = ref(null)
-watch(() => props.modelValue, () => nextTick(() => {
-  if (editorEl.value) editorEl.value.scrollTop = 0
+function revealSelected(resetEditor = true) {
+  if (resetEditor && editorEl.value) editorEl.value.scrollTop = 0
   const box = listEl.value
   const el = box && box.querySelector('.lbl-row.on')
   if (!box || !el) return
-  const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop
+  const top = el.offsetTop
   const bot = top + el.offsetHeight
   if (top < box.scrollTop) box.scrollTop = top
   else if (bot > box.scrollTop + box.clientHeight) box.scrollTop = bot - box.clientHeight
-}), { immediate: true })
+}
+watch(() => props.modelValue, () => nextTick(revealSelected), { immediate: true })
+// 窗口缩放时列表会变矮，保持当前行可见，保留正在编辑的字段位置。
+let listObserver
+onMounted(() => {
+  if (props.layout !== 'column' || typeof ResizeObserver === 'undefined') return
+  listObserver = new ResizeObserver(() => revealSelected(false))
+  listObserver.observe(listEl.value)
+})
+onBeforeUnmount(() => listObserver?.disconnect())
+// 多个节点可以引用同一份资源，重选时 modelValue 不变。
+defineExpose({ revealSelected })
 
 const sumOf = (cfg) => { try { return props.summary ? (props.summary(cfg) || '') : '' } catch (e) { return '' } }
 
@@ -196,7 +207,7 @@ function onListKey(e) {
 .lbl:focus, .lbl-list:focus { outline: none; }
 .lbl-list:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-ui); }
 /* 左列表：全库速览 */
-.lbl-list { flex: none; width: 190px; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--bg); overflow-y: auto; max-height: 420px; }
+.lbl-list { position: relative; flex: none; width: 190px; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--bg); overflow-y: auto; max-height: 420px; }
 .lbl-row { position: relative; display: flex; flex-direction: column; gap: 1px; padding: 6px 9px 6px 11px; cursor: pointer; border-bottom: 1px solid var(--border); }
 .lbl-row:hover { background: var(--surface); }
 .lbl-row.on { background: var(--surface-2); box-shadow: inset 2px 0 0 var(--accent-ui); }

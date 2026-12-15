@@ -1,446 +1,418 @@
 <script setup>
-// 雨衰函数交互式坐标系（canvas 2D）。纵轴为降雨衰减、总大气衰减或下行总劣化量 (dB)；横轴可选 可用度 / 频率 / 降雨率 / 仰角，
-// 取值范围默认合理且可改；曲线经主进程 core.sweepRainAttenuation 计算；当前算例取值处标记 +
-// 悬停读数；「导出 PNG」复用通用 file:save 通道（白底、含标题/坐标，适合放进用户报告）。
-//
-// 【可用度轴 = 不可用度对数刻度】线性刻度画不了高可用度：99.99 ~ 99.99999 在数轴上只占 0.01，
-// 全挤在最右一格，刻度标签还会四舍五入成重复串（99.99 99.99 100.00 100.00）。改按
-// u = 100 − 可用度 取对数等分后，99 / 99.9 / 99.99 / 99.999 / 99.9999 / 99.99999 各占等宽一段，
-// 每多一个「9」宽度相同；取点也同步等比（sweep 传 spacing:'log-unavail'）。且雨衰对 p 是幂律，
-// 取对数后曲线接近直线。其余三轴（频率 / 降雨率 / 仰角）仍是线性。
-import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { byLang } from '../shared/i18n/lang.js'
-import fields from './resultFields.json'
-import probability from '../../packages/core/utils/itu/probability.js'
-import { halfStr } from '../shared/num.js'
-import { uiFontStack, DOC_FONT_STACK } from '../shared/lbFont.js'
+// 单站各图组共用一次传播扫描。换图组、筛选曲线和固定读数均不触发 IPC。
+import { ref, shallowRef, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import AppDialog from '../components/AppDialog.vue'
+import Icon from '../components/Icon.vue'
+import { curLang } from '../shared/i18n/lang.js'
 import { seriesColor } from '../shared/lbPlotTheme.js'
-import { PAPER } from '../shared/paperTheme.js'
+import fields from './resultFields.json'
+import { AXES, scanRange, position, closestPoint, sweepOptions } from './plotScale.js'
+import { plotGroups, plotFields, reading, summarize, sweepCsv } from './plotSeries.js'
+import { drawPlot, LEFT, RIGHT, TOP, BOTTOM } from './plotCanvas.js'
 
 const props = defineProps({
-  params: { type: Object, default: null },   // buildRainCase 输出（当前算例）
-  result: { type: Object, default: null },   // 当前算例结果（取 rainAtten 作标记）
+  params: { type: Object, default: null },
+  result: { type: Object, default: null },
   station: { type: String, default: '' }
 })
-const emit = defineEmits(['exported'])   // 导出成功 → 宿主出回执（toastFile：带「打开 · 在文件夹中显示」）
-
-const api = (typeof window !== 'undefined' && window.api) ? window.api.rainAttenuation : null
-const exportFile = (typeof window !== 'undefined' && window.api) ? window.api.exportFile : null
-
-const targets = fields.main.filter(([key]) => ['rainAtten', 'totalAtten', 'dnd'].includes(key))
-const target = ref('rainAtten')
-const targetLabel = computed(() => {
-  const [, zh, en] = targets.find(([key]) => key === target.value)
-  return byLang(zh, en)
-})
-watch(() => props.result?.direction, direction => {
-  if (direction === 'up' && target.value === 'dnd') target.value = 'totalAtten'
-})
-
-// 横轴定义（dmin/dmax 为默认取值范围，可在界面改；log:true = 按不可用度取对数）
-const AXES = {
-  availability: { label: byLang('年可用度', 'Annual availability'), unit: '%', dmin: 99, dmax: 100 - probability.MIN_RAIN_P, log: true, cur: (p) => p.availability },
-  frequency: { label: byLang('频率', 'Frequency'), unit: 'GHz', dmin: 1, dmax: 50, cur: (p) => p.freq },
-  rainRate: { label: byLang('降雨率 R₀.₀₁', 'Rain rate R₀.₀₁'), unit: 'mm/h', dmin: 0, dmax: 150, cur: (p) => p.rainRate },
-  elevation: { label: byLang('仰角', 'Elevation'), unit: '°', dmin: 5, dmax: 90, cur: (p) => p.elevation }
-}
+const emit = defineEmits(['exported'])
+const api = globalThis.window?.api?.rainAttenuation
+const exportFile = globalThis.window?.api?.exportFile
+const locale = ref(curLang())
+const L = (zh, en) => locale.value === 'en' ? en : zh
+const expanded = ref(false)
+const table = ref(false)
+const down = computed(() => props.result?.direction === 'down')
+const ngso = computed(() => !!props.params?.ngsoStat)
 const axis = ref('availability')
-const range = reactive({ min: AXES.availability.dmin, max: AXES.availability.dmax, steps: 120 })
-watch(axis, (a) => { const A = AXES[a]; range.min = A.dmin; range.max = A.dmax })
-
-const points = ref([])       // [{x, y}]
-const loading = ref(false)
-const hover = ref(null)      // {x, y, px, py}
-const wrap = ref(null)
-const canvas = ref(null)
-let dpr = 1, cssW = 440, cssH = 240
-
-// 屏幕态边距（导出态另有一套，见 drawTo）——悬停命中要与绘制同一份，故提到模块级
-const PAD = { mL: 52, mR: 14, mT: 12, mB: 40 }
-
-const curAxis = computed(() => AXES[axis.value])
-const curX = computed(() => (props.params && curAxis.value) ? curAxis.value.cur(props.params) : null)
-const curY = computed(() => Number.isFinite(props.result?.[target.value]) ? props.result[target.value] : null)
-
-// 不将越界输入静默替换为模型端点。
-const xr = computed(() => {
-  const A = curAxis.value
-  let mn = parseFloat(halfStr(range.min)), mx = parseFloat(halfStr(range.max))
-  if (!Number.isFinite(mn) || !Number.isFinite(mx)) return null
-  if (A.log && (mx > A.dmax || mn < (target.value === 'rainAtten' ? 95 : 50))) return null
-  if (axis.value === 'frequency' && (mn < 1 || mx > 55)) return null
-  if (axis.value === 'rainRate' && mn < 0) return null
-  if (axis.value === 'elevation' && (mn <= 0 || mx > 90)) return null
-  if (!(mx > mn)) return null
-  return { mn, mx }
+const fixedElevation = computed(() => ngso.value && axis.value === 'elevation')
+const statistical = computed(() => ngso.value && !fixedElevation.value)
+const axisLabels = computed(() => ({
+  availability: ngso.value ? L('可见期可用度', 'Availability while visible') : L('年可用度', 'Annual availability'),
+  frequency: L('频率', 'Frequency'), rainRate: L('降雨率 R₀.₀₁', 'Rain rate R₀.₀₁'),
+  elevation: ngso.value ? L('单路径仰角', 'Path elevation') : L('仰角', 'Elevation')
+}))
+const ranges = reactive(Object.fromEntries(Object.entries(AXES).map(([k, v]) => [k, { min: v.min, max: v.max }])))
+const range = computed(() => ranges[axis.value])
+const xr = computed(() => scanRange(axis.value, range.value.min, range.value.max))
+const xField = computed(() => {
+  const title = axisLabels.value[axis.value]
+  const label = ngso.value && axis.value === 'availability' ? L('可见期可用度', 'Visible availability') : title
+  // 框选也沿用读数精度，细小区间要能区分相邻采样点。
+  const span = xr.value ? xr.value.max - xr.value.min : 1
+  const digits = Math.max(axis.value === 'availability' ? 8 : 6, Math.min(14, 3 - Math.floor(Math.log10(span))))
+  return { ...AXES[axis.value], axis: true, label, title, digits }
 })
-
-// 值 ⇄ 归一化横向位置 t ∈ [0,1]。线性轴按值等分；可用度轴按 u = 100 − 可用度 取对数等分。
-function posOf(x, r, A) {
-  if (!r || !Number.isFinite(x)) return null
-  if (A.log) {
-    const u1 = 100 - r.mn, u2 = 100 - r.mx, u = 100 - x
-    if (!(u1 > 0) || !(u2 > 0) || !(u > 0)) return null
-    return Math.log(u1 / u) / Math.log(u1 / u2)
-  }
-  return (x - r.mn) / (r.mx - r.mn || 1)
+const axisTitle = computed(() => xField.value.label + ' (' + xField.value.unit + ')')
+const currentX = computed(() => props.result?.[xField.value.key] ?? props.params?.[xField.value.key])
+function resetRange() {
+  const { min, max } = xField.value
+  Object.assign(range.value, { min, max })
 }
 
-// 可用度读数：小数位跟着不可用度的量级走，再削掉补位的 0 —— 固定 2 位会把 99.99 与 99.99999
-// 显示成同一个数，固定 7 位又让 99.9 拖一串 0
-function trimZeros(s) { return s.indexOf('.') < 0 ? s : s.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '') }
-function fmtAvail(a) {
-  const u = 100 - a
-  if (!(u > 0)) return '100'
-  return trimZeros(a.toFixed(Math.min(9, Math.max(1, Math.ceil(-Math.log10(u)) + 1))))
-}
-// 线性轴：小数位由刻度间距定（窄区间也不会两格显示成同一个数），全轴统一位数不削尾零
-function fmtLin(x, span) {
-  const step = Math.abs(span) / 5
-  return x.toFixed(Math.min(8, Math.max(0, Math.ceil(-Math.log10(step || 1)) + 1)))
-}
-function fmtX(x) {
-  const A = curAxis.value, r = xr.value
-  return A.log ? fmtAvail(x) : fmtLin(x, r ? (r.mx - r.mn) : 1)
+const groupKey = ref('overview')
+const groups = computed(() => plotGroups(down.value, L))
+const group = computed(() => groups.value.find(g => g.key === groupKey.value) || groups.value[0])
+const metrics = computed(() => plotFields(fields, L, statistical.value))
+const visibleTargets = computed(() => group.value.keys.map(key => [key, metrics.value[key]]))
+const hidden = ref([])
+const highlight = ref(null)
+const palette = shallowRef([0, 1, 2].map(seriesColor))
+const series = computed(() => visibleTargets.value.map(([, field], slot) => ({ ...field, slot, color: palette.value[slot] })))
+const lines = computed(() => series.value.filter(line => !hidden.value.includes(line.key)))
+watch(down, () => {
+  groupKey.value = group.value.key
+  hidden.value = []
+})
+watch(groupKey, () => { hidden.value = []; highlight.value = null })
+function toggleLine(key) {
+  if (hidden.value.includes(key)) hidden.value = hidden.value.filter(k => k !== key)
+  else if (lines.value.length > 1) hidden.value.push(key)
+  else hidden.value = []
 }
 
-let _sweepT = null, revision = 0
-function scheduleSweep() { ++revision; hover.value = null; clearTimeout(_sweepT); _sweepT = setTimeout(runSweep, 180) }
-async function runSweep() {
-  const r = xr.value, token = revision
-  if (!api || !props.params || !r) { points.value = []; loading.value = false; draw(); return }
-  loading.value = true
+const points = shallowRef([])
+const loading = ref(false)
+const error = ref('')
+const expErr = ref('')
+const hover = shallowRef(null)
+const pinned = shallowRef(null)
+const probe = computed(() => pinned.value || hover.value)
+const drag = shallowRef(null)
+const selection = shallowRef(null)
+const canvas = ref(null)
+const wrap = ref(null)
+const grid = ref(null)
+const hasData = computed(() => points.value.some(p => lines.value.some(l => Number.isFinite(p.values[l.key]))))
+const stationPoint = computed(() => {
+  const x = currentX.value
+  if (!Number.isFinite(x)) return null
+  // NGSO §8 的边缘分位数不能当作单条路径上的实测点。仰角扫描在等效仰角重算该路径。
+  if (fixedElevation.value) return points.value.find(p => p.x === x) || null
+  const r = props.result
+  return { x, values: { ...r, clearSky: r?.propagation?.clearSky } }
+})
+const summary = computed(() => {
+  const rows = [xField.value, ...series.value]
+  if (axis.value === 'availability') {
+    rows.push(metrics.value.unavailPct, metrics.value.downtimeYear,
+      statistical.value ? metrics.value.annualAvailability : metrics.value.worstMonthAvail)
+  } else if (statistical.value) rows.push(metrics.value.elevation)
+  return summarize(points.value, rows, stationPoint.value, probe.value)
+})
+function extremeTitle(x) {
+  return Number.isFinite(x) ? axisTitle.value + ' = ' + reading(xField.value, x) : ''
+}
+const tailTitle = computed(() => L('虚线为雨衰外推估算', 'Dashed lines show extrapolated rain attenuation'))
+const plotTitle = computed(() => [props.station, ngso.value ? 'NGSO' : 'GEO',
+  down.value ? L('下行', 'Downlink') : L('上行', 'Uplink'), group.value.label].filter(Boolean).join(' · '))
+
+let timer, revision = 0
+function scheduleSweep() {
+  const id = ++revision
+  clearTimeout(timer)
+  points.value = []
+  pinned.value = hover.value = selection.value = drag.value = null
+  expErr.value = error.value = ''
+  if (grid.value) grid.value.scrollTop = 0
+  loading.value = !!(xr.value && api && props.params)
+  if (loading.value) timer = setTimeout(() => runSweep(id), 160)
+}
+
+async function runSweep(id) {
   try {
-    const res = await api.sweep(props.params, axis.value, {
-      min: r.mn, max: r.mx, target: target.value,
-      steps: Math.max(2, Math.min(400, parseInt(range.steps, 10) || 120)),
-      spacing: curAxis.value.log ? 'log-unavail' : 'linear'
-    })
-    if (token !== revision) return
-    points.value = (res && Array.isArray(res.points)) ? res.points : []
-  } catch (e) { if (token === revision) points.value = [] }
-  finally { if (token === revision) { loading.value = false; draw() } }
+    const options = sweepOptions(xr.value, currentX.value, statistical.value)
+    const res = await api.sweep(props.params, axis.value, options)
+    if (id !== revision || res?.canceled) return
+    if (res?.error) throw new Error(res.message)
+    points.value = res?.points || []
+  } catch (e) {
+    if (id === revision) error.value = e.message || L('扫描失败', 'Sweep failed')
+  } finally {
+    if (id === revision) loading.value = false
+  }
 }
-watch(() => props.params, scheduleSweep, { deep: true })
-watch([axis, target, () => range.min, () => range.max, () => range.steps], scheduleSweep)
+watch([() => props.params, axis, xr], scheduleSweep)
 
-// —— 绘制 ——
-// 当前算例标记（点 + 竖线 + 读数）：token --rp-mark（见样式 .rp），lbPlotTheme 分类第二槽（赭）同色相——
-// 对图底 --surface 图形 ≥ 3:1、文字 ≥ 4.5:1（浅 #b05318 对 #f8f8f8 4.83:1、深 #d2792f 对 #1b1b1b 5.34:1）。
-// 不借状态色：这个标记只是「在这里」，不是好坏。导出走纸色板的赭（白纸上 4.76:1）
-function palette(forExport) {
-  if (forExport) return { bg: PAPER.bg, axis: '#333', grid: '#e6e6e6', text: '#222', sub: '#666', curve: '#2563eb', marker: PAPER.series[1] }
-  const cs = getComputedStyle(canvas.value || document.documentElement)
-  const v = (n, f) => (cs.getPropertyValue(n) || '').trim() || f
+function drawModel(paper) {
+  const marker = paper ? pinned.value : probe.value
+  const legendPoint = marker || stationPoint.value
+  const readout = legendPoint ? axisTitle.value + ' = ' + reading(xField.value, legendPoint.x) : ''
   return {
-    bg: 'transparent', axis: v('--text-muted', '#555'), grid: v('--border', '#ddd'),
-    text: v('--text', '#222'), sub: v('--text-faint', '#888'),
-    curve: v('--accent', '#2563eb'), marker: v('--rp-mark', seriesColor(1))
-  }
-}
-function niceYMax(m) {
-  if (!(m > 0)) return 1
-  const pow = Math.pow(10, Math.floor(Math.log10(m)))
-  const n = m / pow
-  const step = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10
-  return step * pow
-}
-
-// 横轴刻度。对数轴取 u 的 1/2/5 × 10^k —— 标签正好落在 99 / 99.9 / 99.99 … 这些「9」上；
-// 挤得放不下就退到 1/5、再退到整十倍幂，仍放不下才等距抽稀。另给不带标签的次网格（m=1..9）。
-function xTicksFor(r, A, ctx, pw, forExport) {
-  const out = []
-  if (!r) return out
-  if (A.log) {
-    const u1 = probability.exceedance(r.mn), u2 = probability.exceedance(r.mx)
-    const kHi = Math.floor(Math.log10(u1)), kLo = Math.floor(Math.log10(u2))
-    const build = (ms) => {
-      const t = []
-      for (let k = kHi; k >= kLo; k--) for (const m of ms) {
-        const u = m * Math.pow(10, k)
-        if (u <= u1 * (1 + 1e-9) && u >= u2 * (1 - 1e-9)) t.push({ v: 100 - u, label: (100 - u).toFixed(Math.max(0, -k)) })
-      }
-      return t
-    }
-    const gapOk = (t) => {
-      if (t.length < 2) return true
-      let w = 0, g = Infinity
-      for (let i = 0; i < t.length; i++) {
-        w = Math.max(w, ctx.measureText(t[i].label).width)
-        if (i) g = Math.min(g, Math.abs(posOf(t[i].v, r, A) - posOf(t[i - 1].v, r, A)) * pw)
-      }
-      return g >= w + (forExport ? 24 : 12)
-    }
-    let ticks = null
-    for (const ms of [[5, 2, 1], [5, 1], [1]]) { const t = build(ms); if (gapOk(t)) { ticks = t; break } }
-    if (!ticks) {
-      const all = build([1])
-      const stride = Math.max(1, Math.ceil(all.length / Math.max(2, Math.floor(pw / 64))))
-      ticks = all.filter((_, i) => i === 0 || i === all.length - 1 || (i % stride === 0 && i + stride <= all.length - 1))
-    }
-    // 区间窄到装不下一个 1/2/5 档（如 99.999–99.9991）时按位置等分兜底，否则轴上只剩一根刻度
-    if (ticks.length < 2) {
-      for (const n of [4, 3, 2]) {
-        const t = []
-        for (let i = 0; i <= n; i++) {
-          const v = 100 - u1 * Math.pow(u2 / u1, i / n)
-          t.push({ v, label: fmtAvail(v) })
-        }
-        if (gapOk(t)) { ticks = t; break }
-        ticks = t
-      }
-    }
-    // 次网格：十倍程内的 m×10^k，只画线不写字。密度跟着每十倍程摊到多少像素走 ——
-    // 对数刻度上 9→8 只隔 0.05 个十倍程，窄了画满就是一条灰带
-    const dw = pw / Math.max(1, kHi - kLo)
-    const minors = dw >= 160 ? [9, 8, 7, 6, 5, 4, 3, 2] : dw >= 55 ? [5, 2] : null
-    if (minors) {
-      for (let k = kHi; k >= kLo; k--) for (const m of minors) {
-        const u = m * Math.pow(10, k)
-        if (u <= u1 && u >= u2) out.push({ v: 100 - u, minor: true })
-      }
-    }
-    return out.concat(ticks)
-  }
-  const span = r.mx - r.mn
-  for (let i = 0; i <= 5; i++) {
-    const v = r.mn + span * i / 5
-    out.push({ v, label: fmtLin(v, span) })
-  }
-  return out
-}
-
-function drawTo(ctx, W, H, forExport) {
-  const pal = palette(forExport)
-  ctx.clearRect(0, 0, W, H)
-  if (forExport) { ctx.fillStyle = pal.bg; ctx.fillRect(0, 0, W, H) }
-  // 导出时字号/线宽/边距整体放大，配合更高 DPI → 报告里清晰
-  const FS = forExport ? 15 : 11, FSM = forExport ? 15 : 11, FST = forExport ? 19 : 14
-  const LWg = forExport ? 1.2 : 1, LWa = forExport ? 1.8 : 1.2, LWc = forExport ? 3 : 2
-  // 屏上跟界面（无衬线）、导出跟报告（衬线）—— canvas 取不到 CSS 变量，栈定义在 shared/lbFont.js。
-  // 这张图的其余尺度（字号 / 线宽 / 边距）本来就已按 forExport 分两档，字体是最后一项没分的。
-  const stack = forExport ? DOC_FONT_STACK : uiFontStack()
-  const font = (px, w) => (w ? w + ' ' : '') + px + 'px ' + stack
-  const mL = forExport ? 68 : PAD.mL, mR = forExport ? 22 : PAD.mR, mT = forExport ? 46 : PAD.mT, mB = forExport ? 54 : PAD.mB
-  const pw = W - mL - mR, ph = H - mT - mB
-  const A = curAxis.value
-  const r = xr.value
-  if (!r) return
-  const pts = points.value.filter((p) => p && p.y != null && Number.isFinite(p.y))
-  const ymax = niceYMax(Math.max(curY.value || 0, ...pts.map((p) => p.y), 0.001))
-  const X = (x) => { const t = posOf(x, r, A); return t == null ? null : mL + t * pw }
-  const Y = (y) => mT + ph - (y / (ymax || 1)) * ph
-
-  if (forExport) {
-    ctx.fillStyle = pal.text; ctx.font = font(FST, '600'); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'
-    ctx.fillText(targetLabel.value + ' vs ' + A.label + (props.station ? ('  ·  ' + props.station) : ''), mL, 30)
-  }
-
-  // 网格 + 刻度
-  ctx.strokeStyle = pal.grid; ctx.fillStyle = pal.sub; ctx.lineWidth = LWg
-  ctx.font = font(FS)
-  const yTicks = 5
-  ctx.textAlign = 'right'; ctx.textBaseline = 'middle'
-  for (let i = 0; i <= yTicks; i++) {
-    const yv = ymax * i / yTicks, yy = Y(yv)
-    ctx.beginPath(); ctx.moveTo(mL, yy); ctx.lineTo(W - mR, yy); ctx.stroke()
-    ctx.fillText(yv.toFixed(Math.min(4, Math.max(0, Math.ceil(-Math.log10(ymax / yTicks)) + 1))), mL - (forExport ? 9 : 6), yy)
-  }
-  ctx.textAlign = 'center'; ctx.textBaseline = 'top'
-  for (const t of xTicksFor(r, A, ctx, pw, forExport)) {
-    const xx = X(t.v); if (xx == null) continue
-    ctx.strokeStyle = pal.grid
-    if (t.minor) {
-      ctx.save(); ctx.globalAlpha = 0.4
-      ctx.beginPath(); ctx.moveTo(xx, mT); ctx.lineTo(xx, mT + ph); ctx.stroke()
-      ctx.restore(); continue
-    }
-    ctx.beginPath(); ctx.moveTo(xx, mT); ctx.lineTo(xx, mT + ph); ctx.stroke()
-    ctx.fillStyle = pal.sub
-    // 两端标签居中会顶出画布（99.99999 有 8 个字符），按半宽收进画布内
-    const hw = ctx.measureText(t.label).width / 2
-    ctx.fillText(t.label, Math.max(hw + 1, Math.min(xx, W - hw - 1)), mT + ph + (forExport ? 8 : 5))
-  }
-
-  // 轴线
-  ctx.strokeStyle = pal.axis; ctx.lineWidth = LWa
-  ctx.beginPath(); ctx.moveTo(mL, mT); ctx.lineTo(mL, mT + ph); ctx.lineTo(W - mR, mT + ph); ctx.stroke()
-
-  // 轴标题
-  ctx.fillStyle = pal.text; ctx.font = font(FS)
-  ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'
-  ctx.fillText(A.label + ' (' + A.unit + ')', mL + pw / 2, H - (forExport ? 8 : 4))
-  ctx.save(); ctx.translate(forExport ? 22 : 12, mT + ph / 2); ctx.rotate(-Math.PI / 2); ctx.textBaseline = 'middle'; ctx.fillText(targetLabel.value + ' (dB)', 0, 0, ph - 8); ctx.restore()
-
-  // 曲线
-  if (pts.length > 1) {
-    ctx.strokeStyle = pal.curve; ctx.lineWidth = LWc; ctx.lineJoin = 'round'; ctx.beginPath()
-    let prev = null, dashed = false
-    for (const p of points.value) {
-      if (p.y == null || !Number.isFinite(p.y)) { prev = null; continue }
-      const xx = X(p.x); if (xx == null) { prev = null; continue }
-      const yy = Y(p.y)
-      if (!!p.extrapolated !== dashed) {
-        ctx.stroke(); ctx.beginPath()
-        dashed = !!p.extrapolated
-        ctx.setLineDash(dashed ? [4 * LWc, 2 * LWc] : [])
-        if (prev) ctx.moveTo(prev.x, prev.y)
-      }
-      if (!prev) ctx.moveTo(xx, yy)
-      else ctx.lineTo(xx, yy)
-      prev = { x: xx, y: yy }
-    }
-    ctx.stroke(); ctx.setLineDash([])
-  }
-
-  // 当前算例标记
-  const mx = (curX.value != null && curY.value != null) ? X(curX.value) : null
-  if (mx != null && mx >= mL - 0.5 && mx <= W - mR + 0.5) {
-    const my = Y(curY.value)
-    ctx.strokeStyle = pal.marker; ctx.lineWidth = forExport ? 1.4 : 1; ctx.setLineDash(forExport ? [5, 4] : [3, 3])
-    ctx.beginPath(); ctx.moveTo(mx, mT + ph); ctx.lineTo(mx, my); ctx.lineTo(mL, my); ctx.stroke(); ctx.setLineDash([])
-    ctx.fillStyle = pal.marker; ctx.beginPath(); ctx.arc(mx, my, forExport ? 5 : 3.5, 0, Math.PI * 2); ctx.fill()
-    ctx.textAlign = 'left'; ctx.textBaseline = 'bottom'; ctx.font = font(FSM, '600')
-    ctx.fillText(curY.value.toFixed(3) + ' dB', Math.min(mx + (forExport ? 9 : 6), W - mR - (forExport ? 82 : 65)), my - (forExport ? 7 : 5))
-  }
-
-  // 悬停十字
-  if (!forExport && hover.value) {
-    ctx.strokeStyle = pal.sub; ctx.lineWidth = 1; ctx.setLineDash([2, 3])
-    ctx.beginPath(); ctx.moveTo(hover.value.px, mT); ctx.lineTo(hover.value.px, mT + ph); ctx.stroke(); ctx.setLineDash([])
-    ctx.fillStyle = pal.curve; ctx.beginPath(); ctx.arc(hover.value.px, hover.value.py, 3, 0, Math.PI * 2); ctx.fill()
+    points: points.value, range: xr.value, lines: lines.value, unit: series.value[0].unit,
+    axisTitle: axisTitle.value, title: [plotTitle.value, readout].filter(Boolean).join('   ·   '),
+    stationPoint: stationPoint.value, probe: marker, selection: paper ? null : selection.value,
+    highlight: paper ? null : highlight.value
   }
 }
 function draw() {
-  const cv = canvas.value; if (!cv) return
+  const cv = canvas.value
+  if (!cv || table.value || !cv.clientWidth || !cv.clientHeight) return
+  const w = cv.clientWidth, h = cv.clientHeight, dpr = window.devicePixelRatio || 1
+  if (cv.width !== Math.round(w * dpr)) cv.width = Math.round(w * dpr)
+  if (cv.height !== Math.round(h * dpr)) cv.height = Math.round(h * dpr)
   const ctx = cv.getContext('2d')
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  drawTo(ctx, cssW, cssH, false)
+  drawPlot(ctx, w, h, drawModel(false))
 }
-function resize() {
-  const cv = canvas.value, w = wrap.value; if (!cv || !w) return
-  dpr = window.devicePixelRatio || 1
-  // clientWidth 含 wrap 的 padding，不扣掉画布会顶出右边被 .rp 的 overflow 裁掉
-  const cs = getComputedStyle(w)
-  const inner = w.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0)
-  cssW = Math.max(280, Math.floor(inner)); cssH = 240
-  cv.width = Math.round(cssW * dpr); cv.height = Math.round(cssH * dpr)
-  cv.style.width = cssW + 'px'; cv.style.height = cssH + 'px'
+let ro, observer
+watch(wrap, (el, prev) => {
+  if (prev) ro?.unobserve(prev)
+  if (el) ro?.observe(el)
   draw()
-}
-
-// 悬停读数：取横向位置最近的采样点（对数轴上按位置比按值近，否则读数总粘在高可用度那一端）
-function onMove(e) {
-  const cv = canvas.value, r = xr.value; if (!cv || !r || !points.value.length) return
-  const A = curAxis.value
-  const rect = cv.getBoundingClientRect()
-  const pw = cssW - PAD.mL - PAD.mR, ph = cssH - PAD.mT - PAD.mB
-  const t = Math.max(0, Math.min(1, (e.clientX - rect.left - PAD.mL) / (pw || 1)))
-  let best = null, bd = Infinity
-  for (const p of points.value) {
-    if (p.y == null) continue
-    const pt = posOf(p.x, r, A); if (pt == null) continue
-    const d = Math.abs(pt - t)
-    if (d < bd) { bd = d; best = { p, t: pt } }
-  }
-  if (!best) { hover.value = null; return }
-  const ymax = niceYMax(Math.max(curY.value || 0, ...points.value.filter((p) => p.y != null).map((p) => p.y), 0.001))
-  hover.value = { x: best.p.x, y: best.p.y, px: PAD.mL + best.t * pw, py: PAD.mT + ph - (best.p.y / (ymax || 1)) * ph }
-  draw()
-}
-function onLeave() { hover.value = null; draw() }
-
-// —— 导出 PNG ——
-// file:save 写失败（文件被占用等）不抛、只回 {ok:false,error}：看返回值，失败就在按钮旁出错误本身
-const expErr = ref('')
-async function exportPng() {
-  if (!exportFile) return
-  expErr.value = ''
-  try {
-    // 高 DPI 导出（逻辑 880×470 × 3 → 2640×1410 物理像素），报告里放大也清晰
-    const scale = 3
-    const W = 880, H = 470
-    const cv = document.createElement('canvas')
-    cv.width = W * scale; cv.height = H * scale
-    const ctx = cv.getContext('2d'); ctx.scale(scale, scale)
-    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'
-    drawTo(ctx, W, H, true)
-    const blob = await new Promise((res, rej) => cv.toBlob((b) => b ? res(b) : rej(new Error('toBlob 失败')), 'image/png'))
-    const bytes = new Uint8Array(await blob.arrayBuffer())
-    const nm = targetLabel.value + '_' + AXES[axis.value].label + (props.station ? ('_' + props.station) : '') + '.png'
-    const r = await exportFile({ defaultName: nm, data: bytes, filters: [{ name: 'PNG 图片', extensions: ['png'] }] })
-    if (r && !r.ok && !r.canceled) expErr.value = '导出失败：' + (r.error || '')
-    else if (r && r.ok) emit('exported', r.path || (Array.isArray(r.paths) && r.paths[0]) || r.filePath || '')
-  } catch (e) { expErr.value = '导出失败：' + ((e && e.message) || e) }
-}
-
-let _ro = null
+}, { flush: 'post' })
+watch([points, lines, probe, selection, table, axisTitle, highlight], draw, { flush: 'post' })
 onMounted(() => {
-  nextTick(() => { resize(); runSweep() })
-  if (window.ResizeObserver && wrap.value) { _ro = new ResizeObserver(() => resize()); _ro.observe(wrap.value) }
-  else window.addEventListener('resize', resize)
+  ro = new ResizeObserver(draw)
+  ro.observe(wrap.value)
+  observer = new MutationObserver(() => { locale.value = curLang(); palette.value = [0, 1, 2].map(seriesColor) })
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-skin', 'lang', 'style'] })
+  window.addEventListener('resize', draw)
+  scheduleSweep()
 })
-onBeforeUnmount(() => { if (_ro) _ro.disconnect(); else window.removeEventListener('resize', resize); clearTimeout(_sweepT) })
+onBeforeUnmount(() => {
+  ++revision; clearTimeout(timer)
+  ro?.disconnect(); observer?.disconnect()
+  window.removeEventListener('resize', draw)
+})
 
-const hoverText = computed(() => hover.value
-  ? (`${curAxis.value.label} ${fmtX(hover.value.x)} ${curAxis.value.unit} → ${targetLabel.value} ${hover.value.y.toFixed(3)} dB`)
-  : '')
+function sample(e, clamp = false) {
+  if (!xr.value || !points.value.length) return null
+  const rect = canvas.value.getBoundingClientRect()
+  const t = (e.clientX - rect.left - LEFT) / (rect.width - LEFT - RIGHT)
+  if (!clamp && (t < 0 || t > 1 || e.clientY < rect.top + TOP || e.clientY > rect.bottom - BOTTOM)) return null
+  return closestPoint(points.value, Math.min(1, Math.max(0, t)), xr.value)
+}
+function startDrag(e) {
+  if (e.button !== 0 || !e.isPrimary) return
+  const p = sample(e)
+  if (!p) return
+  canvas.value.setPointerCapture(e.pointerId)
+  drag.value = { p, x: e.clientX }
+}
+function move(e) {
+  if (drag.value) {
+    const p = sample(e, true)
+    selection.value = p && Math.abs(e.clientX - drag.value.x) >= 6 ? [drag.value.p, p] : null
+  } else if (!pinned.value) hover.value = sample(e)
+}
+function pin(p) {
+  pinned.value = pinned.value === p ? null : p
+  hover.value = null
+}
+function endDrag(e) {
+  if (!drag.value) return
+  move(e)
+  const pair = selection.value
+  if (pair && pair[0] !== pair[1]) {
+    const [a, b] = pair.map(p => Number(reading(xField.value, p.x))).sort((a, b) => a - b)
+    if (b > a) Object.assign(range.value, { min: a, max: b })
+  } else pin(drag.value.p)
+  cancelDrag()
+}
+function cancelDrag() { drag.value = selection.value = null }
+function onKey(e) {
+  if (!points.value.length) return
+  if (e.key === 'Escape' && (drag.value || pinned.value)) {
+    e.stopPropagation(); cancelDrag(); pin(null); return
+  }
+  if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return
+  e.preventDefault()
+  const pts = points.value
+  const t = stationPoint.value ? position(stationPoint.value.x, xr.value) : 0
+  const i = pts.indexOf(probe.value || closestPoint(pts, t, xr.value))
+  const j = e.key === 'Home' ? 0 : e.key === 'End' ? pts.length - 1 : i + (e.key === 'ArrowRight' ? 1 : -1)
+  pinned.value = pts[Math.max(0, Math.min(pts.length - 1, j))]
+  hover.value = null
+  if (table.value) revealRow()
+}
+function revealRow() {
+  nextTick(() => grid.value?.querySelector('.picked')?.scrollIntoView({ block: 'nearest' }))
+}
+watch([table, expanded], () => {
+  cancelDrag(); hover.value = null
+  if (table.value && pinned.value) revealRow()
+})
+
+// 导出快照固定在点击时的站、区间和图组。PNG 采用报告纸色，CSV 保留全部指标和外推标志。
+async function exportPlot(ext) {
+  if (!exportFile || !points.value.length) return
+  expErr.value = ''
+  const name = [props.station, group.value.label, xField.value.label].filter(Boolean).join('_') + '.' + ext
+  try {
+    let data
+    if (ext === 'png') {
+      const cv = document.createElement('canvas')
+      cv.width = 2640; cv.height = 1410
+      const ctx = cv.getContext('2d')
+      ctx.scale(3, 3)
+      drawPlot(ctx, 880, 470, drawModel(true), true)
+      const blob = await new Promise(resolve => cv.toBlob(resolve, 'image/png'))
+      if (!blob) throw new Error(L('图像生成失败', 'PNG encoding failed'))
+      data = new Uint8Array(await blob.arrayBuffer())
+    } else {
+      const keys = new Set(groups.value.flatMap(g => g.keys))
+      keys.add('unavailPct').add('downtimeYear')
+      if (statistical.value) keys.add('annualAvailability').add('elevation')
+      else keys.add('worstMonthAvail').add('downtimeWorstMonth')
+      const cols = [...group.value.keys, ...[...keys].filter(k => !group.value.keys.includes(k))]
+      data = new TextEncoder().encode(sweepCsv(points.value, xField.value, cols.map(k => metrics.value[k]), L('雨衰外推', 'Rain extrapolation')))
+    }
+    const r = await exportFile({ defaultName: name, data, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] })
+    if (r && !r.ok && !r.canceled) expErr.value = r.error || L('导出失败', 'Export failed')
+    else if (r?.ok) emit('exported', r.path || r.paths?.[0] || r.filePath || '')
+  } catch (e) { expErr.value = e.message || String(e) }
+}
 </script>
 
 <template>
-  <div class="rp">
-    <div class="rp-bar">
-      <select v-model="target" class="rp-sel" :title="targetLabel">
-        <option v-for="[key, zh, en] in targets" :key="key" :value="key" :disabled="key === 'dnd' && result?.direction === 'up'">{{ byLang(zh, en) }}</option>
-      </select>
-      <span class="rp-lb">vs</span>
-      <select v-model="axis" class="rp-sel">
-        <option value="availability">年可用度</option>
-        <option value="frequency">频率</option>
-        <option value="rainRate">降雨率</option>
-        <option value="elevation">仰角</option>
-      </select>
-      <span class="rp-rng">
-        <input v-model="range.min" class="rp-inp" :class="{ wide: curAxis.log }" type="number" step="any" title="下限" />
-        <span class="rp-dash">–</span>
-        <input v-model="range.max" class="rp-inp" :class="{ wide: curAxis.log }" type="number" step="any" title="上限" />
-        <span class="rp-unit">{{ curAxis.unit }}</span>
-      </span>
-      <span class="rp-flex"></span>
-      <span v-if="!xr" class="rp-err">{{ byLang('扫描范围无效', 'Invalid sweep range') }}</span>
-      <span v-if="expErr"  class="rp-err" :title="expErr">{{ expErr }}</span>
-      <button class="rp-png" :disabled="!points.length" title="导出曲线为 PNG（用于报告）" @click="exportPng">导出 PNG</button>
+  <component :is="expanded ? AppDialog : 'div'" v-bind="expanded ? { title: plotTitle, width: 'min(1260px, 94vw)', flush: true } : {}" @close="expanded = false">
+    <div class="rp" :class="{ enlarged: expanded }">
+      <div class="rp-bar">
+        <div class="rp-tools">
+          <select v-model="groupKey" class="rp-group" :aria-label="L('指标组', 'Metric group')" :title="group.label">
+            <option v-for="g in groups" :key="g.key" :value="g.key">{{ g.label }}</option>
+          </select>
+          <select v-model="axis" class="rp-axis" :aria-label="L('横轴', 'Horizontal axis')" :title="axisTitle">
+            <option v-for="(label, key) in axisLabels" :key="key" :value="key">{{ label }}</option>
+          </select>
+          <span class="rp-spacer"></span>
+          <div class="rp-mode">
+            <button :aria-pressed="!table" :aria-label="L('曲线', 'Plot')" :title="L('曲线', 'Plot')" @click="table = false"><Icon name="chart-line" :size="14" /></button>
+            <button :aria-pressed="table" :aria-label="L('采样数据', 'Samples')" :title="L('采样数据', 'Samples')" @click="table = true"><Icon name="table" :size="14" /></button>
+          </div>
+          <button :disabled="!hasData" :title="L('导出可见曲线', 'Export visible curves')" @click="exportPlot('png')">PNG</button>
+          <button :disabled="!points.length" :title="L('导出全部采样指标', 'Export all sampled metrics')" @click="exportPlot('csv')">CSV</button>
+          <button v-if="!expanded" :aria-label="L('放大图表', 'Enlarge chart')" :title="L('放大图表', 'Enlarge chart')" @click="expanded = true">
+            <Icon name="zoom-in" :size="14" />
+          </button>
+        </div>
+        <div class="rp-range">
+          <input v-model="range.min" type="text" inputmode="decimal" :title="L('下限', 'Minimum')" :aria-label="L('下限', 'Minimum')" />
+          <span>–</span>
+          <input v-model="range.max" type="text" inputmode="decimal" :title="L('上限', 'Maximum')" :aria-label="L('上限', 'Maximum')" />
+          <span>{{ xField.unit }}</span>
+          <button :title="L('恢复默认范围', 'Reset range')" :aria-label="L('恢复默认范围', 'Reset range')" @click="resetRange"><Icon name="rotate-ccw" :size="13" /></button>
+          <span class="rp-spacer"></span>
+          <span v-if="!xr" class="rp-err">{{ L('扫描范围无效', 'Invalid range') }}</span>
+          <span v-else-if="loading">{{ L('计算中…', 'Calculating…') }}</span>
+          <span v-else-if="points.length">{{ points.length }} {{ L('点', 'samples') }}</span>
+        </div>
+      </div>
+
+      <div v-if="error || expErr" class="rp-err" role="alert">{{ error || expErr }}</div>
+      <div class="rp-legend">
+        <button v-for="line in series" :key="line.key" :aria-pressed="!hidden.includes(line.key)"
+          @mouseenter="highlight = line.key" @mouseleave="highlight = null"
+          :title="line.title + ' (' + line.unit + ') · ' + L('切换曲线显示', 'Toggle curve')"
+          @click="toggleLine(line.key)">
+          <i :style="{ background: line.color }"></i>{{ line.label }}
+        </button>
+      </div>
+      <div ref="wrap" class="rp-body">
+        <canvas v-show="!table" ref="canvas" tabindex="0" :aria-label="plotTitle + ' · ' + axisTitle"
+          :title="tailTitle + ' · ' + L('单击固定读数，拖动放大区间，方向键逐点移动', 'Click to pin, drag to zoom, arrow keys to step')"
+          @pointerdown="startDrag" @pointermove="move" @pointerleave="hover = null"
+          @pointerup="endDrag" @pointercancel="cancelDrag" @lostpointercapture="cancelDrag" @keydown="onKey"></canvas>
+        <div v-if="table" ref="grid" class="rp-grid" tabindex="0" @keydown="onKey" @mouseleave="hover = null">
+          <table>
+            <thead><tr>
+              <th>{{ axisTitle }}</th>
+              <th v-for="line in lines" :key="line.key" :title="line.title">{{ line.label }} ({{ line.unit }})</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="p in points" :key="p.x" :class="{ picked: probe === p, base: stationPoint?.x === p.x }"
+                :title="p.extrapolated ? tailTitle : ''" @mouseenter="hover = p" @click="pin(p)">
+                <td :class="{ tail: p.extrapolated }">{{ reading(xField, p.x) }}</td>
+                <td v-for="line in lines" :key="line.key">{{ reading(line, p.values[line.key]) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-if="!loading && xr && !error && !hasData" class="rp-empty">{{ L('暂无曲线数据。', 'No curve data.') }}</div>
+      </div>
+
+      <table class="rp-readout">
+        <thead><tr>
+          <th>{{ L('指标', 'Metric') }}</th>
+          <th :title="fixedElevation ? L('在等效仰角按单路径重算', 'Single path evaluated at equivalent elevation') : ''">
+            {{ fixedElevation ? L('等效仰角', 'At equiv. el.') : L('算例', 'Case') }}
+          </th>
+          <th>
+            <button v-if="pinned" class="rp-pin" :title="L('取消固定', 'Unpin')" @click="pin(null)"><Icon name="pin" :size="12" />{{ L('固定值', 'Pinned') }}</button>
+            <template v-else>{{ probe ? L('读数', 'Cursor') : L('采样最小值', 'Sample min') }}</template>
+          </th>
+          <th :title="probe ? L('读数减算例值，百分数之差按百分点计', 'Reading minus case, percentages in percentage points') : ''">
+            {{ probe ? L('差值', 'Delta') : L('采样最大值', 'Sample max') }}
+          </th>
+        </tr></thead>
+        <tbody>
+          <tr v-for="row in summary" :key="row.key" :class="{ muted: hidden.includes(row.key), coordinate: row.axis }">
+            <th :title="row.title"><i v-if="row.color" :style="{ background: row.color }"></i>{{ row.label }}<small v-if="row.unit !== 'h'"> ({{ row.unit }})</small></th>
+            <td>{{ row.initial }}</td>
+            <td :class="{ reading: probe }" :title="extremeTitle(row.minX)">{{ row.a }}</td>
+            <td :title="extremeTitle(row.maxX)">{{ row.b }}</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
-    <div ref="wrap" class="rp-canvas-wrap">
-      <canvas ref="canvas" :title="byLang('虚线为雨衰外推估算', 'Dashed lines show extrapolated rain attenuation')" @mousemove="onMove" @mouseleave="onLeave"></canvas>
-      <div v-if="loading" class="rp-loading">计算中…</div>
-    </div>
-    <div class="rp-foot">
-      <span v-if="hoverText" class="rp-hover">{{ hoverText }}</span>
-    </div>
-  </div>
+  </component>
 </template>
 
 <style scoped>
-.rp { --rp-mark: #b05318; border: 1px solid var(--border); border-radius: var(--r-box, 3px); overflow: hidden; background: var(--surface); }
-:global(html[data-theme='dark']) .rp { --rp-mark: #d2792f; }
-.rp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
-.rp-lb { font-size: var(--fs-3); color: var(--text-muted); }
-.rp-sel { max-width: 160px; font: inherit; font-size: var(--fs-3); padding: 2px 5px; border: 1px solid var(--field-border); border-radius: var(--r-ctl, 2px); background-color: var(--surface); color: var(--text); }
-.rp-rng { display: inline-flex; align-items: center; gap: 3px; }
-.rp-inp { width: 58px; font: inherit; font-size: var(--fs-3); padding: 2px 4px; border: 1px solid var(--field-border); border-radius: var(--r-ctl, 2px); background: var(--surface); color: var(--text); }
-/* 可用度轴要放得下 99.99999（8 字符）+ 数字输入框自带的步进箭头 */
-.rp-inp.wide { width: 96px; }
-.rp-dash { color: var(--text-faint); }
-.rp-unit { font-size: var(--fs-2); color: var(--text-faint); margin-left: 2px; }
-.rp-flex { flex: 1 1 auto; }
-.rp-png { font: inherit; font-size: var(--fs-3); height: var(--h-ctl); white-space: nowrap; padding: 0 9px; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: var(--r-ctl, 2px); cursor: pointer; }
-.rp-png:hover:not(:disabled) { border-color: var(--accent); }
-.rp-png:disabled { opacity: .5; cursor: default; }
-.rp-err { color: var(--danger); font-size: var(--fs-1); max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rp-canvas-wrap { position: relative; padding: 4px; }
-.rp-canvas-wrap canvas { display: block; width: 100%; }
-.rp-loading { position: absolute; top: 8px; right: 12px; font-size: var(--fs-2); color: var(--text-faint); }
-.rp-foot { padding: 4px 10px 6px; border-top: 1px solid var(--border); min-height: 20px; }
-.rp-hover { font-size: var(--fs-2); font-family: var(--font-mono); color: var(--accent); }
+.rp { border: 1px solid var(--border); border-radius: var(--r-box); overflow: hidden; background: var(--bg); font-size: var(--fs-3); font-variant-numeric: tabular-nums; }
+.rp-bar { display: flex; flex-direction: column; gap: 6px; padding: 7px 8px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.rp-tools, .rp-range, .rp-mode, .rp-legend { display: flex; align-items: center; gap: 5px; }
+.rp-range { color: var(--text-muted); font-size: var(--fs-2); }
+.rp-bar select, .rp-bar input { font: inherit; min-width: 0; color: var(--text); padding-left: 6px; border: 1px solid var(--field-border); background-color: var(--field-bg); border-radius: var(--r-ctl); }
+.rp-group { width: 108px; }
+.rp-axis { width: 132px; }
+.rp-bar input { width: 98px; padding-right: 6px; text-align: right; font: var(--fs-3) var(--font-mono); }
+.rp-spacer { flex: 1; }
+.rp button { display: inline-flex; align-items: center; justify-content: center; flex: none; gap: 4px; padding: 0 6px; height: var(--h-ctl); font: inherit; font-size: var(--fs-2); white-space: nowrap; cursor: pointer; color: var(--text); border-radius: var(--r-ctl); background: transparent; border: 1px solid transparent; }
+.rp-bar button { background: var(--field-bg); border-color: var(--border); }
+.rp button:disabled { opacity: .45; cursor: default; }
+.rp button:hover:not(:disabled) { background: var(--raised-hover); border-color: var(--field-border-hover); }
+.rp-mode { gap: 0; }
+.rp-mode button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.rp-mode button:last-child { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.rp .rp-mode button[aria-pressed="true"] { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--accent-on); }
+.rp-err { color: var(--danger); font-size: var(--fs-2); padding: 4px 8px; overflow-wrap: anywhere; }
+.rp-legend { justify-content: center; flex-wrap: wrap; padding: 4px 2px 2px; }
+.rp-legend button { font-size: var(--fs-3); }
+.rp-legend i { width: 17px; height: 3px; border-radius: 1px; }
+.rp-legend button[aria-pressed="false"] { color: var(--text-muted); text-decoration: line-through; }
+.rp-legend button[aria-pressed="false"] i, .muted i { opacity: .3; }
+.rp-body { position: relative; height: 236px; }
+.rp-body canvas { width: 100%; height: 100%; display: block; cursor: crosshair; touch-action: none; outline-offset: -2px; }
+.rp-empty { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; color: var(--text-muted); }
+.rp table { width: 100%; border-collapse: collapse; line-height: 1.3; user-select: text; }
+.rp th, .rp td { text-align: right; white-space: nowrap; padding: 4px 7px; border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent); }
+.rp td { font-family: var(--font-mono); }
+.rp th { font-weight: 400; color: var(--text-muted); }
+.rp thead th { background: var(--surface); font-size: var(--fs-2); height: 25px; }
+.rp-readout { table-layout: fixed; }
+.rp-readout th:first-child { width: 34%; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+.rp-readout td { padding-inline: 4px 7px; }
+.rp-readout i { display: inline-block; margin-right: 5px; width: 7px; height: 7px; border-radius: 50%; }
+.rp-readout small { font-size: var(--fs-2); color: var(--text-muted); }
+.rp-readout .muted td { color: var(--text-muted); }
+.rp-readout .reading, .rp-readout .rp-pin { color: var(--accent-ui); font-weight: 600; }
+.rp-readout .rp-pin { padding: 0; height: var(--h-ctl-sm); }
+.rp-readout .coordinate { background: var(--accent-ui-wash); }
+.rp-grid { overflow: auto; height: 100%; outline-offset: -2px; }
+.rp-grid th { position: sticky; top: 0; white-space: normal; }
+.rp-grid tbody { cursor: pointer; }
+.rp-grid .picked, .rp-grid tbody tr:hover { background: var(--accent-ui-weak); }
+.rp-grid .base { font-weight: 600; }
+.rp-grid .tail { text-decoration: underline dashed; text-underline-offset: 3px; }
+.rp.enlarged { display: flex; flex-direction: column; height: min(82vh, 950px); border: 0; }
+.enlarged .rp-body { flex: 1; min-height: 190px; }
+.enlarged .rp-bar { flex-direction: row; align-items: center; padding: 9px 14px; gap: 24px; }
+.enlarged .rp-tools { flex: 1; }
+.enlarged select { width: 180px; }
+.enlarged .rp-range { gap: 8px; }
+.enlarged .rp-legend { gap: 28px; padding-top: 8px; }
+.enlarged th, .enlarged td { padding-inline: 18px; }
+.enlarged .rp-readout th:first-child { width: 25%; }
 </style>

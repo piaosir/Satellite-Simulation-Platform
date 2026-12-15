@@ -340,6 +340,7 @@ const fakeWins = [
   { id: 2, webContents: { id: 12, send: (ch, m) => winsSent.push([12, ch, m]) }, isDestroyed: () => false },
   { id: 3, webContents: { id: 13, send: (ch, m) => winsSent.push([13, ch, m]) }, isDestroyed: () => false }
 ]
+const externalReferences = []
 const fakeElectron = {
   ipcMain: { handle: (ch, fn) => handlers.set(ch, fn), on: () => {}, removeHandler: () => {} },
   dialog: {
@@ -350,7 +351,7 @@ const fakeElectron = {
   BrowserWindow: { fromWebContents: () => null, getAllWindows: () => fakeWins },
   app: { getPath: () => TMP, isPackaged: false, getVersion: () => '0' },
   shell: {
-    openExternal: async () => {},
+    openExternal: async url => { externalReferences.push(url) },
     openPath: async (p) => { opened.push(p); return '' },
     showItemInFolder: (p) => { shown.push(p) },
     trashItem: async (p) => { trashed.push(p); fs.renameSync(p, path.join(TMP, 'bin-' + trashed.length)) }
@@ -382,6 +383,12 @@ try {
     quitApp: () => { quitCalls++ }, sceneRelay: (c) => { relayed.push(c); return true }
   })
   const call = (ch, sender, ...a) => handlers.get(ch)({ sender: sender || { id: 99 } }, ...a)
+
+  const pdf = require(path.join(ROOT, 'electron/services/references.js')).primaryUrl('ITU-R P.618-14')
+  ok(await call('app:openReference', null, pdf) && externalReferences[0] === pdf, '⑤ 文献链接由系统浏览器打开')
+  for (const bad of [null, 'file:///a.pdf', 'https://example.org/', pdf + '?other=1']) {
+    ok(await call('app:openReference', null, bad) === false && externalReferences.length === 1, '⑤ 拒绝台账以外的网址')
+  }
 
   // app:quit
   await call('app:quit')

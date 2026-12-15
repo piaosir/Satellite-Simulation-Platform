@@ -28,9 +28,11 @@ import LbShareDialog from '../components/LbShareDialog.vue'
 import { createE2eShareAdapter } from './e2eShare.js'
 import LbSection from '../components/LbSection.vue'
 import { createLibraryAdder } from '../shared/lbLibrary.js'
+import { withoutRetiredKeys } from '../shared/lbRetiredKeys.js'
 import LbLibrary from '../components/LbLibrary.vue'
 import LbResourceIcon from '../components/LbResourceIcon.vue'
-import LbDispCtl from '../components/LbDispCtl.vue'
+import LbUnitCtl from '../components/LbUnitCtl.vue'
+import { useE2eZoom, MIN_ZOOM, MAX_ZOOM } from './useE2eZoom.js'
 import WinStatusBar from '../components/WinStatusBar.vue'
 import { isUnitAdaptive, onUnitModeChange } from '../shared/lbUnitMode.js'   // 结果显示单位档（功能区「单位」，出厂锁定）
 import { lbDocT } from '../shared/lbDocI18n.js'
@@ -93,6 +95,7 @@ import { reportError, reportPartial } from '../shared/reportError.js'
 import { LIB_WINDOWS, libCopyTargets, copyLibEntry, externalLibEntries } from '../shared/lbShare.js'
 
 const api = typeof window !== 'undefined' ? window.api : null
+const { zoom, cssScale, stepZoom } = useE2eZoom(api?.e2e?.setZoomFactor)
 // 通知条（shared/useNotice.js）：toast＝普通回执，toastFile＝导出回执（附「打开 · 在文件夹中显示」），toastError＝常驻错误；
 // 调用即把本窗登记为 reportError 的出口。必须先于下面的 useConfigTree（它要拿 toast）——const 不像函数声明那样提升。
 const N = useNotice()
@@ -109,11 +112,11 @@ const sideResizing = ref('')
 function startResizeSide(e, panel) {
   const lib = panel === 'library'
   const w = lib ? libWidth : configsWidth, min = lib ? LIB_W_MIN : CFG_W_MIN, max = lib ? LIB_W_MAX : CFG_W_MAX
-  const startX = e.clientX, startW = w.value
+  const startX = e.clientX, startW = e.currentTarget.parentElement.offsetWidth
   // html.ui-col-resize（controls.css）：拖动全程整窗锁 col-resize 光标、禁选字——指针划过表格 / 按钮时光标不再跳
   sideResizing.value = panel; document.documentElement.classList.add('ui-col-resize')
   document.body.style.cursor = 'col-resize'; document.body.style.userSelect = 'none'
-  const move = (ev) => { w.value = Math.min(max, Math.max(min, startW + (ev.clientX - startX))) }
+  const move = (ev) => { w.value = Math.min(max, Math.max(min, startW + (ev.clientX - startX) / cssScale.value)) }
   const up = () => {
     sideResizing.value = ''; document.documentElement.classList.remove('ui-col-resize')
     document.body.style.cursor = ''; document.body.style.userSelect = ''
@@ -202,7 +205,7 @@ function applyLibrary(lib) {
     _legacyCarrierLib = lib.carrier
     for (const c of lib.carrier) if (c && c.id) _legacyCarriers.set(c.id, c.form || {})
   }
-  if (Array.isArray(lib.sat) && lib.sat.length) satConfigs.splice(0, satConfigs.length, ...lib.sat.map((c, i) => ({ id: c.id || ('satb' + (i + 1)), name: c.name || '', nameAuto: adoptAutoFlag('sat', c), form: { ...defaultsFor(SAT_FIELDS), ...c.form }, ngsoSat: normNgsoSat(c.ngsoSat) })))
+  if (Array.isArray(lib.sat) && lib.sat.length) satConfigs.splice(0, satConfigs.length, ...lib.sat.map((c, i) => ({ id: c.id || ('satb' + (i + 1)), name: c.name || '', nameAuto: adoptAutoFlag('sat', c), form: withoutRetiredKeys({ ...defaultsFor(SAT_FIELDS), ...c.form }), ngsoSat: normNgsoSat(c.ngsoSat) })))
   syncAutoNames(esConfigs, 'es'); syncAutoNames(satConfigs, 'sat')
   if (lib.seq) { _esSeq = Math.max(_esSeq, lib.seq.es || 1); _satSeq = Math.max(_satSeq, lib.seq.sat || 1) }
 }
@@ -216,15 +219,31 @@ const LIB_TABS = [
   { key: 'sat', label: '卫星', tip: '卫星库：轨道（GSO/NGSO）+ 透明转发器组 + 再生组 + 干扰八项，链上卫星节点按引用套用（行内可覆盖）' }
 ]
 const libTab = ref('station')
+const library = ref(null)
 const selEsId = ref(''), selSatId = ref('')
 const addLibConfig = createLibraryAdder({
   station: { items: esConfigs, create: makeEsConfig },
   sat: { items: satConfigs, create: makeSatConfig }
 }, editInLibrary)
 function editInLibrary(kind, id) {
-  showLibrary.value = true; libTab.value = kind
-  if (kind === 'sat') selSatId.value = id || ''
-  else selEsId.value = id || ''
+  showLibrary.value = true
+  const selected = kind === 'sat' ? selSatId : selEsId
+  const nextId = (kind === 'sat' ? resolveSat(id) : resolveEs(id))?.id || ''
+  if (libTab.value === kind && selected.value === nextId) library.value?.revealSelected()
+  libTab.value = kind
+  selected.value = nextId
+}
+function followLibrary() {
+  if (!showLibrary.value) return
+  // 传播段本身没有库条目，按信号方向定位发端。跳的载波也在起点节点上。
+  const node = cur.value?.nodes[sel.index]
+  if (!node) return
+  if (node.kind === 'es') editInLibrary('station', node.esId)
+  else editInLibrary('sat', node.satId)
+}
+function toggleLibrary() {
+  toggleSide('library')
+  followLibrary()
 }
 const esSummary = (c) => [c.form.antennaDiameter ? c.form.antennaDiameter + ' m' : '', c.form.opPowerW ? c.form.opPowerW + ' W' : ''].filter(Boolean).join(' · ')
 // 卫星条目摘要：先报轨道（GSO 报定点经度、NGSO 报选星名或高度/倾角），再报射频要点
@@ -280,8 +299,7 @@ function selectChain(i, event) {
   }
   const active = selectedRowIds.value.length && !selectedRowIds.value.includes(id)
     ? chains.findIndex((r) => selectedRowIds.value.includes(r._id)) : i
-  if (curIdx.value !== active) { sel.type = 'node'; sel.index = 0 }
-  curIdx.value = active
+  if (curIdx.value !== active) selectChainHead(active)
 }
 const selectedBudgetRows = computed(() => resultRowIndices(chains, selectedRowIds.value, cur.value?._id).map((i) => {
   const row = chains[i]
@@ -422,14 +440,19 @@ function renameChain(row, v) {
 }
 // ★ 这里曾引用一个不存在的 ensureChainRate（三轮的迁移函数，四轮删了定义漏了调用点）——
 //   点「＋ 链路」当场 ReferenceError，按钮看起来没反应。新链的体制由 defaultChain/ensureSegCarriers 保证。
-function addChain() { selectedRowIds.value = []; const c = defaultChain(); ensureSegCarriers(c); chains.push(c); syncChainNames(); curIdx.value = chains.length - 1; sel.type = 'node'; sel.index = 0 }
+function addChain() {
+  selectedRowIds.value = []
+  const c = defaultChain()
+  ensureSegCarriers(c); chains.push(c); syncChainNames()
+  selectChainHead(chains.length - 1)
+}
 function duplicateChain(i) {
   selectedRowIds.value = []
   const src = chains[i]; if (!src) return
   const copy = JSON.parse(JSON.stringify(src))
   copy._id = uid('c'); copy.name = src.nameAuto ? '' : copyNameOf(src.name)
   copy.nodes.forEach((n) => { n._id = uid('n') }); copy.hops.forEach((h) => { h._id = uid('h') })
-  chains.splice(i + 1, 0, copy); syncChainNames(); curIdx.value = i + 1
+  chains.splice(i + 1, 0, copy); syncChainNames(); selectChainHead(i + 1)
 }
 function removeChain(i) {
   selectedRowIds.value = []
@@ -437,7 +460,7 @@ function removeChain(i) {
   const id = chains[i]._id
   chains.splice(i, 1)
   delete results[id]; delete errors[id]
-  curIdx.value = Math.min(curIdx.value, chains.length - 1)
+  selectChainHead(Math.min(curIdx.value, chains.length - 1))
 }
 
 // —— 链路条编辑：插入 / 删除 / 类型切换 ——
@@ -456,7 +479,7 @@ const EDIT_BLOCKED = {
 function afterEdit(row, r) {
   if (!r.ok) { if (r.error) toast(EDIT_BLOCKED[r.error] || r.error); return }
   clearSolved(row); syncChainNames(); markStale()
-  sel.type = 'node'; sel.index = r.sel
+  onSelect({ type: 'node', index: r.sel })
 }
 function insertNode(hopIdx, kind) {
   const row = cur.value; if (!row) return
@@ -476,6 +499,7 @@ function toggleKind(i) {
   if (i === 0 || i === row.nodes.length - 1) { toast('端点卫星按载荷直发 / 解调结算口径，不设透明转发'); return }
   nd.kind = nd.kind === 'txp' ? 'regen' : 'txp'
   ensureSegCarriers(row); markStale()
+  onSelect({ type: 'node', index: i })
 }
 // 端点在「地球站 ⇄ 卫星」之间切换：链两端不必是地球站——载波可以从星上发起（星上载荷直发），
 // 也可以在星上解调结算（只算上行段）。切完相邻那一段的类型会变（星地 ⇄ 星间），照例重新播种。
@@ -509,15 +533,54 @@ function toggleLink(i) {
   const h = row.hops[i]; if (!h) return
   h.link = h.link === 'laser' ? 'rf' : 'laser'
   markStale()
+  onSelect({ type: 'hop', index: i })
 }
-function onSelect(s) { sel.type = s.type; sel.index = s.index }
 
 // ============ 检查器 ============
+const inspector = ref(null)
+const carrierSection = ref(null)
+const workArea = ref(null)
+// 缩放前在看链路图时，保留当前链路行；已经滚到详细预算时不抢回定位。
+watch(zoom, () => {
+  const box = workArea.value
+  const strip = box?.querySelector('.cs-flow > .on')?.closest('.cs-scroll')
+  if (!strip) return
+  const before = strip.getBoundingClientRect(), view = box.getBoundingClientRect()
+  if (before.bottom <= view.top || before.top >= view.bottom) return
+  requestAnimationFrame(() => {
+    if (!strip.isConnected) return
+    const r = strip.getBoundingClientRect(), b = box.getBoundingClientRect()
+    if (r.top < b.top) box.scrollTop += (r.top - b.top) / cssScale.value
+    else if (r.bottom > b.bottom) box.scrollTop += (r.bottom - b.bottom) / cssScale.value
+  })
+}, { flush: 'sync' })
+
+function selectChainHead(index) {
+  curIdx.value = index
+  onSelect({ type: 'node', index: 0 })
+}
+function onSelect({ type, index, carrier = false }) {
+  sel.type = type; sel.index = index
+  followLibrary()
+  // 只移动检查器自己的滚动条，重复点击同一节点也能回到开头。
+  nextTick(() => {
+    if (inspector.value) inspector.value.scrollTop = carrier ? carrierSection.value?.offsetTop || 0 : 0
+  })
+}
 const selNode = computed(() => (cur.value && sel.type === 'node') ? cur.value.nodes[sel.index] : null)
 const selHop = computed(() => (cur.value && sel.type === 'hop') ? cur.value.hops[sel.index] : null)
 const selHopType = computed(() => {
   if (!cur.value || sel.type !== 'hop') return null
   return hopTypeOf(cur.value.nodes[sel.index], cur.value.nodes[sel.index + 1], cur.value.hops[sel.index])
+})
+const inspectorTitle = computed(() => {
+  const nd = selNode.value
+  if (nd) return nd.name || (nd.kind === 'es' ? resolveEs(nd.esId) : resolveSat(nd.satId))?.name || ''
+  const labels = {
+    up: byLang('星地上行', 'Uplink'), down: byLang('星地下行', 'Downlink'),
+    laser: byLang('星间激光', 'Laser ISL'), isl: byLang('星间微波', 'RF ISL')
+  }
+  return labels[selHopType.value] || ''
 })
 const selHopFields = computed(() => {
   const t = selHopType.value
@@ -615,7 +678,7 @@ async function cityFlip() {
       top = Math.max(top, b.top); bottom = Math.min(bottom, b.bottom)
     }
   }
-  const below = bottom - r.bottom, above = r.top - top
+  const below = (bottom - r.bottom) / cssScale.value, above = (r.top - top) / cssScale.value
   const up = below < CITY_POP_H && above > below
   cityUp.value = up
   cityMaxH.value = Math.max(96, Math.min(CITY_POP_H, (up ? above : below) - 8))
@@ -1236,9 +1299,8 @@ const { reportDlg, reportVariant, openReportDialog, openSlaReportDialog, submitR
   },
   slaParams: (lang) => slaParamRows(slaParams, lang),
   beforeSla: ensureSlaScan,   // 导出含 SLA 的报告前把惰性扫描补齐
-  // 卫星名/频段留空：一条链跨几颗星、上下行各一个频段，取其一填进封面就是以偏概全。
-  // 计算方式是本窗唯一的那一种，如实报出。
-  calc: (lang) => ({ satelliteName: '', frequencyBand: '', mode: lang === 'en' ? 'Forward level recursion' : '正向电平递推' }),
+  // 一条链可跨多颗星，封面不单列卫星名。
+  calc: (lang) => ({ satelliteName: '', mode: lang === 'en' ? 'Forward level recursion' : '正向电平递推' }),
   // —— 独立《服务等级指标（SLA）》报告：不取图、不组瀑布，只把各链的 SLA 块与档位表组成模型 ——
   slaCount: () => slaCount.value,
   slaMonthly: () => (Number(slaParams.monthly) ? 1 : 0),
@@ -1433,7 +1495,7 @@ function applyState(st) {
   scanGeoSeeds(true)   // 只记录载入态的几何指纹：存盘值优先，此后的输入改动才触发建议值回填
   scanSites(fresh ? 'all' : 'prime')   // 站址取值同理：存盘场景认存盘值，出厂空白场景照站址取
   selectedRowIds.value = []; rowAnchor = 0
-  curIdx.value = 0; sel.type = 'node'; sel.index = 0
+  selectChainHead(0)
   // 上一份的结果态整套清掉：结果 / 报错 / 自动档解出的几何（按链 _id 落表，新链 _id 全换新）/ 详细预算；
   // 「输入已变」灯复位——不复位的话它一直亮着（换上来的这份根本还没算过，没有「结果过期」可言）
   for (const k of Object.keys(results)) delete results[k]
@@ -1574,7 +1636,7 @@ async function mergeLibFromDisk() {
   const fresh = (kind, arr) => externalLibEntries(lib, kind, arr).filter((c) => !_libGone.has(c.id))
   const es = fresh('es', esConfigs), sat = fresh('sat', satConfigs)
   for (const c of es) esConfigs.push({ id: c.id, name: c.name || '', nameAuto: adoptAutoFlag('es', c), form: { ...defaultsFor(ES_FIELDS), ...c.form } })
-  for (const c of sat) satConfigs.push({ id: c.id, name: c.name || '', nameAuto: adoptAutoFlag('sat', c), form: { ...defaultsFor(SAT_FIELDS), ...c.form }, ngsoSat: normNgsoSat(c.ngsoSat) })
+  for (const c of sat) satConfigs.push({ id: c.id, name: c.name || '', nameAuto: adoptAutoFlag('sat', c), form: withoutRetiredKeys({ ...defaultsFor(SAT_FIELDS), ...c.form }), ngsoSat: normNgsoSat(c.ngsoSat) })
   const n = es.length + sat.length
   if (n) toast(`资源库新增 ${n} 条`)
 }
@@ -1852,7 +1914,7 @@ async function importChains(list, newConfig) {
   scanSites('live', fixAlt)
   syncChainNames()
   selectedRowIds.value = []
-  curIdx.value = at; sel.type = 'node'; sel.index = 0
+  selectChainHead(at)
   const n = new Set(jobs.map((j, i) => j.c.grp || '#' + i)).size, nChains = rows.length   // 一条图上链路（grp）可展开成多条链（支路）
   toast(byLang(
     `已导入 ${n} 条链路${nChains > n ? `（${nChains} 条链）` : ''}${skipped ? `，${skipped} 条不适用已跳过` : ''}`,
@@ -1912,7 +1974,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="lb-shell" @dragover="onWinDragOver" @drop="onWinDrop">
+  <div class="lb-shell" :style="{ '--e2-scale': cssScale }" @dragover="onWinDragOver" @drop="onWinDrop">
     <ActivationLock />
     <!-- 配置右键菜单（五窗共用一份，条目与快捷键一致） -->
     <ConfigTreeMenu
@@ -1924,7 +1986,80 @@ onMounted(async () => {
     />
     <!-- 历史版本（自动保存的后悔药）：还原 / 用那一版另建副本 -->
     <LbVersionsDialog v-model:open="verDlg.open" ns="e2e" :cfg-id="verDlg.id" :cfg-name="verDlg.name" @restore="restoreVersion" @duplicate="duplicateVersion" />
-    <div class="lb-body">
+    <div class="lbr">
+      <div class="e2-tools">
+        <div class="lbr-g">
+          <div class="lbr-items">
+            <button class="lbr-big" :class="{ on: showConfigs }" :aria-pressed="(showConfigs) ? 'true' : 'false'" :title="showConfigs ? '隐藏左侧「配置列表」栏（腾出工作区宽度）' : '左侧栏显示「配置列表」'" @click="toggleSide('configs')"><Icon name="panel-left" :size="16" />配置列表</button>
+            <button class="lbr-big" :class="{ on: showLibrary }" :aria-pressed="(showLibrary) ? 'true' : 'false'" :title="`资源库：地球站 ${esConfigs.length} · 卫星 ${satConfigs.length}`" @click="toggleLibrary"><Icon name="folder-open" :size="16" />资源库</button>
+            <!-- 配置自动保存（无「保存」按钮）：这里是它的后悔药；写盘失败时旁边多出一枚告警，单击即重试 -->
+            <button class="lbr-big" :disabled="!api || !activeId" title="历史版本：自动留存于打开时、编辑中每 10 分钟、还原前" @click="openVersions(activeId)"><Icon name="history" :size="16" />历史版本</button>
+            <button class="lbr-big" :disabled="!api" title="分享 / 导入：配置（可多选）+ 资源库条目（可多选）——分享码 / 文件 / 发给用户ID" @click="openShareDlg"><Icon name="external-link" :size="16" />分享</button>
+            <button v-if="saveError" class="lbr-big lbx-savefail" :title="'配置未能写入磁盘：' + saveError + '。单击重试'" @click="autosave.flush()"><Icon name="alert-triangle" :size="16" />未写入</button>
+            <button class="lbr-big" :class="{ spin: refreshing }" :disabled="!api" title="刷新最新设置（城市库 / 载波信号选项）" @click="refreshLatest">
+              <Icon name="refresh-cw" :size="16" />
+              刷新
+            </button>
+          </div>
+          <div class="lbr-cap">文件</div>
+        </div>
+        <div class="lbr-g">
+          <div class="lbr-items">
+            <div class="lbr-form">
+              <!-- 原第三行「算法 · 正向递推」是固定说明（CLAUDE.md），已删，三行竖排还会把功能区撑高一截；
+                   其口径挪到本组组名「计算」的 title 上。★ 不并进下面「几何」的 title：英文界面按整串查词典，
+                   拼出来的新串查不到，会译成中英夹杂的残句 -->
+              <label title="自动模式按轨道和最低工作仰角求最差工况，手动模式逐段指定距离和仰角"><span>几何</span>
+                <select v-model="geoMode" style="width: 86px"><option v-for="g in GEO_MODES" :key="g.v" :value="g.v">{{ g.l }}</option></select>
+              </label>
+              <label v-if="!geoManual" title="从起点起在此时窗内解最差工况几何"><span>时窗</span>
+                <select v-model.number="geoHorizonHours" style="width: 86px"><option v-for="h in HORIZONS" :key="h.v" :value="h.v">{{ h.l }}</option></select>
+              </label>
+            </div>
+            <!-- 搜索起点另起一列（第三行会把功能区撑高）：指定档在下一行给时刻框 + 时区角标 -->
+            <div v-if="!geoManual" class="lbr-form">
+              <label title="搜索时窗起点：时间轴＝主窗口时间轴当前时刻；系统时钟＝点「计算」时的系统时间；指定＝给定时刻（随配置保存）"><span>起点</span>
+                <select v-model="geoT0Mode" style="width: 86px"><option v-for="m in GEO_T0_MODES" :key="m.v" :value="m.v">{{ m.l }}</option></select>
+              </label>
+              <div v-if="geoT0Mode === 'fixed'" class="lbr-row">
+                <WallTimeInput :tz="tzMode" step="1" class="lbr-dt" title="搜索时窗起点" :value="t0Val" @commit="t0Commit" />
+                <TzPicker v-model="tzMode" :ms="t0RefMs" class="lbr-tz" title="时刻的时标时区：本机 / UTC / UTC±N">{{ t0TzTag }}</TzPicker>
+              </div>
+            </div>
+            <button class="lbr-big primary" :disabled="computing" :title="`计算全部 ${chains.length} 条链路（Ctrl+Enter）`" @click="compute">
+              <svg viewBox="0 0 16 16" class="lbr-svg fill"><path d="M4 2.5 13 8 4 13.5z" /></svg>
+              {{ computing ? '计算中…' : '计算' }}
+            </button>
+            <!-- 几何工具统一挂在「计算」组（三窗同一处、同一枚图标）：只服务于手动几何档 -->
+            <button class="lbr-big" :disabled="!gsHops.length || !geoManual" title="按站址、仰角和轨道高度计算 WGS-84 最大斜距，可应用于本段或全部星地段" @click="slantToolOpen = true"><Icon name="ruler-dimension-line" :size="16" />斜距</button>
+            <button class="lbr-big" :disabled="!spaceHops.length || !geoManual" title="按两星轨道计算星间距离，可应用于本段或全部星间段" @click="islToolOpen = true"><Icon name="ruler-dimension-line" :size="16" />星间距离</button>
+          </div>
+          <div class="lbr-cap" title="端到端仅有正向电平递推一种算法：多跳下反算欠定（目标余量可由发信站功放、任一透明星回退、任一再生星 EIRP 补足）">计算</div>
+        </div>
+        <div class="lbr-g">
+          <div class="lbr-items">
+            <button class="lbr-big" :disabled="!chains.length" :title="chains.length ? '按当前计算结果给出 SLA 条款建议值：可用度 / 带宽与速率 / 时延与丢包 / 故障响应与恢复 / 发射合规（逐条可改采用值、可勾选列入报告）' : '暂无链路。'" @click="openSlaDlg">
+              <Icon name="shield-check" :size="16" />
+              SLA
+            </button>
+            <button class="lbr-big" :disabled="reportDlg.busy || !chains.length" :title="chains.length ? '生成交付级报告：Excel（总报告 + 逐链路详情）/ Word（封面 · 目录 · 正文）/ PDF（封面 · 目录 · 总报告 · 逐链路详情）' : '暂无链路。'" @click="openReportDialog"><Icon name="file-export" :size="16" />{{ reportDlg.busy ? '生成中…' : '报告' }}</button>
+            <button class="lbr-big" :disabled="!segments.length" title="复制当前详细预算（TSV，可直接粘贴到 Excel）" @click="copyWaterfallTsv"><Icon name="copy" :size="16" />TSV</button>
+          </div>
+          <div class="lbr-cap">导出</div>
+        </div>
+        <LbUnitCtl />
+      </div>
+      <div class="lbr-g e2-zoom">
+        <div class="lbr-items">
+          <button class="lbf-btn" :disabled="zoom <= MIN_ZOOM" :title="byLang('缩小 (Ctrl+−)', 'Zoom out (Ctrl+−)')" @click="stepZoom(-1)">−</button>
+          <button class="lbf-btn lbf-val" :title="byLang('恢复 100% (Ctrl+0)', 'Reset to 100% (Ctrl+0)')" @click="zoom = 100">{{ zoom }}%</button>
+          <button class="lbf-btn" :disabled="zoom >= MAX_ZOOM" :title="byLang('放大 (Ctrl++)', 'Zoom in (Ctrl++)')" @click="stepZoom(1)">+</button>
+        </div>
+        <div class="lbr-cap">缩放</div>
+      </div>
+    </div>
+
+    <div class="lb-body" :class="{ 'e2-both': showConfigs && showLibrary }">
       <!-- ① 左侧文件区：配置列表在左，资源库在右，可同时显示 -->
       <aside v-show="showConfigs" class="lb-col lb-side lb-configs" :class="{ resizing: sideResizing === 'configs' }" :style="{ width: configsWidth + 'px' }">
         <div class="lb-col-hd">
@@ -1964,7 +2099,7 @@ onMounted(async () => {
           </button>
         </nav>
         <div class="lb-libpane">
-          <LbLibrary v-if="libTab === 'station'" v-model="selEsId" layout="column" :items="esConfigs" :summary="esSummary" name-placeholder="站型名称"
+          <LbLibrary v-if="libTab === 'station'" ref="library" v-model="selEsId" layout="column" :items="esConfigs" :summary="esSummary" name-placeholder="站型名称"
                      auto-tip="天线口径" :copy-targets="copyTargetsOf('es')" @copy-to="(c, ns) => copyLibTo('es', c, ns)"
                      @add="addLibConfig('station')" @duplicate="duplicateEsConfig" @remove="removeEsConfig" @toast="toast">
             <template #editor-actions="{ cfg }">
@@ -1973,14 +2108,14 @@ onMounted(async () => {
             </template>
             <template #default="{ cfg }"><EarthStationPanel :form="cfg.form" :common-fields="ES_COMMON_FIELDS" :tx-fields="ES_TX_FIELDS" :rx-fields="ES_RX_FIELDS" /></template>
           </LbLibrary>
-          <LbLibrary v-else v-model="selSatId" layout="column" :items="satConfigs" :summary="satSummary" name-placeholder="卫星名（列表用）"
+          <LbLibrary v-else ref="library" v-model="selSatId" layout="column" :items="satConfigs" :summary="satSummary" name-placeholder="卫星名（列表用）"
                      auto-tip="卫星名称" :copy-targets="copyTargetsOf('sat')" @copy-to="(c, ns) => copyLibTo('sat', c, ns)"
                      @add="addLibConfig('sat')" @duplicate="duplicateSatConfig" @remove="removeSatConfig" @toast="toast">
             <template #editor-actions="{ cfg }">
               <button class="lb-mini" title="创建此卫星的副本" @click="duplicateSatConfig(cfg)"><Icon name="copy" :size="12" /> 创建副本</button>
               <button class="lb-mini" title="删除此卫星" :disabled="satConfigs.length <= 1" @click="removeSatConfig(cfg)">删除</button>
             </template>
-            <template #default="{ cfg }"><E2eSatPanel :form="cfg.form" :ngso-sat="cfg.ngsoSat" :sat-tree="satTree" /></template>
+            <template #default="{ cfg }"><E2eSatPanel :key="cfg.id" :form="cfg.form" :ngso-sat="cfg.ngsoSat" :sat-tree="satTree" /></template>
           </LbLibrary>
         </div>
         <div class="lb-cfg-resizer" title="拖动调整资源库栏宽度" @mousedown.prevent="startResizeSide($event, 'library')"></div>
@@ -1988,70 +2123,7 @@ onMounted(async () => {
 
       <!-- ② 主区 -->
       <section class="lb-col lb-build">
-        <div class="lbr">
-          <div class="lbr-g">
-            <div class="lbr-items">
-              <button class="lbr-big" :class="{ on: showConfigs }" :aria-pressed="(showConfigs) ? 'true' : 'false'" :title="showConfigs ? '隐藏左侧「配置列表」栏（腾出工作区宽度）' : '左侧栏显示「配置列表」'" @click="toggleSide('configs')"><Icon name="panel-left" :size="16" />配置列表</button>
-              <button class="lbr-big" :class="{ on: showLibrary }" :aria-pressed="(showLibrary) ? 'true' : 'false'" :title="`资源库：地球站 ${esConfigs.length} · 卫星 ${satConfigs.length}`" @click="toggleSide('library')"><Icon name="folder-open" :size="16" />资源库</button>
-              <!-- 配置自动保存（无「保存」按钮）：这里是它的后悔药；写盘失败时旁边多出一枚告警，单击即重试 -->
-              <button class="lbr-big" :disabled="!api || !activeId" title="历史版本：自动留存于打开时、编辑中每 10 分钟、还原前" @click="openVersions(activeId)"><Icon name="history" :size="16" />历史版本</button>
-              <button class="lbr-big" :disabled="!api" title="分享 / 导入：配置（可多选）+ 资源库条目（可多选）——分享码 / 文件 / 发给用户ID" @click="openShareDlg"><Icon name="external-link" :size="16" />分享</button>
-              <button v-if="saveError" class="lbr-big lbx-savefail" :title="'配置未能写入磁盘：' + saveError + '。单击重试'" @click="autosave.flush()"><Icon name="alert-triangle" :size="16" />未写入</button>
-              <button class="lbr-big" :class="{ spin: refreshing }" :disabled="!api" title="刷新最新设置（城市库 / 载波信号选项）" @click="refreshLatest">
-                <Icon name="refresh-cw" :size="16" />
-                刷新
-              </button>
-            </div>
-            <div class="lbr-cap">文件</div>
-          </div>
-          <div class="lbr-g">
-            <div class="lbr-items">
-              <div class="lbr-form">
-                <!-- 原第三行「算法 · 正向递推」是固定说明（CLAUDE.md），已删，三行竖排还会把功能区撑高一截；
-                     其口径挪到本组组名「计算」的 title 上。★ 不并进下面「几何」的 title：英文界面按整串查词典，
-                     拼出来的新串查不到，会译成中英夹杂的残句 -->
-                <label title="自动模式按轨道和最低工作仰角求最差工况，手动模式逐段指定距离和仰角"><span>几何</span>
-                  <select v-model="geoMode" style="width: 86px"><option v-for="g in GEO_MODES" :key="g.v" :value="g.v">{{ g.l }}</option></select>
-                </label>
-                <label v-if="!geoManual" title="从起点起在此时窗内解最差工况几何"><span>时窗</span>
-                  <select v-model.number="geoHorizonHours" style="width: 86px"><option v-for="h in HORIZONS" :key="h.v" :value="h.v">{{ h.l }}</option></select>
-                </label>
-              </div>
-              <!-- 搜索起点另起一列（第三行会把功能区撑高）：指定档在下一行给时刻框 + 时区角标 -->
-              <div v-if="!geoManual" class="lbr-form">
-                <label title="搜索时窗起点：时间轴＝主窗口时间轴当前时刻；系统时钟＝点「计算」时的系统时间；指定＝给定时刻（随配置保存）"><span>起点</span>
-                  <select v-model="geoT0Mode" style="width: 86px"><option v-for="m in GEO_T0_MODES" :key="m.v" :value="m.v">{{ m.l }}</option></select>
-                </label>
-                <div v-if="geoT0Mode === 'fixed'" class="lbr-row">
-                  <WallTimeInput :tz="tzMode" step="1" class="lbr-dt" title="搜索时窗起点" :value="t0Val" @commit="t0Commit" />
-                  <TzPicker v-model="tzMode" :ms="t0RefMs" class="lbr-tz" title="时刻的时标时区：本机 / UTC / UTC±N">{{ t0TzTag }}</TzPicker>
-                </div>
-              </div>
-              <button class="lbr-big primary" :disabled="computing" :title="`计算全部 ${chains.length} 条链路（Ctrl+Enter）`" @click="compute">
-                <svg viewBox="0 0 16 16" class="lbr-svg fill"><path d="M4 2.5 13 8 4 13.5z" /></svg>
-                {{ computing ? '计算中…' : '计算' }}
-              </button>
-              <!-- 几何工具统一挂在「计算」组（三窗同一处、同一枚图标）：只服务于手动几何档 -->
-              <button class="lbr-big" :disabled="!gsHops.length || !geoManual" title="按站址、仰角和轨道高度计算 WGS-84 最大斜距，可应用于本段或全部星地段" @click="slantToolOpen = true"><Icon name="ruler-dimension-line" :size="16" />斜距</button>
-              <button class="lbr-big" :disabled="!spaceHops.length || !geoManual" title="按两星轨道计算星间距离，可应用于本段或全部星间段" @click="islToolOpen = true"><Icon name="ruler-dimension-line" :size="16" />星间距离</button>
-            </div>
-            <div class="lbr-cap" title="端到端仅有正向电平递推一种算法：多跳下反算欠定（目标余量可由发信站功放、任一透明星回退、任一再生星 EIRP 补足）">计算</div>
-          </div>
-          <div class="lbr-g">
-            <div class="lbr-items">
-              <button class="lbr-big" :disabled="!chains.length" :title="chains.length ? '按当前计算结果给出 SLA 条款建议值：可用度 / 带宽与速率 / 时延与丢包 / 故障响应与恢复 / 发射合规（逐条可改采用值、可勾选列入报告）' : '暂无链路。'" @click="openSlaDlg">
-                <Icon name="shield-check" :size="16" />
-                SLA
-              </button>
-              <button class="lbr-big" :disabled="reportDlg.busy || !chains.length" :title="chains.length ? '生成交付级报告：Excel（总报告 + 逐链路详情）/ Word（封面 · 目录 · 正文）/ PDF（封面 · 目录 · 总报告 · 逐链路详情）' : '暂无链路。'" @click="openReportDialog"><Icon name="file-export" :size="16" />{{ reportDlg.busy ? '生成中…' : '报告' }}</button>
-              <button class="lbr-big" :disabled="!segments.length" title="复制当前详细预算（TSV，可直接粘贴到 Excel）" @click="copyWaterfallTsv"><Icon name="copy" :size="16" />TSV</button>
-            </div>
-            <div class="lbr-cap">导出</div>
-          </div>
-          <LbDispCtl />
-        </div>
-
-        <div class="lbx-flow lbx-cards" :class="{ 'lbx-stale-res': !!(resultsStale) }">
+        <div ref="workArea" class="lbx-flow lbx-cards" :class="{ 'lbx-stale-res': !!(resultsStale) }">
           <!-- 上：链路列表 -->
           <LbSection id="links" title="端到端链路" :count="chains.length">
             <template #actions>
@@ -2113,137 +2185,32 @@ onMounted(async () => {
             <div v-if="rateMismatchText" class="lb-err">{{ rateMismatchText }}</div>
           </LbSection>
 
-          <!-- 中：链路条编辑器 ‖ 右：检查器 -->
+          <!-- 链路条与详细预算共用中栏，检查器独立滚动 -->
           <LbSection id="chain" title="链路构成" flow="chain" :no="selectedChainRows.length > 1 ? 0 : cur ? curIdx + 1 : 0" :summary="selectedChainRows.length > 1 ? '' : cur ? cur.name : ''">
-            <div class="e2-mid">
-              <div class="e2-strip e2-chain-list">
-                <section v-for="entry in selectedChainRows" :key="entry.row._id" class="e2-chain-item" :data-chain-id="entry.row._id">
-                  <div v-if="selectedChainRows.length > 1" class="e2-chain-hd"><b class="lbx-rr-no">#{{ entry.no }}</b><span data-i18n-skip>{{ entry.row.name }}</span></div>
-                  <ChainStrip :row="entry.row" :result="results[entry.row._id] || null" :sel="entry.index === curIdx ? sel : {}"
-                              :sat-name="(nd) => (resolveSat(nd.satId) || {}).name"
-                              :sat-val="satVal" :es-name="(nd) => (resolveEs(nd.esId) || {}).name"
-                              :seg-carrier="(si) => segCarrierNameOf(entry.row, si)"
-                              :solved="geoSolved[entry.row._id] || null"
-                              @select="(s) => onChainAction(entry, onSelect, s)"
-                              @insert="(i, kind) => onChainAction(entry, insertNode, i, kind)"
-                              @remove="(kind, i) => onChainAction(entry, removeAt, kind, i)"
-                              @toggle-kind="(i) => onChainAction(entry, toggleKind, i)"
-                              @toggle-link="(i) => onChainAction(entry, toggleLink, i)"
-                              @toggle-endpoint="(i) => onChainAction(entry, toggleEndpoint, i)"
-                              @extend-end="(i, kind) => onChainAction(entry, extendEnd, i, kind)" />
-                </section>
-              </div>
-              <aside class="e2-insp">
-                <div v-if="selectedChainRows.length > 1 && cur" class="e2-insp-chain"><b class="lbx-rr-no">#{{ curIdx + 1 }}</b><span data-i18n-skip>{{ cur.name }}</span></div>
-                <div class="e2-insp-hd">
-                  <span class="e2-insp-t"><LbResourceIcon v-if="selNode" :kind="selNode.kind === 'es' ? 'station' : 'sat'" />{{ sel.type === 'node' ? '节点' : '段' }}</span>
-                  <span class="e2-insp-s" data-i18n-skip>{{ sel.type === 'node' ? (selNode && selNode.name) : (selHopType === 'up' ? '星地上行' : selHopType === 'down' ? '星地下行' : selHopType === 'laser' ? '星间激光' : '星间微波') }}</span>
-                </div>
-                <div v-if="!cur" class="e2-insp-none">暂无链路。</div>
-                <template v-else-if="sel.type === 'node' && selNode">
-                  <!-- 收侧：解调器（按上一跳体制解调，实际门限 = 理论门限 + 本机实现损失） -->
-                  <template v-if="selEndSegIndex >= 0">
-                    <div class="e2-sub"><LbResourceIcon kind="carrier" />解调（入）</div>
-                    <div class="e2-ref">
-                      <span class="e2-ref-l" title="本节点按上一跳的载波体制解调">上一跳体制</span>
-                      <span class="e2-ro" data-i18n-skip>{{ segCarrierName(selEndSegIndex) }}</span>
-                    </div>
-                    <E2eFields :fields="NODE_DEMOD_FIELDS" :form="selNode" />
-                    <div v-if="selThresholdEff !== null" class="e2-ref">
-                      <span class="e2-ref-l" title="上一跳门限 C/N 与本节点解调实现损耗之和">实际门限 C/N</span>
-                      <span class="e2-ro">{{ selThresholdEff }} dB</span>
-                    </div>
-                  </template>
-                  <!-- 发侧：编码调制器（本节点发出的那一跳用什么体制；链首那份还定义业务速率） -->
-                  <template v-if="selSegIndex >= 0 && selNode.carrier">
-                    <div class="e2-sub"><LbResourceIcon kind="carrier" />调制（出）</div>
-                    <div v-if="sel.index > 0" class="e2-ref">
-                      <span class="e2-ref-l" title="由链首载波指定的端到端信息比特率">信息比特率</span>
-                      <span class="e2-ro">{{ chainInfoRate(cur) != null ? fmtQtyRate(chainInfoRate(cur)) : '—' }}</span>
-                    </div>
-                    <BasebandPanel :form="selNode.carrier" :options="basebandOpts" :calc-modes="[]" :rate-locked="sel.index > 0" />
-                  </template>
-                  <div class="e2-sub"><LbResourceIcon :kind="selNode.kind === 'es' ? 'station' : 'sat'" />{{ selNode.kind === 'es' ? '地球站' : '卫星' }}</div>
-                  <!-- 地球站节点 -->
-                  <template v-if="selNode.kind === 'es'">
-                    <div class="e2-ref">
-                      <span class="e2-ref-l">地球站</span>
-                      <select class="e2-sel wide" :value="resolveEs(selNode.esId)?.id" @change="selNode.esId = $event.target.value || addLibConfig('station')">
-                        <option value="">新增配置</option>
-                        <option v-for="o in esConfigs" :key="o.id" :value="o.id">{{ o.name }}</option>
-                      </select>
-                      <button class="e2-edit" title="在资源库中编辑该站型" @click="editInLibrary('station', selNode.esId)"><Icon name="external-link" :size="12" /></button>
-                    </div>
-                    <div v-if="nodeIsRelay" class="e2-tagline">地面转接站</div>
-                    <!-- 功放快调：跳起点（发信站 / 转接站上行侧）才有电平意义；空＝跟随库，占位显示库值 -->
-                    <E2eFields v-if="selSegIndex >= 0" :fields="NODE_ES_TX_FIELDS" :form="selNode" :base="selEsBase" />
-                    <div class="e2-ref">
-                      <label for="e2-site-name" class="e2-ref-l" :title="byLang('搜索城市或地图站址', 'Search cities or map sites')">站名</label>
-                      <div class="e2-city">
-                        <div class="e2-city-row">
-                          <input id="e2-site-name" v-model="selNode.name" class="e2-in wide" data-i18n-skip autocomplete="off"
-                                 @focus="cityFocus" @input="cityInput" @blur="cityClose"
-                                 @keydown.down.prevent="cityMove(1)" @keydown.up.prevent="cityMove(-1)"
-                                 @keydown.enter="cityEnter" @keydown.esc="cityClose" />
-                          <button type="button" class="e2-cityb" :title="siteTitle" aria-haspopup="dialog" @click="openSitePicker">
-                            <Icon name="map-pin" :size="12" />{{ byLang('选址', 'Site') }}
-                          </button>
-                        </div>
-                        <div v-if="cityOpen && cityHits.length" ref="cityPopEl" class="e2-city-pop"
-                             :class="{ up: cityUp }" :style="{ maxHeight: cityMaxH + 'px' }">
-                          <button v-for="(c, ci) in cityHits" :key="c.legend ? c.id : 'city:' + ci" class="e2-city-i" :class="{ on: ci === cityAt }" :aria-pressed="(ci === cityAt) ? 'true' : 'false'"
-                                  data-i18n-skip @mousedown.prevent="pickCity(c)" @mouseenter="cityAt = ci">
-                            <MarkLegend v-if="c.legend" :size="14" v-bind="c.legend" />
-                            <span class="e2-city-n" :title="cityName(c)">{{ cityName(c) }}</span>
-                            <span class="e2-city-x">{{ citySub(c) }}</span>
-                            <span class="e2-city-g">{{ cityGeo(c) }}</span>
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                    <E2eFields :fields="NODE_ES_SITE_FIELDS" :form="selNode" />
-                  </template>
-                  <!-- 卫星节点（透明 / 再生） -->
-                  <template v-else>
-                    <div class="e2-ref">
-                      <span class="e2-ref-l">卫星</span>
-                      <select class="e2-sel wide" :value="resolveSat(selNode.satId)?.id" @change="selNode.satId = $event.target.value || addLibConfig('sat')">
-                        <option value="">新增配置</option>
-                        <option v-for="o in satConfigs" :key="o.id" :value="o.id">{{ o.name }}</option>
-                      </select>
-                      <button class="e2-edit" title="在资源库中编辑该卫星" @click="editInLibrary('sat', selNode.satId)"><Icon name="external-link" :size="12" /></button>
-                    </div>
-                    <div class="e2-ref">
-                      <span class="e2-ref-l">名称</span>
-                      <input v-model="selNode.name" class="e2-in wide" data-i18n-skip :placeholder="selSatBase.satelliteName || ''" />
-                    </div>
-                    <div class="e2-tagline">{{ selNode.kind === 'regen' ? '再生（解调-重调）' : '透明（变频放大转发）' }}</div>
-                    <E2eFields :fields="selSatFields" :form="selNode.ov" :base="selSatBase" />
-                    <template v-if="selIntfFields.length">
-                      <div class="e2-sub"><Icon name="device-analytics" :size="14" /> 干扰</div>
-                      <E2eFields :fields="selIntfFields" :form="selNode.ov" :base="selSatBase" />
-                    </template>
-                  </template>
-                </template>
-                <template v-else-if="sel.type === 'hop' && selHop">
-                  <E2eFields :fields="selHopFields" :form="selHop" />
-                  <!-- 自动几何：本段解出来的斜距/仰角（或星间距离）——用户单元格不动，这里报实际送算的那份 -->
-                  <div v-if="!geoManual && curSolvedHop" class="e2-auto">
-                    <span class="e2-auto-l" title="按本段卫星轨道与站址求得的最差工况几何">自动几何</span>
-                    <template v-if="curSolvedHop.rangeKm">{{ curSolvedHop.rangeKm }} km</template>
-                    <template v-else>{{ curSolvedHop.slantRange }} km · {{ curSolvedHop.elevation }}°</template>
-                    <em v-if="curSolvedHop.method">{{ curSolvedHop.method }}</em>
-                  </div>
-                </template>
-              </aside>
+            <div class="e2-chain-list">
+              <section v-for="entry in selectedChainRows" :key="entry.row._id" class="e2-chain-item" :data-chain-id="entry.row._id">
+                <div v-if="selectedChainRows.length > 1" class="e2-chain-hd"><b class="lbx-rr-no">#{{ entry.no }}</b><span data-i18n-skip>{{ entry.row.name }}</span></div>
+                <ChainStrip :row="entry.row" :result="results[entry.row._id] || null" :sel="entry.index === curIdx ? sel : {}"
+                            :sat-name="(nd) => (resolveSat(nd.satId) || {}).name"
+                            :sat-val="satVal" :es-name="(nd) => (resolveEs(nd.esId) || {}).name"
+                            :seg-carrier="(si) => segCarrierNameOf(entry.row, si)"
+                            :solved="geoSolved[entry.row._id] || null"
+                            @select="(s) => onChainAction(entry, onSelect, s)"
+                            @insert="(i, kind) => onChainAction(entry, insertNode, i, kind)"
+                            @remove="(kind, i) => onChainAction(entry, removeAt, kind, i)"
+                            @toggle-kind="(i) => onChainAction(entry, toggleKind, i)"
+                            @toggle-link="(i) => onChainAction(entry, toggleLink, i)"
+                            @toggle-endpoint="(i) => onChainAction(entry, toggleEndpoint, i)"
+                            @extend-end="(i, kind) => onChainAction(entry, extendEnd, i, kind)" />
+              </section>
             </div>
           </LbSection>
 
           <!-- 下：结果文档区 -->
           <LbSection id="detail" title="详细预算" :stale="!!(resultsStale)" :no="selectedBudgetRows.length > 1 ? 0 : cur ? curIdx + 1 : 0" :summary="selectedBudgetRows.length > 1 ? '' : cur ? cur.name : ''">
             <template #nav>
-              <button class="lb-mini lb-mini-ico" :disabled="curIdx <= 0" title="上一条" @click="selectedRowIds = []; curIdx = curIdx - 1"><Icon name="chevron-up" :size="12" /></button>
-              <button class="lb-mini lb-mini-ico" :disabled="curIdx >= chains.length - 1" title="下一条" @click="selectedRowIds = []; curIdx = curIdx + 1"><Icon name="chevron-down" :size="12" /></button>
+              <button class="lb-mini lb-mini-ico" :disabled="curIdx <= 0" title="上一条" @click="selectedRowIds = []; selectChainHead(curIdx - 1)"><Icon name="chevron-up" :size="12" /></button>
+              <button class="lb-mini lb-mini-ico" :disabled="curIdx >= chains.length - 1" title="下一条" @click="selectedRowIds = []; selectChainHead(curIdx + 1)"><Icon name="chevron-down" :size="12" /></button>
             </template>
             <LbMultiBudget v-if="selectedBudgetRows.length > 1" :rows="selectedBudgetRows" :lang="reportLang" orbit-type="E2E" :adaptive="unitAdaptive" />
             <div v-else-if="cur && errors[cur._id]" class="lb-err">{{ errors[cur._id] }}</div>
@@ -2254,6 +2221,111 @@ onMounted(async () => {
             </div>
           </LbSection>
         </div>
+
+        <aside class="lb-col e2-insp">
+          <div class="lb-col-hd e2-insp-hd">
+            <b v-if="selectedChainRows.length > 1" class="lbx-rr-no">#{{ curIdx + 1 }}</b>
+            <span class="e2-insp-t"><LbResourceIcon v-if="selNode" :kind="selNode.kind === 'es' ? 'station' : 'sat'" />{{ sel.type === 'node' ? '节点' : '段' }}</span>
+            <span class="e2-insp-s" data-i18n-skip :title="inspectorTitle">{{ inspectorTitle }}</span>
+          </div>
+          <div ref="inspector" class="lbx-flow e2-insp-bd">
+            <div v-if="!cur" class="e2-insp-none">暂无链路。</div>
+            <template v-else-if="sel.type === 'node' && selNode">
+              <!-- 地球站节点 -->
+              <template v-if="selNode.kind === 'es'">
+                <div class="e2-ref">
+                  <span class="e2-ref-l">地球站</span>
+                  <select class="e2-sel wide" :value="resolveEs(selNode.esId)?.id" @change="selNode.esId = $event.target.value || addLibConfig('station'); followLibrary()">
+                    <option value="">新增配置</option>
+                    <option v-for="o in esConfigs" :key="o.id" :value="o.id">{{ o.name }}</option>
+                  </select>
+                  <button class="e2-edit" title="在资源库中编辑该站型" @click="editInLibrary('station', selNode.esId)"><Icon name="external-link" :size="12" /></button>
+                </div>
+                <div v-if="nodeIsRelay" class="e2-tagline">地面转接站</div>
+                <!-- 功放快调：跳起点（发信站 / 转接站上行侧）才有电平意义；空＝跟随库，占位显示库值 -->
+                <E2eFields v-if="selSegIndex >= 0" :fields="NODE_ES_TX_FIELDS" :form="selNode" :base="selEsBase" />
+                <div class="e2-ref">
+                  <label for="e2-site-name" class="e2-ref-l" :title="byLang('搜索城市或地图站址', 'Search cities or map sites')">站名</label>
+                  <div class="e2-city">
+                    <div class="e2-city-row">
+                      <input id="e2-site-name" v-model="selNode.name" class="e2-in wide" data-i18n-skip autocomplete="off"
+                             @focus="cityFocus" @input="cityInput" @blur="cityClose"
+                             @keydown.down.prevent="cityMove(1)" @keydown.up.prevent="cityMove(-1)"
+                             @keydown.enter="cityEnter" @keydown.esc="cityClose" />
+                      <button type="button" class="e2-cityb" :title="siteTitle" aria-haspopup="dialog" @click="openSitePicker">
+                        <Icon name="map-pin" :size="12" />{{ byLang('选址', 'Site') }}
+                      </button>
+                    </div>
+                    <div v-if="cityOpen && cityHits.length" ref="cityPopEl" class="e2-city-pop"
+                         :class="{ up: cityUp }" :style="{ maxHeight: cityMaxH + 'px' }">
+                      <button v-for="(c, ci) in cityHits" :key="c.legend ? c.id : 'city:' + ci" class="e2-city-i" :class="{ on: ci === cityAt }" :aria-pressed="(ci === cityAt) ? 'true' : 'false'"
+                              data-i18n-skip @mousedown.prevent="pickCity(c)" @mouseenter="cityAt = ci">
+                        <MarkLegend v-if="c.legend" :size="14" v-bind="c.legend" />
+                        <span class="e2-city-n" :title="cityName(c)">{{ cityName(c) }}</span>
+                        <span class="e2-city-x">{{ citySub(c) }}</span>
+                        <span class="e2-city-g">{{ cityGeo(c) }}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <E2eFields :fields="NODE_ES_SITE_FIELDS" :form="selNode" />
+              </template>
+              <!-- 卫星节点（透明 / 再生） -->
+              <template v-else>
+                <div class="e2-ref">
+                  <span class="e2-ref-l">卫星</span>
+                  <select class="e2-sel wide" :value="resolveSat(selNode.satId)?.id" @change="selNode.satId = $event.target.value || addLibConfig('sat'); followLibrary()">
+                    <option value="">新增配置</option>
+                    <option v-for="o in satConfigs" :key="o.id" :value="o.id">{{ o.name }}</option>
+                  </select>
+                  <button class="e2-edit" title="在资源库中编辑该卫星" @click="editInLibrary('sat', selNode.satId)"><Icon name="external-link" :size="12" /></button>
+                </div>
+                <div class="e2-ref">
+                  <span class="e2-ref-l">名称</span>
+                  <input v-model="selNode.name" class="e2-in wide" data-i18n-skip :placeholder="selSatBase.satelliteName || ''" />
+                </div>
+                <div class="e2-tagline">{{ selNode.kind === 'regen' ? '再生（解调-重调）' : '透明（变频放大转发）' }}</div>
+                <E2eFields :fields="selSatFields" :form="selNode.ov" :base="selSatBase" />
+                <template v-if="selIntfFields.length">
+                  <div class="e2-sub"><Icon name="device-analytics" :size="14" /> 干扰</div>
+                  <E2eFields :fields="selIntfFields" :form="selNode.ov" :base="selSatBase" />
+                </template>
+              </template>
+              <!-- 收侧：解调器（按上一跳体制解调，实际门限 = 理论门限 + 本机实现损失） -->
+              <template v-if="selEndSegIndex >= 0">
+                <div class="e2-sub"><LbResourceIcon kind="carrier" />解调（入）</div>
+                <div class="e2-ref">
+                  <span class="e2-ref-l" title="本节点按上一跳的载波体制解调">上一跳体制</span>
+                  <span class="e2-ro" data-i18n-skip>{{ segCarrierName(selEndSegIndex) }}</span>
+                </div>
+                <E2eFields :fields="NODE_DEMOD_FIELDS" :form="selNode" />
+                <div v-if="selThresholdEff !== null" class="e2-ref">
+                  <span class="e2-ref-l" title="上一跳门限 C/N 与本节点解调实现损耗之和">实际门限 C/N</span>
+                  <span class="e2-ro">{{ selThresholdEff }} dB</span>
+                </div>
+              </template>
+              <!-- 发侧：编码调制器（本节点发出的那一跳用什么体制；链首那份还定义业务速率） -->
+              <template v-if="selSegIndex >= 0 && selNode.carrier">
+                <div ref="carrierSection" class="e2-sub"><LbResourceIcon kind="carrier" />调制（出）</div>
+                <div v-if="sel.index > 0" class="e2-ref">
+                  <span class="e2-ref-l" title="由链首载波指定的端到端信息比特率">信息比特率</span>
+                  <span class="e2-ro">{{ chainInfoRate(cur) != null ? fmtQtyRate(chainInfoRate(cur)) : '—' }}</span>
+                </div>
+                <BasebandPanel :form="selNode.carrier" :options="basebandOpts" :calc-modes="[]" :rate-locked="sel.index > 0" />
+              </template>
+            </template>
+            <template v-else-if="sel.type === 'hop' && selHop">
+              <E2eFields :fields="selHopFields" :form="selHop" />
+              <!-- 自动几何：本段解出来的斜距/仰角（或星间距离）——用户单元格不动，这里报实际送算的那份 -->
+              <div v-if="!geoManual && curSolvedHop" class="e2-auto">
+                <span class="e2-auto-l" title="按本段卫星轨道与站址求得的最差工况几何">自动几何</span>
+                <template v-if="curSolvedHop.rangeKm">{{ curSolvedHop.rangeKm }} km</template>
+                <template v-else>{{ curSolvedHop.slantRange }} km · {{ curSolvedHop.elevation }}°</template>
+                <em v-if="curSolvedHop.method">{{ curSolvedHop.method }}</em>
+              </div>
+            </template>
+          </div>
+        </aside>
       </section>
     </div>
 
@@ -2300,10 +2372,52 @@ onMounted(async () => {
 <style scoped>
 /* 窗口骨架（.lb-shell / .lb-body / .lb-col / .lb-side / .lb-mini / .lb-dlg…）在 styles/lbworkbench.css，此处只留本窗的变体 */
 .lb-shell {
+  height: 100%;
+  zoom: var(--e2-scale);
   /* 上行 / 下行 = lbPlotTheme.js 的 SERIES 蓝 / 赭（与链路视图、图表同一对，四窗一致） */
   --up: #15619b; --dn: #b8571a;
 }
 html[data-theme='dark'] .lb-shell { --up: #4a8fc9; --dn: #d2792f; }
+
+/* 浏览器预览的 fixed 菜单使用视口坐标；桌面窗口的 --e2-scale 恒为 1。 */
+.lb-shell :deep(.menu-mask) { zoom: calc(1 / var(--e2-scale)); }
+.e2-tools { flex: 1; display: flex; min-width: 0; overflow-x: auto; }
+.e2-zoom::after { display: none; }
+.e2-zoom .lbf-btn { min-width: 26px; font-size: var(--fs-4); }
+.e2-zoom .lbf-val { min-width: 50px; font-size: var(--fs-3); cursor: pointer; background: transparent; border-color: transparent; }
+.e2-zoom .lbf-val:hover { background: var(--wash-hover); border-color: var(--border); }
+
+/* 优先给链路和参数栏留下操作空间，侧栏按需收窄，不覆盖记住的拖拽宽度。 */
+.lb-side { flex-shrink: 1; }
+.lb-configs { min-width: 180px; }
+.lb-lib { min-width: 300px; }
+.lb-build {
+  container: e2-work / inline-size; flex-flow: row wrap;
+  min-width: min(840px, 60%, max(0px, 100% - 480px));
+}
+.lbx-flow.lbx-cards { height: 100%; min-width: 0; gap: 12px; padding: 6px 12px 16px; }
+.lbx-cards > .lbx-sec { flex: none; }
+.e2-insp { flex: 0 0 clamp(276px, 31%, 340px); height: 100%; min-width: 0; border-left: 1px solid var(--border); }
+.e2-insp-hd { justify-content: flex-start; text-transform: none; }
+.e2-insp-bd { position: relative; overscroll-behavior: contain; padding: 8px 10px 14px; }
+.e2-insp .e2-insp-bd :deep(.sp-fields) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 252px), 1fr));
+}
+.e2-insp .e2-insp-bd :deep(.sp-l) { white-space: normal; overflow-wrap: anywhere; }
+/* 窄窗先合并两列文件区，尽量让选择对象和参数左右并排。 */
+@media (max-width: 1100px) {
+  .lb-body.e2-both {
+    display: grid; grid-template-columns: 300px minmax(0, 1fr);
+    grid-template-rows: max(100px, 20%) minmax(0, 1fr);
+  }
+  .e2-both .lb-side { grid-column: 1; width: 100% !important; }
+  .e2-both .lb-cfg-resizer { display: none; }
+  .e2-both .lb-build { grid-area: 1 / 2 / 3 / 3; min-width: 0; }
+}
+@container e2-work (max-width: 610px) {
+  .lbx-flow.lbx-cards { flex: 0 0 100%; height: 55%; }
+  .e2-insp { flex: 0 0 100%; height: 45%; border-left: 0; border-top: 1px solid var(--border-strong); }
+}
 
 /* 功能区「文件」组的刷新按钮：取数中图标旋转（按钮本体走公共 .lbr-big） */
 .lbr-big.spin .app-icon { animation: ui-spin .7s linear infinite; transform-origin: 50% 50%; }
@@ -2371,14 +2485,10 @@ html[data-theme='dark'] .lb-shell { --up: #4a8fc9; --dn: #d2792f; }
 }
 .e2-edit:hover { color: var(--accent); border-color: var(--border); }
 
-/* —— 中区：链路条 ‖ 检查器 —— */
-.e2-mid { display: flex; align-items: flex-start; gap: 14px; }
-.e2-strip { flex: 1 1 auto; min-width: 0; }
+/* —— 中栏链路条与右栏检查器 —— */
 .e2-chain-list { display: flex; flex-direction: column; gap: 16px; }
 .e2-chain-item { min-width: 0; }
-.e2-insp-chain { display: flex; align-items: baseline; gap: 6px; padding-bottom: 5px; font-size: var(--lb-fs); overflow-wrap: anywhere; }
 .e2-chain-hd { display: flex; align-items: baseline; gap: 8px; padding: 0 0 5px; margin-bottom: 6px; border-bottom: 1px solid var(--lb-rule-soft); font-size: var(--lb-fs); overflow-wrap: anywhere; }
-.e2-insp { flex: 0 0 340px; min-width: 0; border-left: 1px solid var(--lb-rule-soft); padding-left: 12px; }
 /* 载波参数面板下放到检查器里。行式排版（标签左、数值右）由 styles/lbworkbench.css 的
    .lbx-flow 那套统管，这里只管两件它管不到的事：
    ① ★ 恒定【单列】。这块的数值框是全局钉死的 112px，检查器又只有 340px：一旦排成两列，
@@ -2400,9 +2510,8 @@ html[data-theme='dark'] .lb-shell { --up: #4a8fc9; --dn: #d2792f; }
 .e2-insp :deep(.bb-rt .bb-i.bb-anch) { color: var(--text); }
 .e2-insp :deep(.bb-i[readonly]) { cursor: not-allowed; }
 .e2-insp :deep(.bb-ntn) { font-size: var(--fs-2); line-height: 1.45; }
-.e2-insp-hd { display: flex; align-items: baseline; gap: 6px; padding-bottom: 3px; margin-bottom: 5px; border-bottom: 1px solid var(--lb-rule); }
-.e2-insp-t { font-size: var(--fs-3); font-weight: 700; letter-spacing: var(--ls-label); color: var(--text); }
-.e2-insp-s { font-size: var(--fs-2); color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.e2-insp-t { flex: none; font-size: var(--fs-3); font-weight: 700; letter-spacing: var(--ls-label); color: var(--text); }
+.e2-insp-s { font-size: var(--fs-3); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .e2-insp-none { font-size: var(--fs-3); color: var(--text-faint); }
 .e2-ref { display: flex; align-items: center; gap: 5px; margin-bottom: 4px; }
 /* 站名 ＝ 选址：输入框就是搜索框，命中项浮在其下（检索结果是数据，不占常驻版面） */

@@ -48,7 +48,15 @@ const aperture = model({ apertureEfficiency: 0.55 })
 const g = 0.55 * (Math.PI * 2.4 * 12.5 / 0.299792458) ** 2
 const omega = Math.PI * (Math.PI * m0.thetaB / 180) ** 2 / (4 * Math.LN2)
 close(aperture.dTmax / onAxis, g * omega / (4 * Math.PI))
-assert.equal(model({ beamwidthDeg: 0.45, criterion: 'geometric' }).thetaTh, 0.45)
+// 附件 2 §3.5 取固定 0.48°，不随当日射电盘径变化。预筛与求根须共用同一门限。
+for (const [beamwidthDeg, expected] of [[0.1, 0.29], [0.45, 0.465], [0.48, 0.48], [1.2, 0.84]]) {
+  const geometry = radio.createRadio({ ...base, beamwidthDeg, criterion: 'geometric' })
+  close(geometry.maxUpperDeg, expected)
+  for (const disk of [0.52, 0.54]) {
+    close(geometry.upperDeg(at, disk), expected)
+    close(geometry.modelAt(at, disk).thetaTh, expected)
+  }
+}
 // 绝对实测环带。对轴上球冠面积及偏轴球面环积分作独立复核。
 const radialPattern = [{ outerDeg: 0.25, gainDbi: 48 }, { outerDeg: 0.5, gainDbi: 40 }]
 const measured = model({ radialPattern })

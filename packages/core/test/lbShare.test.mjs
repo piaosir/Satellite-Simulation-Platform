@@ -91,6 +91,17 @@ console.log('=== 链路预算分享包：编解码 / 闭包 / 并库计划 ===\n
   const v1 = { app: 'satlink', kind: 'lbcfg', v: 1, name: '老配置', state: { rows: [] } }
   const b1 = normalizeBundle(v1)
   ok('v1 裸配置升级为 v3', b1.v === 3 && b1.configs.length === 1 && b1.configs[0].name === '老配置')
+  const satForm = { frequencyBand: 'Ku', centerFrequency: '6', rxCenterFrequency: '19.45' }
+  const legacySat = { name: 'X · Ku · h=500 km', form: { ...satForm, satelliteName: 'X', orbitAltitude: '500' }, ngsoSat: { mode: 'manual' } }
+  const old = normalizeBundle({ ...v1, state: { satForm, satConfigs: [legacySat] } }).configs[0].state
+  ok('分享旧版内嵌库不带旧字段，并保留自动名和实际频率', !('frequencyBand' in old.satForm) && !('frequencyBand' in old.satConfigs[0].form) &&
+    old.satConfigs[0].nameAuto && old.satConfigs[0].name === 'X' && old.satForm.rxCenterFrequency === '19.45' && satForm.frequencyBand === 'Ku')
+  const shared = normalizeBundle({ configs: [], lib: { sat: [legacySat, { ...legacySat, nameAuto: false }] } }).lib.sat
+  ok('旧库导入预览仅更新自动名', shared[0].name === 'X' && shared[1].name === legacySat.name && shared[1].nameAuto === false)
+  const node = { frequencyBand: 'Ku', ov: { gt: '4.5', frequencyBand: 'C' } }
+  const relay = normalizeBundle({ ...v1, state: { chains: [{ nodes: [node] }] } }).configs[0].state.chains[0].nodes[0]
+  ok('端到端原配置直接分享忽略旧频段覆盖，保留 G/T', !('frequencyBand' in relay) && !('frequencyBand' in relay.ov) &&
+    relay.ov.gt === '4.5' && node.ov.frequencyBand === 'C')
   // v2：lib 挂在 items 上（在线信箱那条路才带得出来），必须被提到包级
   const v2 = {
     app: 'satlink', kind: 'lbcfg', v: 2,
@@ -151,6 +162,7 @@ console.log('=== 链路预算分享包：编解码 / 闭包 / 并库计划 ===\n
 
   const ngSat = { id: 'sat1', name: 'QIANFAN-1', form: { frequencyBand: 'Ku' }, ngsoSat: { mode: 'tree', orbit: { type: 'omm', meanMotion: 1.0027, incl: 0.05 }, name: 'QIANFAN-1', noradId: 12345, folder: 'grd:3' } }
   const n = packEntry(ngsoSatSpec([ngSat]), ngSat)
+  ok('NGSO：分享包剥掉旧频段，原条目不变', !('frequencyBand' in n.form) && ngSat.form.frequencyBand === 'Ku')
   ok('NGSO：本机卫星树指针 folder 被剥掉', n.ngsoSat.folder === '')
   ok('★ NGSO：树取的星改标 search（不降成 manual）', n.ngsoSat.mode === 'search', n.ngsoSat.mode)
   ok('★ NGSO：对端仍按这条轨道解几何（mode ≠ manual 且有 orbit）', usesOrbit(n.ngsoSat))

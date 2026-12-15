@@ -32,13 +32,12 @@ onMounted(load)
     <div v-else-if="!rows.length" class="empty">暂无记录。</div>
     <table v-else>
       <thead>
-        <tr><th>时间</th><th>卫星</th><th>频段</th><th>合成 C/N</th><th>余量</th><th></th></tr>
+        <tr><th>时间</th><th>卫星</th><th>合成 C/N</th><th>余量</th><th></th></tr>
       </thead>
       <tbody>
         <tr v-for="r in rows" :key="r.id">
           <td>{{ fmt(r.createdAt) }}</td>
           <td>{{ r.satelliteName || '—' }}</td>
-          <td>{{ r.frequencyBand || '—' }}</td>
           <td class="mono">{{ r.cnTotal ?? '—' }}</td>
           <td class="mono">{{ r.margin ?? '—' }}</td>
           <td><button class="link" @click="del(r.id)">删除</button></td>

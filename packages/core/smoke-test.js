@@ -5,8 +5,8 @@ const core = require('./index.js');
 
 console.log('=== satlink-core 冒烟测试 ===\n');
 
-// GEO：传入最小参数（Ku 频段），其余走引擎内置默认
-const r = core.calculateLinkBudget({ frequencyBand: 'Ku', satelliteName: '测试星' }, {});
+// GEO：仅传入卫星名称，其余走引擎内置默认
+const r = core.calculateLinkBudget({ satelliteName: '测试星' }, {});
 console.log('[GEO] success =', r.success);
 if (!r.success) {
   console.error('[GEO] 计算失败：', r.message);

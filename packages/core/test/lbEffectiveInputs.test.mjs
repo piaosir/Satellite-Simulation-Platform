@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
+import * as G from '../../../src/linkbudget/params.js'
+import * as N from '../../../src/ngso/ngsoParams.js'
+import { buildRegenDownlinkParams } from '../../../src/regen/regenParams.js'
+import { withoutRetiredKeys } from '../../../src/shared/lbRetiredKeys.js'
 
 const require = createRequire(import.meta.url)
 const geo = require('../utils/linkCalculator.js').calculateLinkBudget
@@ -19,12 +23,50 @@ function captured(run, sat, link, options = {}) {
   assert.deepEqual(result.data, plain.data, 'Capturing report inputs must not change any calculation result')
   assert.ok(!Object.hasOwn(plain, 'effectiveInputs'), 'Parameter scans do not allocate report snapshots')
   assert.ok(result.effectiveInputs && !Object.hasOwn(result.data, 'effectiveInputs'), 'The snapshot belongs to the response envelope')
+  for (const input of [result.effectiveInputs.satParams, result.effectiveInputs.linkParams]) {
+    assert.ok(!Object.hasOwn(input, 'frequencyBand') && !Object.hasOwn(input, 'rxNoiseDefaults'))
+  }
   assert.equal(JSON.stringify({ sat, link }), original, 'Caller inputs stay unchanged')
   return result
 }
 
+// Pin all result fields, including exact numbers, to the values obtained with
+// the pre-migration noise temperatures explicitly supplied to the engine.
+for (const [form, run] of [[G, geo], [N, ngso]]) {
+  for (const [centerFrequency, rxCenterFrequency, antenna, receiver] of [
+    [6, 19.45, 30, 40], ['６．５４５', '３．５４', 30, 40], [14.25, 3.95, 35, 75],
+    [5.8499, 12.5, 35, 75], [5.85, 12.5, 30, 40], [7.1, 12.5, 35, 75],
+    [8.4, 3.95, 30, 40], [7.9, 3.95, 35, 75], ['', 3.54, 30, 40],
+    ['', 7.1, 35, 75], [29.5, 19.45, 35, 75]
+  ]) {
+    const sat = { centerFrequency, rxCenterFrequency, orbitAltitude: 1200, frequencyBand: receiver === 40 ? 'Ka' : 'C' }
+    const p = form.buildParams(sat, {}, {}, {}, {}, { rxAntennaNoiseTemp: '', rxReceiverNoiseTemp: '' })
+    assert.ok(!Object.hasOwn(p.satParams, 'frequencyBand'))
+    assert.ok(!Object.hasOwn(form.splitForm(sat).satParams, 'frequencyBand'))
+    const r = captured(run, p.satParams, p.linkParams)
+    assert.equal(r.effectiveInputs.linkParams.rxAntennaNoiseTemp, antenna)
+    assert.equal(r.effectiveInputs.linkParams.rxReceiverNoiseTemp, receiver)
+    assert.deepEqual(r.data, run({}, { ...p.linkParams, rxAntennaNoiseTemp: antenna, rxReceiverNoiseTemp: receiver }).data)
+  }
+  const old = freeze({ centerFrequency: '', rxCenterFrequency: '', frequencyBand: 'ExtC', orbitAltitude: 1200 })
+  const migrated = withoutRetiredKeys(old)
+  assert.ok(!Object.hasOwn(migrated, 'frequencyBand'))
+  const p = form.buildParams(migrated, {}, {}, {}, {}, { rxAntennaNoiseTemp: 0, rxReceiverNoiseTemp: '' })
+  const r = captured(run, p.satParams, p.linkParams)
+  assert.equal(r.effectiveInputs.linkParams.rxAntennaNoiseTemp, 0)
+  assert.equal(r.effectiveInputs.linkParams.rxReceiverNoiseTemp, 40)
+  assert.equal(captured(run, p.satParams, { ...p.linkParams, centerFrequency: 14.25 }).effectiveInputs.linkParams.rxReceiverNoiseTemp, 75)
+}
+
+for (const [centerFrequency, rxCenterFrequency, expected] of [[6, 19.45, 75], [14.25, 3.95, 40]]) {
+  const p = buildRegenDownlinkParams({ orbitAltitude: 1200, centerFrequency, rxCenterFrequency }, {}, {}, {})
+  assert.ok(!Object.hasOwn(p.satParams, 'frequencyBand'))
+  const r = captured(computeRegenDownlinkMode, p.satParams, p.linkParams)
+  assert.equal(r.effectiveInputs.linkParams.rxReceiverNoiseTemp, expected, 'Only the current hop selects the receive temperature')
+}
+
 for (const [run, link] of [[geo, {}], [ngso, geometry]]) {
-  const r = captured(run, { frequencyBand: 'Ku' }, { ...link, infoRate: '', antennaDiameter: null, rxAntennaDiameter: '' })
+  const r = captured(run, {}, { ...link, infoRate: '', antennaDiameter: null, rxAntennaDiameter: '' })
   const p = r.effectiveInputs.linkParams
   assert.equal(p.infoRate, 2048)
   assert.equal(p.antennaDiameter, 6.2)
@@ -43,10 +85,10 @@ for (const [run, link] of [[geo, {}], [ngso, geometry]]) {
   assert.equal(c.effectiveInputs.linkParams.rxAntennaNoiseTemp, 30)
   assert.equal(c.effectiveInputs.linkParams.rxReceiverNoiseTemp, 40)
   assert.equal(c.effectiveInputs.linkParams.downlinkPolarization, 'V')
-  const l = captured(run, { frequencyBand: 'Ku' }, { ...link, uplinkPolarization: 'L' })
+  const l = captured(run, {}, { ...link, uplinkPolarization: 'L' })
   assert.equal(l.effectiveInputs.linkParams.downlinkPolarization, 'L')
 
-  const zeroSat = { frequencyBand: 'Ku', BOi: 0, BOo: 0, sfdRef: 0 }
+  const zeroSat = { BOi: 0, BOo: 0, sfdRef: 0 }
   const zeroLink = {
     ...link, margin: 0, feederLoss: 0, rxFeederLoss: 0,
     rxAntennaNoiseTemp: 0, rxReceiverNoiseTemp: 0, uplinkOtherLoss: 0, downlinkOtherLoss: 0
@@ -62,7 +104,7 @@ for (const [run, link] of [[geo, {}], [ngso, geometry]]) {
   assert.equal(zeros.effectiveInputs.satParams.sfdRef, 0)
   assert.equal(zeros.effectiveInputs.satParams.BOi, 0)
 
-  const automatic = captured(run, { frequencyBand: 'Ku' }, { ...link, rxAntennaNoiseTempMode: '自动', rxAntennaNoiseTemp: 999 })
+  const automatic = captured(run, {}, { ...link, rxAntennaNoiseTempMode: '自动', rxAntennaNoiseTemp: 999 })
   assert.equal(automatic.effectiveInputs.linkParams.rxAntennaNoiseTempMode, '自动')
   assert.notEqual(automatic.effectiveInputs.linkParams.rxAntennaNoiseTemp, 999)
   assert.ok(Math.abs(automatic.effectiveInputs.linkParams.rxAntennaNoiseTemp - automatic.data.antennaNoiseTempResult) < 0.0051)
@@ -78,16 +120,16 @@ for (const [run, link] of [[geo, {}], [ngso, geometry]]) {
 
 for (const [run, link] of [[computeLinkMode, {}], [computeLinkModeNGSO, geometry]]) {
   for (const options of [{ mode: 'margin' }, { mode: 'power', powerW: 40 }, { mode: 'balance' }, { mode: 'overbalance', overDb: 0 }]) {
-    const r = captured(run, { frequencyBand: 'Ku' }, { ...link, margin: '' }, options)
+    const r = captured(run, {}, { ...link, margin: '' }, options)
     assert.ok(Math.abs(r.effectiveInputs.linkParams.margin - r.resolvedMargin) < 1e-9)
   }
-  const overdrive = captured(run, { frequencyBand: 'Ku' }, link, { mode: 'overbalance', overDb: '' })
+  const overdrive = captured(run, {}, link, { mode: 'overbalance', overDb: '' })
   assert.equal(overdrive.effectiveInputs.overDb, 0, 'An empty overdrive setting records the zero actually used by the solver')
 }
 
 for (const run of [computeRegenUplinkMode, computeRegenDownlinkMode]) {
   for (const mode of ['power', 'margin']) {
-    const r = captured(run, { frequencyBand: 'Ku' }, { ...geometry, margin: '' }, { mode, powerW: 40 })
+    const r = captured(run, {}, { ...geometry, margin: '' }, { mode, powerW: 40 })
     assert.equal(r.effectiveInputs.linkParams.infoRate, 2048)
     assert.equal(r.effectiveInputs.satParams.aciUplinkFactor, undefined, 'Blank regenerative direct interference stays excluded')
     assert.equal(r.effectiveInputs.satParams.aciDownlinkFactor, undefined)
@@ -95,7 +137,7 @@ for (const run of [computeRegenUplinkMode, computeRegenDownlinkMode]) {
     if (mode === 'margin') assert.equal(r.effectiveInputs.targetMargin, 3, 'A regenerative target is separate from the internal NGSO margin')
   }
 }
-const isl = captured(computeRegenIslMode, { frequencyBand: 'Ku', islHopDistance: 2000 }, geometry)
+const isl = captured(computeRegenIslMode, { islHopDistance: 2000 }, geometry)
 assert.equal(isl.effectiveInputs.satParams.islHopDistance, 2000)
 assert.equal(isl.effectiveInputs.satParams.islHops, 1)
 assert.equal(isl.effectiveInputs.satParams.islFreq, 23)

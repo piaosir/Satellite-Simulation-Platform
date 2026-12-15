@@ -173,7 +173,6 @@ export function useLbReport(o) {
         doc: opts.doc,
         appVersion: o.appVersion(),
         satelliteName: calc.satelliteName || '',
-        frequencyBand: calc.frequencyBand || '',
         calc,
         links: flat.map(({ l, si }, i) => {
           const p = o.paramsFor(l)
@@ -265,7 +264,7 @@ export function useLbReport(o) {
         appVersion: o.appVersion(),
         orbitType: o.orbitType,
         regenMode: o.sections ? secs.map((s) => s.regenMode) : secs[0].regenMode,
-        calc: Object.assign({ satelliteName: calc.satelliteName || '', frequencyBand: calc.frequencyBand || '' }, calc),
+        calc,
         slaParams: o.slaParams ? o.slaParams(lang) : [],
         composition,
         monthly: o.slaMonthly ? o.slaMonthly() : 0,
@@ -277,6 +276,8 @@ export function useLbReport(o) {
           no: i + 1, rowId: l.rowId, txName: l.txName, rxName: l.rxName,
           regenMode: s.regenMode,
           ok: !!l.ok, error: l.error || '',
+          // 端到端在再生节点后可换体制，slaExtra.carrierStd 只代表链首。
+          carrierKeys: o.carrierOf ? carrierIdentity(o.carrierOf(l), null, lang).keys : [],
           data: l.data ? JSON.parse(JSON.stringify(l.data)) : null,
           sla: o.slaFor ? o.slaFor(l, lang) : null
         }, o.slaExtra ? o.slaExtra(l, i, lang) : null), diagnostic))
@@ -319,7 +320,7 @@ export function useLbReport(o) {
         appVersion: o.appVersion(),
         orbitType: o.orbitType,
         regenMode: o.sections ? secs.map((s) => s.regenMode) : secs[0].regenMode,
-        calc: Object.assign({ satelliteName: calc.satelliteName || '', frequencyBand: calc.frequencyBand || '' }, calc),
+        calc,
         sections: secs.map((s, si) => ({
           key: s.key,
           title: regenModeName(s.regenMode, lang),

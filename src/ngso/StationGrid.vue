@@ -201,8 +201,9 @@ const roCol = computed(() => (props.roLabel ? props.fields.length : -1))   // �
 const isRO = (c) => c === roCol.value
 
 // —— 隐藏/显示列（仅折叠显示，不动数据与字段集；序号列、名称列 c=0、只读列不可隐藏）——
-const hiddenCols = ref([])                       // 已隐藏的字段列下标（原始 fields 下标）
-const isHidden = (c) => hiddenCols.value.includes(c)
+const hiddenCols = ref([])                       // 按键隐藏，增减或重排结果列不影响其他列
+// 宿主折叠列仍可按表头导入、参与选址回填；「显示所有列」只取消用户手动隐藏。
+const isHidden = (c) => props.fields[c]?.gridHidden || hiddenCols.value.includes(props.fields[c]?.key)
 // 显示序：钉住的整体提到最左（内部仍按字段原序），其余照旧。vi＝显示位，冻结偏移与选区都按它取。
 const visFields = computed(() => {
   const on = [], off = []
@@ -663,7 +664,7 @@ function redo() { if (!redoStack.value.length) return; undoStack.value.push(snap
 // （链路预算四窗是自动保存，约 1 s 后就写进当前配置）。表格组件不随配置重建，栈只能由宿主显式清。
 function clearSelection() { sel.value = {}; rangeActive.value = false }
 function clearHistory() { undoStack.value = []; redoStack.value = []; clearSelection() }
-defineExpose({ clearHistory, clearSelection })
+defineExpose({ clearHistory, clearSelection, selectRowAt, visFields, showColumns })
 
 // —— 行多选（行级批量）——
 const sel = ref({})
@@ -768,7 +769,8 @@ function ensureVisible(c) {
   const col = c == null ? range.fc : c
   const pad = stickyPads()
   const cr = cell.getBoundingClientRect(), sr = el.getBoundingClientRect()
-  if (!(isKeyCol(col) || isRO(col))) {          // 冻结列/只读末列本就常驻可见，横向不动（否则每次都被顶回 scrollLeft=0）
+  // 点行号时选区铺到末列，但用户仍在看原来的列；Ctrl 加选也要保持横滚位置。
+  if (!(isKeyCol(col) || isRO(col) || rangeActive.value === 'rows')) {
     const vl = sr.left + pad.left, vr = sr.left + el.clientWidth - pad.right
     let dx = 0
     if (cr.right > vr) dx = cr.right - vr
@@ -849,8 +851,20 @@ function stopAutoScroll() { scrollVX = scrollVY = 0; if (scrollRAF) { cancelAnim
 // —— 序号列：点击/长按拖拽框选行 ——
 let rowDragging = false, rowAnchor = 0
 let colDragging = false, colAnchor = 0
+// 宿主从表外切换算例时，同步折叠原选区和 Shift 锚点，保留外部控件的键盘焦点。
+let externalFocus = false
+function selectRowAt(index, { active = true } = {}) {
+  if (!props.stations[index]) return
+  sel.value = {}
+  externalFocus = true
+  // 载入配置只恢复落点，不把旧选区带过去或触发预览。
+  rangeActive.value = active
+  range.ar = range.fr = rowAnchor = index
+  range.ac = range.fc = active && range.ac === range.fc && dp(range.fc) >= 0 ? range.fc : firstVisSelCol()
+  nextTick(() => { externalFocus = false; ensureVisible() })
+}
 function selectRowRange(a, b) {
-  const lo = Math.min(a, b), hi = Math.max(a, b), m = {}
+  const lo = Math.min(a, b), hi = Math.min(Math.max(a, b), props.stations.length - 1), m = {}
   for (let r = lo; r <= hi; r++) m[props.stations[r]._id] = true
   sel.value = m
 }
@@ -1448,7 +1462,7 @@ function onKey(e) {
 // 聚焦格变化（键盘导航 / 鼠标框选 / 增行 / 粘贴 / 填充 / 移动行等任意来源）后，把键盘焦点移到新聚焦格的常驻捕获框，
 // 让输入法始终有真实编辑目标；编辑中不抢焦点。RO 列等无捕获框的格退回容器本身，保证导航链不断。
 watch(() => [range.fr, range.fc], () => {
-  if (editing.value) return
+  if (editing.value || externalFocus) return
   nextTick(() => {
     const el = capEl()
     if (el) el.focus({ preventScroll: true })
@@ -1521,7 +1535,10 @@ function closeImport() {
   if (imp.lastId == null) return
   const g = geoGroups.value.find(g => g.kind === imp.side)
   const index = props.stations.findIndex(row => row._id === imp.lastId)
-  if (index >= 0 && g) setFocus(index, props.fields.findIndex(f => f.key === g.name), false)
+  if (index >= 0 && g) {
+    if (props.singleSite) sel.value = {}
+    setFocus(index, props.fields.findIndex(f => f.key === g.name), false)
+  }
 }
 function writeSite(row, g, item) {
   if ('name' in item) row[g.name] = cityName(item)
@@ -1572,13 +1589,17 @@ function importItems(items) {
 
 // —— 批量设值（选中行）——
 const batch = reactive({ open: false, key: '', value: '' })
-function openBatch() { if (!selectedRows.value.length) return; batch.key = props.fields[0].key; batch.value = ''; batch.open = true }
+const batchFields = computed(() => props.fields.filter(f => !f.ro && !f.gridHidden))
+function openBatch() {
+  if (!selectedRows.value.length || !batchFields.value.length) return
+  batch.key = batchFields.value[0].key; batch.value = ''; batch.open = true
+}
 function addBatchConfig() {
   batch.value = props.addLibConfig(libOf(batchField.value))
   doBatch()
 }
 function doBatch() {
-  if (props.readonlyKeys.includes(batch.key)) { batch.open = false; return }   // 只读字段：批量设值无效
+  if (props.readonlyKeys.includes(batch.key) || !batchFields.value.some(f => f.key === batch.key)) { batch.open = false; return }
   pushUndo()
   const v = isLatLonKey(batch.key) ? clampLatLon(batch.value) : normalizeFieldValue(batchField.value, batch.value)
   const bg = geoOfKey(batch.key)
@@ -1683,12 +1704,30 @@ const canHideSel = computed(() => targetColIdx().some((c) => c < props.fields.le
 function hideCols() {
   const add = targetColIdx().filter((c) => c < props.fields.length && !isNarrowKey(c) && !isHidden(c))   // 序号列、出厂关键列、只读列不可隐藏
   if (!add.length) return
-  const pa = dp(range.ac), pf = dp(range.fc)                    // 先记住隐藏前的显示位
-  hiddenCols.value = [...hiddenCols.value, ...add]
-  const vis = visSelCols.value                                  // 焦点/锚点落在刚隐藏的列上 → 贴到同一显示位（顶上来的那一列）
-  const snap = (c, p0) => (dp(c) >= 0 ? c : (vis.length ? vis[Math.max(0, Math.min(p0, vis.length - 1))] : c))
-  range.ac = snap(range.ac, pa); range.fc = snap(range.fc, pf)
+  const prev = visSelCols.value
+  hiddenCols.value = [...hiddenCols.value, ...add.map(c => props.fields[c].key)]
+  snapHiddenSelection(prev)
 }
+// 焦点/锚点被隐藏时，贴到原显示位（含冻结列的显示顺序）。
+function snapHiddenSelection(prev = []) {
+  const vis = visSelCols.value
+  if (!vis.length) return
+  const snap = c => dp(c) >= 0 ? c : vis[Math.max(0, Math.min(prev.indexOf(c), vis.length - 1))]
+  range.ac = snap(range.ac); range.fc = snap(range.fc)
+}
+function showColumns(keys) {
+  hiddenCols.value = hiddenCols.value.filter(key => !keys.includes(key))
+}
+watch(visSelCols, (vis, prev) => {
+  if (!props.fields.some(f => f.gridHidden || f.result)) return
+  // 若用户之前隐藏了全部基础列，收起时至少恢复一列。
+  if (!vis.length) {
+    const first = props.fields.find(f => !f.gridHidden)
+    if (first) showColumns([first.key])
+  }
+  if (editing.value && dp(editing.value.c) < 0) endEdit()
+  snapHiddenSelection(prev)
+}, { immediate: true })
 function unhideAll() { hiddenCols.value = [] }
 // 工具条「更多」命令下拉：选一项即执行，随即复位到「更多」
 function runMore(e) {
@@ -1838,7 +1877,7 @@ function clearColContents() {
       <div class="sg-box sg-box-sm" @click.stop>
         <div class="sg-box-hd">批量设值（应用到选中的 {{ selectedRows.length }} 行）</div>
         <div class="sg-batch">
-          <select v-model="batch.key" class="sg-search"><option v-for="f in fields.filter((x) => !x.ro)" :key="f.key" :value="f.key">{{ batchLabel(f) }}</option></select>
+          <select v-model="batch.key" class="sg-search"><option v-for="f in batchFields" :key="f.key" :value="f.key">{{ batchLabel(f) }}</option></select>
           <!-- select 字段的批量值：可输入筛选（datalist）也可下拉选，输入显示名即可，doBatch 里 normalizeFieldValue 归一为存值 -->
           <template v-if="batchField.type === 'select'">
             <input v-model="batch.value" class="sg-search" list="sg-batch-opts" placeholder="输入或选择…（可输入筛选）" autocomplete="off" />

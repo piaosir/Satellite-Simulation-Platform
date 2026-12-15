@@ -2,7 +2,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc'
+import { createRenderer, nextTick } from 'vue'
 import { createGrdBinding } from '../../../src/linkbudget/grdBinding.js'
+import { useE2eZoom } from '../../../src/e2e/useE2eZoom.js'
 const read = path => readFileSync(new URL('../../../'+path, import.meta.url),'utf8').replaceAll('\r\n','\n')
 const main = read('electron/main.js')
 const starts = [...main.matchAll(/openTool\(\w+, \{ key: '([^']+)'[^\n]+startMaximized: true/g)].map(m=>m[1]).sort()
@@ -91,3 +93,49 @@ for (const [view, regen] of [['ngso/NgsoLinkBudgetApp',false], ['regen/RegenLink
   assert.equal(rx.rxSlantRange,slantWgs84Max(30,0,60,1200).toFixed(2))
 }
 console.log('NGSO 与再生式首次计算、手填保留、换仰角立即计算通过')
+
+// 端到端的缩放只写本窗比例，桌面页面缩放与纯浏览器 CSS 缩放不能叠加。
+{
+  const storage = new Map([['lb/fontSize', '17'], ['e2e/zoom', '80']])
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)
+  } })
+  globalThis.window = new EventTarget()
+  const { createApp } = createRenderer({ insert() {}, remove() {}, createComment: () => ({}) })
+  let state
+  const mount = setter => {
+    const app = createApp({ setup() { state = useE2eZoom(setter); return () => null } })
+    app.mount({})
+    return app
+  }
+  const key = async value => {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), { key: value, ctrlKey: true })
+    window.dispatchEvent(event)
+    await nextTick()
+    return event.defaultPrevented
+  }
+  try {
+    const factors = []
+    const desktop = mount(factor => factors.push(factor))
+    assert.deepEqual([factors.at(-1), state.cssScale.value], [0.8, 1])
+    assert.ok(await key('+'))
+    assert.equal(factors.at(-1), 0.9)
+    for (let i = 0; i < 10; i++) state.stepZoom(1)
+    await nextTick()
+    assert.equal(factors.at(-1), 1.5)
+    await key('0')
+    assert.equal(factors.at(-1), 1)
+    desktop.unmount()
+    assert.equal(await key('-'), false)
+    const browser = mount()
+    for (let i = 0; i < 6; i++) state.stepZoom(-1)
+    await nextTick()
+    assert.deepEqual([state.cssScale.value, storage.get('e2e/zoom'), storage.get('lb/fontSize')], [0.7, '70', '17'])
+    browser.unmount()
+  } finally {
+    delete globalThis.window
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous)
+    else delete globalThis.localStorage
+  }
+}

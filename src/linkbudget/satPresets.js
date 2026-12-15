@@ -31,16 +31,6 @@ export const SAT_PRESETS = [
   { name: 'JCSAT-4B', position: '124' }
 ]
 
-// 工作频段 → 默认上/下行频率（GHz），与小程序 FREQUENCY_BAND_OPTIONS 一致。
-export const BAND_FREQ = {
-  L: { up: 1.6, dn: 1.5 }, S: { up: 2.1, dn: 2.3 }, X: { up: 8.0, dn: 7.25 },
-  ExtC: { up: 6.545, dn: 3.54 }, C: { up: 6.15, dn: 3.95 }, ExtKu: { up: 13.85, dn: 11.55 },
-  Ku: { up: 14.25, dn: 12.5 }, 'Ku-BSS': { up: 17.5, dn: 11.9 }, Ka: { up: 29.50, dn: 19.45 },
-  Q: { up: 30.0, dn: 42.5 }, V: { up: 52.0, dn: 20.0 }
-}
-// 频段显示名（其余 value 即 label）
-export const BAND_LABEL = { ExtC: '扩展C', ExtKu: '扩展Ku' }
-
 // 选中预设后应用到卫星表单（含中星26 特殊默认参数，与小程序一致）。
 export function applySatPreset(form, sat) {
   if (!sat) return

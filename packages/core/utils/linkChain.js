@@ -182,7 +182,6 @@ function carrierInto(lp, c) {
 function satInto(sp, node) {
   node = node || {};
   sp.satelliteName = node.name || '';
-  sp.frequencyBand = node.frequencyBand || 'Ku';
   const put = (k) => { if (node[k] !== undefined && node[k] !== null && node[k] !== '') sp[k] = node[k]; };
   put('xpolUplinkFactor');
   put('xpolDownlinkFactor');
@@ -873,6 +872,7 @@ function computeLinkChain(chain) {
         predictedXPD: r.predictedXPD, estimatedXPD: r.estimatedXPD, appliedXPD: r.appliedXPD, effectiveXPI: r.effXpol,
         gasMethod: r.gasMethod, cloudStatus: r.cloudStatus, scintillationStatus: r.scintillationStatus, rainStatus: r.rainStatus,
         ...(r.highFrequencyEstimate ? { highFrequencyEstimate:true } : {}),
+        ...(r.airborne ? { airborne:true } : {}),
         AT: r.totalAtten, totalPathLoss: r.fsl + r.totalAtten + r.misc
       } } : {}),
       oxygenResult: fx(r.oxygen, 4), waterResult: fx(r.water, 4),
@@ -1147,6 +1147,7 @@ function probeUpHop(chain, es, sat, hop, carrier) {
     appliedXPD: num(d.appliedUplinkRainXpd),
     gasMethod: d.uplinkGasMethod, cloudStatus: d.uplinkCloudStatus,
     highFrequencyEstimate: d.uplinkHighFrequencyEstimate,
+    airborne: d.uplinkAirborne,
     scintillationStatus: d.uplinkScintillationStatus, rainStatus: d.uplinkRainStatus,
     clearGas: num(d.uplinkClearGasResult), psdBandwidth: num(d.psdBandwidthResult),
     totalAtten: num(d.uplinkTotalAttenuationResult),
@@ -1195,6 +1196,7 @@ function probeDnHop(chain, sat, es, hop, carrier) {
     appliedXPD: num(d.appliedDownlinkRainXpd),
     gasMethod: d.downlinkGasMethod, cloudStatus: d.downlinkCloudStatus,
     highFrequencyEstimate: d.downlinkHighFrequencyEstimate,
+    airborne: d.downlinkAirborne,
     scintillationStatus: d.downlinkScintillationStatus, rainStatus: d.downlinkRainStatus,
     clearGas: num(d.downlinkClearGasResult), psdBandwidth: num(d.psdBandwidthResult),
     art21: { free: d.downlinkFreePFDResult, ref: d.pfdFreeSpaceRefBwResult, limit: d.ituPfdLimitResult,

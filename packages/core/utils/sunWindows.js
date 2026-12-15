@@ -214,13 +214,13 @@ function search({ start, end, fixed, stn, up, track, radio, astro, sysTemp, degr
             if (elevation(t) <= 0 || sunlight(t) <= 0 || proximity(t) <= 0) best = t + Math.sign((x+y)/2 - t) * Math.min(0.002, (y-x)/2)
             if (!(elevation(best) > 0 && sunlight(best) > 0 && proximity(best) > 0)) return
             const sep = 2 * Math.asin(Math.sqrt(Math.max(0, limit - proximity(best))) / 2) / RAD
-            const cn = degradationAt(sep, model, sysTemp)
+            const cn = degradationAt?.(sep, model, sysTemp)
             const startMs = date + x * 1000, endMs = date + y * 1000
             const prev = windows[windows.length - 1]
             const w = { startMs, endMs, peakMs: date + best * 1000, sep, cn, model, arc, day }
             if (prev && startMs <= prev.endMs) {
-              // 真空隙即使只有 1 ms 也保留。跨日流量可变，比较两侧实际恶化。
-              if (cn > prev.cn || (cn === prev.cn && sep < prev.sep)) {
+              // 纯几何合并跨日窗口时取最小夹角。射电模式按两侧实际恶化比较。
+              if (cn === prev.cn ? sep < prev.sep : cn > prev.cn) {
                 w.startMs = prev.startMs
                 windows[windows.length - 1] = w
               } else prev.endMs = endMs

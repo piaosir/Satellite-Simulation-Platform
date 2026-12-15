@@ -3,6 +3,7 @@
 // 多块 IPC 复用同一个工作线程。库版本和流量快照由主进程绑定，线程不接触磁盘上的用户库。
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads')
 const positions = require('../../packages/core/utils/orbitPos')
+const { needsRadio } = require('../../packages/core/utils/sunRadio')
 const kind = 'sun-outage'
 const canceled = () => Object.assign(Error('日凌计算已取消'), { canceled: true })
 
@@ -53,7 +54,7 @@ function serve() {
 }
 if (!isMainThread && workerData?.kind === kind) serve()
 
-function createSunBatch(customSats, solarFlux) {
+function createSunBatch(customSats, solarFlux, refreshFlux) {
   const jobs = new Map(), pending = new Map()
   let worker, counter = 0, lastFlux
   function startWorker() {
@@ -108,7 +109,7 @@ function createSunBatch(customSats, solarFlux) {
     if (key && !first && !job) throw canceled()
     if (!key || first) {
       if (job) cancel(sender, batchId)
-      job = { revision: positions.overlayVersion(), flux: solarFlux.snapshot() ?? null, flag: new Int32Array(new SharedArrayBuffer(4)) }
+      job = { revision: positions.overlayVersion(), flag: new Int32Array(new SharedArrayBuffer(4)) }
       if (key) {
         jobs.set(key, job)
         // 限制未发尾块的挂起会话。异常关窗也不无限保留快照。
@@ -144,9 +145,12 @@ function createSunBatch(customSats, solarFlux) {
         }
         return { ...p, orbit: indices.get(k) }
       })
-      const result = await send({ rows, entries, revision: job.revision, flag: job.flag, single }, job.flux)
+      // 仅在首个需要射电计算的块冻结流量。纯几何任务不读快照，也不触发后台刷新。
+      if (job.flux === undefined && rows.some(needsRadio)) job.flux = solarFlux.snapshot() ?? null
+      const result = await send({ rows, entries, revision: job.revision, flag: job.flag, single }, job.flux ?? null)
       check()
       if (key && last) jobs.delete(key)
+      if ((!key || last) && job.flux !== undefined) refreshFlux?.()
       return single ? result[0] : result
     } catch (e) {
       if (key && jobs.get(key) === job) jobs.delete(key)

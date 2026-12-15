@@ -5879,7 +5879,7 @@ const ioMark = computed(() => {
 })
 // ---- 时间轴事件层（stores/tlMarks）：过境窗口 / 计算窗口推来的时刻与区间画在刻度尺上 ----
 // 几何口径同 ioMark：按当前可见窗把毫秒换成像素，整段在窗外的不画；区间裁到轨道内
-const TL_SRC_NAME = { vis: '过境', ngso: 'NGSO 链路预算', regen: '再生式链路预算', e2e: '端到端链路预算', suntool: '日凌预报', isl: '星间距离', ci: '干扰分析' }
+const TL_SRC_NAME = { vis: '过境', ngso: 'NGSO 链路预算', regen: '再生式链路预算', e2e: '端到端链路预算', isl: '星间距离', ci: '干扰分析' }
 const tlMarkBands = computed(() => {
   const L = tlMarks.list; if (!L.length) return []
   const W = trackWidthPx.value, lo = viewLoMs.value, span = windowMin.value * 60000
@@ -10475,18 +10475,18 @@ const ctxAna = computed(() => {
   const add = (kind, zh, en, ctx) => out.items.push({ kind, label: byLang(zh, en), ctx })
   if (site) {
     // 站进链路预算改走「链路」视图（图上建好链路再导入，STK Chain 范式）；这里只留单站分析
-    if (s && (s.geo || s.gso)) add('suntool', '日凌预报', 'Sun outage forecast', { sat: s, sites: [site] })
-    add('rain', '雨衰计算', 'Rain attenuation', { sat: s, sites: [site] })
+    if (s && (s.geo || s.gso)) add('suntool', '日凌预报', 'Sun outage forecast', { sat: s, sites: [{ ...site, diaM: eo.diaM }] })
+    add('rain', '大气传播分析', 'Atmospheric Propagation Analysis', { sat: s, sites: [site] })
     add('ci', '干扰分析（C/I）', 'Interference (C/I)', { sat: s && s.geo ? s : null, sites: [site] })
   } else if (s.geo) {
     add('linkbudget', 'GSO 链路预算', 'GSO link budget', { sat: s })
     add('suntool', '日凌预报', 'Sun outage forecast', { sat: s })
-    add('rain', '雨衰计算', 'Rain attenuation', { sat: s })
+    add('rain', '大气传播分析', 'Atmospheric Propagation Analysis', { sat: s })
     add('ci', '干扰分析（C/I）', 'Interference (C/I)', { sat: s })
   } else {
     add('ngso', 'NGSO 链路预算', 'NGSO link budget', { sat: s })
     if (s.gso) add('suntool', '日凌预报', 'Sun outage forecast', { sat: s })
-    add('rain', '雨衰计算', 'Rain attenuation', { sat: s })
+    add('rain', '大气传播分析', 'Atmospheric Propagation Analysis', { sat: s })
   }
   return out
 })

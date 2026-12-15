@@ -54,7 +54,8 @@ function gsoModel(lang, pbw = CAP_PBW.SUM, opts = {}) {
 {
   const r = gsoModel('zh')
   ok('① kind = cap、v = 1、hasCap', r.kind === 'cap' && r.v === 1 && r.hasCap === true)
-  ok('① 报告名「…卫星容量汇总」', r.doc.title === '中星 6D 卫星容量汇总' && capReportTitle('', '', 'en') === 'Satellite Capacity Summary', r.doc.title)
+  ok('容量报告剔除历史标签', !('frequencyBand' in r.calc) && !r.scope.some(([label]) => label === '频段'))
+  ok('① 报告名「…卫星容量汇总」', r.doc.title === '中星 6D 卫星容量汇总' && capReportTitle('', 'en') === 'Satellite Capacity Summary', r.doc.title)
   const none = buildCapReportModel({ lang: 'zh', sections: [{ key: '', model: buildCapModel(ITEMS(false).map((x) => Object.assign(x, { cap: { off: true } })), null, {}), noOf }] })
   ok('① 全不列入 → hasCap 为假、没有节', none.hasCap === false && none.sections.length === 0)
   ok('① 没有模型（星间激光）→ hasCap 为假', buildCapReportModel({ sections: [{ key: 'laser', model: null }] }).hasCap === false)

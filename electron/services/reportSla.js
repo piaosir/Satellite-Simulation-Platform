@@ -18,6 +18,7 @@ const {
 } = require('./report')
 const { fontsOf } = require('./reportStyle')   // 这份报告实际用的字体（导出报告对话框「字体」，缺省即模板口径）
 const { numericReading, addCompactReferenceSheet, finishEngineeringWorkbook } = require('./reportEngineering')
+const { referenceRows, appendExcelReferences } = require('./references')
 
 const S = (v) => (v == null || v === '' ? '—' : String(v))
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null }
@@ -80,7 +81,7 @@ function masterSheet(wb, model) {
   const L = model.t || {}
   const links = model.links || []
   const doc = model.doc || {}
-  const ncol = Math.max(6, 1 + links.length)
+  const ncol = Math.max(5, 1 + links.length)
   const ws = wb.addWorksheet(L.slaMatrix, { views: [{ showGridLines: false }] })
   ws.columns = [{ width: 26 }, ...Array.from({ length: ncol - 1 }, () => ({ width: 16 }))]
   const W = sheetWriter(wb, ws, model, ncol)
@@ -90,7 +91,7 @@ function masterSheet(wb, model) {
   // 摘要行：Excel 没有封面，这一行就是它唯一的上下文
   W.wide([
     model.schemeText, doc.docNo, doc.classification, doc.org, doc.date,
-    (model.calc || {}).satelliteName, (model.calc || {}).frequencyBand,
+    (model.calc || {}).satelliteName,
     L.period + ' ' + (model.monthly ? L.periodMonth : L.periodYear),
     doc.appVersion
   ].filter(Boolean).join('　·　'), 'center', { size: RSTY.size.table, color: 'FF666666' })
@@ -98,13 +99,13 @@ function masterSheet(wb, model) {
   // 1 链路清单
   W.section('1　' + L.schedule)
   W.cap(1, L.schedule)
-  W.box([L.no, L.tx, L.rx, L.satellite, L.band, L.carrier],
+  W.box([L.no, L.tx, L.rx, L.satellite, L.carrier],
     links.map((l) => {
       const s = l.summary || {}, c = s.carrier || {}
       const carrier = [c.infoRate != null ? fx(c.infoRate, 0) + ' kbps' : '', c.modcod,
         c.symbolRate != null ? fx(c.symbolRate, 2) + ' ksps' : ''].filter(Boolean).join('　·　')
-      return ['#' + l.no, S(l.txName), S(l.rxName), S(s.satellite), S(s.band), carrier || '—']
-    }), { align: ['left', 'left', 'left', 'left', 'left', 'left'] })
+      return ['#' + l.no, S(l.txName), S(l.rxName), S(s.satellite), carrier || '—']
+    }))
 
   // 2 指标总表矩阵：条款（含单位）做行、链路做列
   const mx = buildSlaMatrix(links, model.lang)
@@ -253,6 +254,7 @@ async function build(model) {
   // A customer commitment brief has one view of effective values. Formulae,
   // suggested values, scans and method sheets do not belong in the deliverable.
   const ws = addCompactReferenceSheet(wb, { ...model, links, kind: 'sla' })
+  appendExcelReferences(ws, referenceRows(model), model.lang === 'en')
   finishEngineeringWorkbook(wb, model)
   placeLogo(wb, ws, model.doc?.logo, ws.columnCount)
   return wb.xlsx.writeBuffer()

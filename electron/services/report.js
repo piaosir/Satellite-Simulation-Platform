@@ -2,7 +2,8 @@
 // 移植自小程序云函数（docx / exceljs）。PDF 因需内嵌中文字体，后续单独处理。
 const {
   Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell,
-  HeadingLevel, WidthType, AlignmentType, BorderStyle
+  HeadingLevel, WidthType, AlignmentType, BorderStyle, TableLayoutType, VerticalAlign,
+  Tab, TabStopType, BookmarkStart, BookmarkEnd, BuilderElement
 } = require('docx')
 const ExcelJS = require('exceljs')
 const { numericReading, paginateEngineeringSheet, metricColumns, capacityMatrixParts, slaMatrixTables, matrixColumns,
@@ -14,18 +15,21 @@ const { autofitBook, maxLineUnits } = require('./reportAutofit')
 
 const { prepareBudgetDetails, briefRows } = require('./reportBudget')
 const { resultNumber: rawResult } = require('../../packages/core/utils/budgetMetrics')
+const { primaryUrl, referenceRows, referencesById, wordReferences, appendExcelReferences } = require('./references')
 
 function brief(payload) {
-  const { params = {}, meta = {} } = payload
+  const { params = {}, meta = {}, results } = payload
   const en = payload.lang === 'en'
   return {
     title: meta.title || (en ? 'Satellite Link Budget Report' : '卫星链路预算报告'),
     sheet: en ? 'Link Budget' : '链路预算',
     head: [en ? 'Parameter' : '环节', en ? 'Value' : '数值', strFor(payload.lang).unit],
     context: [(en ? 'Satellite ' : '卫星 ') + (params.satelliteName || '—'),
-      (en ? 'Band ' : '频段 ') + (params.frequencyBand || '—'),
       new Date().toLocaleString(en ? 'en-US' : 'zh-CN')].join(' · '),
-    basis: (en ? 'Model ' : '模型 ') + 'ITU-R P.618 / P.676 / P.837 / P.838 / P.840 / P.839'
+    refs: referencesById(['ITU-R P.525-5', 'ITU-R P.618-14', 'ITU-R P.676-13', 'ITU-R P.837-8',
+      'ITU-R P.838-3', 'ITU-R P.840-9', 'ITU-R P.839-4',
+      ...(results?.uplinkAirborne || results?.downlinkAirborne ? ['ITU-R P.2041-1'] : []),
+      ...(results?.uplinkRainExtrapolated || results?.downlinkRainExtrapolated ? ['ITU-R P.1057-7'] : [])], payload.lang)
   }
 }
 
@@ -52,7 +56,7 @@ async function buildWord(payload) {
         new Table({ width: { size: 100, type: WidthType.PERCENTAGE },
           rows: [briefRow(b.head, true), ...briefRows(payload).map((r) => briefRow([r.label, r.value, r.unit], false, r.section))] }),
         new Paragraph({ text: '' }),
-        new Paragraph({ children: [new TextRun({ text: b.basis, size: 16, color: '999999' })] })
+        ...wordReferences(b.refs, payload.lang === 'en', true)
       ]
     }]
   })
@@ -78,6 +82,7 @@ async function buildExcel(payload) {
     row.font = { name: FNT, bold: !!r.section }
   }
   ws.columns = [{ width: 27 }, { width: 11 }, { width: 13 }]
+  appendExcelReferences(ws, b.refs, payload.lang === 'en')
   fitReferenceRows(ws, 1)
   ws.pageSetup = { ...ws.pageSetup, paperSize: 9, orientation: 'portrait', fitToWidth: 1, fitToHeight: 0,
     printTitlesRow: '1:4', printArea: 'A1:C' + ws.rowCount }
@@ -100,8 +105,7 @@ const CJK = SONG
 
 // Word（docx）的字体分「西文 / 东亚」两栏，故分别指定：西文 Times New Roman、中文宋体。
 // 正文默认样式 + 各级标题都要指（标题默认吃主题字体 Calibri Light，不覆盖会漏网）。
-// 老式 Word 出口（主窗口旧页 buildWord / 日凌 Word 报告）的样式表。fonts 缺省即模板口径；
-// 日凌 Word 随 payload.fonts 跟导出报告对话框里的「字体」走（渲染端 shared/lbReportFont.js）。
+// 主窗口旧页 buildWord 使用模板字体。日凌时间表的中文面随结果区。
 function wordStyles(fonts) {
   const F = fontsOf({ fonts })
   const run = { font: { ascii: F.latin, hAnsi: F.latin, cs: F.latin, eastAsia: F.cjkBody } }
@@ -148,7 +152,7 @@ const STR = {
     geo: {
       sheetName: '几何关系',
       title: 'NGSO 卫星—地球站几何关系报告',
-      subtitle: (sat, band, prop, date) => `卫星 ${sat} · 频段 ${band} · 传播器 ${prop} · ${date}`,
+      subtitle: (sat, prop, date) => `卫星 ${sat} · 传播器 ${prop} · ${date}`,
       attrHead: '场景与轨道属性',
       kSat: '卫星', kProp: '传播器', kFrame: '坐标系', kEpoch: '场景历元 t0', kHorizon: '搜索时窗', kTimeSys: '时标',
       frameVal: 'TEME（轨道传播）· WGS84 椭球（站址）', timeSysVal: 'UTCG（协调世界时·格里高利）',
@@ -196,7 +200,7 @@ const STR = {
     geo: {
       sheetName: 'Geometry',
       title: 'NGSO Satellite–Facility Geometry Report',
-      subtitle: (sat, band, prop, date) => `Satellite ${sat} · Band ${band} · Propagator ${prop} · ${date}`,
+      subtitle: (sat, prop, date) => `Satellite ${sat} · Propagator ${prop} · ${date}`,
       attrHead: 'Scenario & Orbit Attributes',
       kSat: 'Satellite', kProp: 'Propagator', kFrame: 'Coordinate Frame', kEpoch: 'Scenario Epoch t0', kHorizon: 'Search Horizon', kTimeSys: 'Time System',
       frameVal: 'TEME (orbit) · WGS84 ellipsoid (facility)', timeSysVal: 'UTCG (UTC · Gregorian)',
@@ -228,7 +232,7 @@ const RGEO = {
   zh: {
     groundTitle: (isUp) => `再生式${isUp ? '上行' : '下行'} 卫星—地球站 几何关系报告`,
     spaceTitle: (isLaser) => `再生式星间链路（${isLaser ? '激光' : '微波'}） 两星几何关系报告`,
-    subGround: (sat, band, prop, date) => `卫星 ${sat} · 频段 ${band} · 传播器 ${prop} · ${date}`,
+    subGround: (sat, prop, date) => `卫星 ${sat} · 传播器 ${prop} · ${date}`,
     subSpace: (grp, extra, prop, date) => `卫星群 ${grp} · ${extra} · 传播器 ${prop} · ${date}`,
     staUp: '发信站', staDn: '收信站', station: '地球站',
     frameGround: 'TEME（轨道传播）· WGS84 椭球（站址）', frameSpace: 'TEME（轨道传播）· ECEF 地心（星间几何）',
@@ -258,7 +262,7 @@ const RGEO = {
   en: {
     groundTitle: (isUp) => `Regenerative ${isUp ? 'Uplink' : 'Downlink'} Satellite–Facility Geometry Report`,
     spaceTitle: (isLaser) => `Regenerative Inter-Satellite (${isLaser ? 'Laser' : 'Microwave'}) Two-Body Geometry Report`,
-    subGround: (sat, band, prop, date) => `Satellite ${sat} · Band ${band} · Propagator ${prop} · ${date}`,
+    subGround: (sat, prop, date) => `Satellite ${sat} · Propagator ${prop} · ${date}`,
     subSpace: (grp, extra, prop, date) => `Constellation ${grp} · ${extra} · Propagator ${prop} · ${date}`,
     staUp: 'Tx Station', staDn: 'Rx Station', station: 'Facility',
     frameGround: 'TEME (orbit) · WGS84 ellipsoid (facility)', frameSpace: 'TEME (orbit) · ECEF geocentric (inter-sat)',
@@ -660,7 +664,7 @@ function buildNgsoGeometrySheet(wb, links, params, meta, lang) {
   tc.font = { name: HEI, size: RSTY.size.docTitle }; tc.alignment = { horizontal: 'center', vertical: 'middle' }; ws.getRow(r).height = 28; r++
   ws.mergeCells(r, 1, r, NCOL)
   const sc = ws.getCell(r, 1)
-  sc.value = g.subtitle(params.satelliteName || '—', params.frequencyBand || '—', propName, new Date().toLocaleString())
+  sc.value = g.subtitle(params.satelliteName || '—', propName, new Date().toLocaleString())
   sc.font = { name: CJK, size: RSTY.size.table, color: { argb: 'FF666666' } }; sc.alignment = { horizontal: 'center', vertical: 'middle' }; ws.getRow(r).height = 18; r++
   r++
 
@@ -871,7 +875,7 @@ function buildRegenGroundGeometrySheet(wb, links, params, meta, lang, direction)
   const propName = refGeom ? propLabel(refGeom.method, lang) : '—'
   const paren = lang === 'en' ? [' (', ')'] : ['（', '）']
 
-  W.title(rg.groundTitle(isUp), rg.subGround(params.satelliteName || '—', params.frequencyBand || '—', propName, new Date().toLocaleString()))
+  W.title(rg.groundTitle(isUp), rg.subGround(params.satelliteName || '—', propName, new Date().toLocaleString()))
 
   // 场景与轨道属性
   W.section(g.attrHead, 6)
@@ -1716,7 +1720,7 @@ function writeReportLinkSheet(wb, ws, link, model, t, L) {
   ws.mergeCells(r, 1, r, MAXCOL)
   // 分节报告：副标题里写这条链路所属模块的名字（「计算方式」那一格在输入清单的「计算设置」块里逐条已有）
   const secTitle = linkSectionTitle(model, link)
-  const sub = [(model.calc && model.calc.satelliteName), (model.calc && model.calc.frequencyBand),
+  const sub = [(model.calc && model.calc.satelliteName),
     secTitle || (model.calc && model.calc.mode), (model.doc && model.doc.docNo)].filter(Boolean).join('　·　')
   str(r, 1, sub, 'center', { size: RSTY.size.table, color: 'FF666666' }); ws.getRow(r).height = 18; r++
 
@@ -1911,6 +1915,7 @@ function addReportOverviewSheet(wb, model) {
   for (const block of sla) {
     heading(block.title); table(block)
   }
+  appendExcelReferences(ws, referenceRows(model), en)
   return ws
 }
 
@@ -1975,11 +1980,26 @@ function soSunTempText(m, en) {
   const src = (en ? SO_F107_SRC_EN : SO_F107_SRC)[m.f107Source] || m.f107Source
   return [temp, 'F10.7 ' + m.f107, src, m.f107At, m.f107Product, m.f107FetchedAt].filter(Boolean).join(' · ')
 }
-function soCriterion(crit, st, en) {
-  if (crit.mode === 'geometric') return en ? 'Geometric, θ_th = θ_3dB' : '纯几何，θ_th = θ_3dB'
-  if (crit.mode === 'service') return (en ? 'Service outage' : '业务中断') + ' · ΔC/(N+I) ≥ ' + st.marginDb + ' dB · ' +
-    (en ? 'Downlink noise fraction ' : '下行噪声占比 ') + st.noiseShare
+function soCriterion(crit, en) {
+  if (crit.mode === 'geometric') return en ? 'Geometric' : '纯几何'
   return (en ? 'C/N degradation' : 'C/N 恶化') + ' ≥ ' + (crit.degDb || 1) + ' dB'
+}
+// 门限角取计算结果，避免从已经舍入的波束宽重算。历史复算沿用其原始门限。
+function soEventCriterion(crit, en, sea, model) {
+  const label = soCriterion(crit, en)
+  const threshold = soNum(model.threshold, 3, '°')
+  if (crit.mode === 'geometric' && sea.model?.thresholdAngleSource === 'itu-s1525-1-annex2') {
+    return label + ' · ITU-R S.1525-1 ' + (en ? 'Annex 2' : '附件 2') + ' · θ_th = (θ_3dB + 0.48°)/2 = ' + threshold
+  }
+  return label + ' · θ_th ' + threshold
+}
+function soWindowLabel(geometric, en) {
+  if (geometric) return en ? 'Start / closest approach / end ' : '开始 / 最小夹角时刻 / 结束 '
+  return en ? 'Start/peak/end ' : '起峰止 '
+}
+// 日期批注和日历共用几何量。接收参数及射电模型仅用于旧恶化判据报告。
+function soEventMetric(geometric, d, en) {
+  return geometric ? (en ? 'Minimum separation ' : '最小夹角 ') + soNum(d.sep, 3, '°') : 'ΔC/N ' + d.peakDb + ' dB'
 }
 function soReceiver(st, en) {
   const plane = st.noiseReference === 'antenna' ? (en ? 'Antenna' : '天线端') : (en ? 'Receiver input' : '接收机输入端')
@@ -2012,6 +2032,132 @@ function soUtcWindow(d) {
   const time = (date, hms) => (date || d.dateUTC) + ' ' + hms
   return [time(d.dateUTC, d.startUtc), time(d.peakDateUTC, d.peakUtc), time(d.endDateUTC, d.endUtc)].join(' / ')
 }
+
+// Word 和日历复用结果栏的显示串。跨日日期、每个端点的夏令时偏移均已在 sunSection 中处理。
+function soScheduleLabels(en) {
+  return en ? ['Date', 'Start time', 'Closest approach', 'End time', 'Duration']
+    : ['日期', '开始时刻', '最小夹角时刻', '结束时刻', '时长']
+}
+function soScheduleValues(d) {
+  return [d.dateDisp || d.date, d.startDisp, d.peakDisp, d.endDisp, d.durStr]
+}
+function soScheduleIssues(sea, en) {
+  return [soIssue(sea, en), ...(sea.model?.ephemWarnings || [])].filter(Boolean)
+}
+function soSeason(sn, en) {
+  if (sn === 'vernal') return en ? 'Vernal equinox' : '春分'
+  return en ? 'Autumnal equinox' : '秋分'
+}
+
+// 日凌时间表按结果区浅色样式排版。内部链接回到本季标题，悬停时可查原始读数。
+function soScheduleWord(p, seasons, stations, en) {
+  const sat = p.sat || {}
+  const page = { size: { width: 11906, height: 16838 }, margin: { top: 1080, bottom: 1080, left: 1153, right: 1153 } }
+  const width = page.size.width - page.margin.left - page.margin.right
+  const labels = soScheduleLabels(en)
+  const columns = labels.map(() => width / labels.length)
+  const border = { style: BorderStyle.SINGLE, size: 4, color: 'DADADA' }
+  const font = { ascii: FNT, hAnsi: FNT, cs: FNT, eastAsia: p.fonts?.cjkBody || (en ? 'DengXian' : '等线') }
+  const run = (text, options = {}) => new TextRun({ text: String(text ?? ''), font, color: '292929', size: 22, ...options })
+  const kids = []
+  function heading(level, text, right, mark) {
+    const title = run(text, { size: [0, 34, 27, 23][level], bold: true })
+    const children = mark ? [new BookmarkStart('SunSeason' + mark, mark), title, new BookmarkEnd(mark)] : [title]
+    if (right) children.push(new TextRun({ children: [new Tab()] }), run(right, { size: level === 1 ? 24 : 20, color: '505050', bold: false }))
+    kids.push(new Paragraph({
+      heading: HeadingLevel['HEADING_' + level], keepNext: true, keepLines: true,
+      spacing: { before: [0, 0, 300, 200][level], after: level === 3 ? 95 : 30 },
+      tabStops: [{ type: TabStopType.RIGHT, position: width }], children
+    }))
+  }
+  const status = (text, keepNext = false, empty = false) => new Paragraph({
+    spacing: { before: 40, after: 80 }, keepNext, alignment: empty ? AlignmentType.CENTER : AlignmentType.LEFT,
+    children: [run(text, { size: 20, color: empty ? '707070' : '9C5751' })]
+  })
+  function tableRow(values, { mark, tips, peak, keepNext } = {}) {
+    const header = !mark
+    return new TableRow({ tableHeader: header, cantSplit: true, children: values.map((text, i) => {
+      const accent = peak && i === 4
+      const value = run(text, header ? { color: '505050', size: 21, bold: true }
+        : accent ? { bold: true, color: '4475A7' } : {})
+      // docx 的 InternalHyperlink 未暴露 w:tooltip。
+      const content = tips?.[i] ? new BuilderElement({
+        name: 'w:hyperlink', attributes: {
+          anchor: { key: 'w:anchor', value: 'SunSeason' + mark },
+          tooltip: { key: 'w:tooltip', value: tips[i] }
+        }, children: [value]
+      }) : value
+      return new TableCell({
+        width: { size: columns[i], type: WidthType.DXA }, verticalAlign: VerticalAlign.CENTER,
+        shading: header ? { fill: 'F3F3F3' } : undefined,
+        children: [new Paragraph({
+          alignment: AlignmentType.CENTER, keepNext: header || keepNext,
+          spacing: { before: 0, after: 0, line: 270 }, children: [content]
+        })]
+      })
+    }) })
+  }
+  const satellite = [...new Set([sat.name, sat.slotText].filter(Boolean))].join('  ')
+  const year = p.year == null ? '' : p.year + (en ? ' ' : ' 年')
+  heading(1, year + (en ? 'Sun Outage Forecast' : '日凌预报'), satellite)
+  let mark = 0
+  for (const st of stations) {
+    const sections = seasons.filter(sn => st[sn])
+    const zones = new Set(sections.map(sn => st[sn].tzLabel).filter(Boolean))
+    const common = zones.size > 1 ? '' : [...zones][0] || p.tzLabel || 'UTC'
+    // 常见短表让本站两季同页。长表可跨页，逐页重复表头。
+    const together = sections.reduce((n, sn) => n + (st[sn].rows?.length || 0), 0) <= 14
+    heading(2, st.name || (en ? 'Earth station' : '地球站'), common)
+    if (st.error && !sections.some(sn => !st[sn].error)) {
+      kids.push(status(st.error))
+      continue
+    }
+    for (const sn of sections) {
+      const sea = st[sn]
+      const rows = sea.error ? [] : sea.rows || []
+      heading(3, soSeason(sn, en), common ? '' : sea.tzLabel, ++mark)
+      const issues = soScheduleIssues(sea, en)
+      const nextSeason = together && sn !== sections.at(-1)
+      for (const issue of issues) kids.push(status(issue, rows.length > 0 || nextSeason))
+      if (!rows.length) {
+        if (!issues.length) kids.push(status(en ? 'No sun transits this season.' : '本季无日凌事件。', nextSeason, true))
+        continue
+      }
+      const span = sea.model?.ephemSpan
+      const dateTip = [sat.noradId && 'NORAD ' + sat.noradId, span && span.start + ' ~ ' + span.end].filter(Boolean).join(' · ')
+      const body = rows.map((d, i) => {
+        const m = soModel(st, sea, d)
+        const peakTip = [
+          soEventMetric(true, d, en), soOrbit(d, en),
+          'Az ' + soNum(m.az, 2, '°') + ' · El ' + soNum(m.el, 2, '°'),
+          soAntenna(st, sea, en), soEventCriterion(p.criterion, en, sea, m)
+        ].filter(Boolean).join(' · ')
+        return tableRow(soScheduleValues(d), {
+          mark, tips: { 0: dateTip, 2: peakTip, 4: soNum(d.durSec, 3, 's') }, peak: d.isPeak,
+          keepNext: nextSeason || (rows.length <= 14 && i + 1 < rows.length)
+        })
+      })
+      kids.push(new Table({
+        width: { size: width, type: WidthType.DXA }, layout: TableLayoutType.FIXED, columnWidths: columns,
+        margins: { top: 85, bottom: 85, left: 60, right: 60 },
+        borders: { top: border, bottom: border, left: border, right: border, insideHorizontal: border, insideVertical: border },
+        rows: [tableRow(labels), ...body]
+      }))
+    }
+  }
+  const ids = ['VSOP87', 'IERS TN 21']
+  if (stations.some(st => seasons.some(sn => st[sn]?.model?.thresholdAngleSource === 'itu-s1525-1-annex2'))) {
+    ids.unshift('ITU-R S.1525-1')
+  }
+  if (stations.some(st => seasons.some(sn => st[sn]?.rows?.some(d => d.orbitKind === 'sgp4')))) ids.push('AIAA 2006-6753')
+  kids.push(...wordReferences(referencesById(ids, p.lang), en, true))
+  const doc = new Document({
+    styles: wordStyles({ latin: FNT, cjkBody: font.eastAsia }),
+    sections: [{ properties: { page }, children: kids }]
+  })
+  return Packer.toBuffer(doc)
+}
+
 function soTd(text, opts) {
   opts = opts || {}
   return new TableCell({ children: [new Paragraph({
@@ -2022,7 +2168,7 @@ function soTd(text, opts) {
 
 // 日凌 Word 报告（多站 × 多季）。payload 由渲染端组装，逐日行已带按显示时区平移好的显示串
 // （dateDisp / startDisp / peakDisp / endDisp）—— 主进程只排版不算时刻，不再按经度推时区。
-// ★ 没有「强度」列：那是文字判定（见仓库根 CLAUDE.md），屏上与本报告一并删掉；峰值恶化 dB 照出。
+// ★ 没有「强度」列：那是文字判定（见仓库根 CLAUDE.md）。
 async function buildSunOutageWord(payload) {
   const p = payload || {}
   const sat = p.sat || {}
@@ -2032,6 +2178,8 @@ async function buildSunOutageWord(payload) {
   const tzLabel = p.tzLabel || 'UTC'
   const crit = p.criterion || {}
   const en = soEn(p)
+  if (crit.mode === 'geometric') return soScheduleWord(p, seasons, stations, en)
+  // 旧版恶化判据载荷仍使用带接收参数的报告。
   const L = (zh, e) => (en ? e : zh)
   const f = soNum
   const fmtLL = (lat, lon) => `${Math.abs(Number(lat) || 0).toFixed(4)}°${(Number(lat) || 0) >= 0 ? 'N' : 'S'}, ${Math.abs(Number(lon) || 0).toFixed(4)}°${(Number(lon) || 0) >= 0 ? 'E' : 'W'}`
@@ -2048,9 +2196,10 @@ async function buildSunOutageWord(payload) {
 
   const header = new TableRow({ children: [
     soTd(L('序号', 'No.'), { bold: true, align: 'center' }), soTd(L('日期', 'Date'), { bold: true }),
-    soTd(L('开始', 'Start'), { bold: true, align: 'right' }), soTd(L('峰值', 'Peak'), { bold: true, align: 'right' }),
+    soTd(L('开始', 'Start'), { bold: true, align: 'right' }),
+    soTd(L('峰值', 'Peak'), { bold: true, align: 'right' }),
     soTd(L('结束', 'End'), { bold: true, align: 'right' }), soTd(L('时长', 'Duration'), { bold: true, align: 'right' }),
-    soTd(crit.mode === 'service' ? 'ΔC/N · ΔC/(N+I) (dB)' : 'ΔC/N (dB)', { bold: true, align: 'right' }),
+    soTd('ΔC/N (dB)', { bold: true, align: 'right' }),
     soTd('F10.7 · T☉ (K) · θ_th (°)', { bold: true, align: 'right' }),
     ...(sat.source === 'ephemeris' ? [soTd(L('轨道 · 距历元', 'Orbit · Age'), { bold: true })] : [])
   ] })
@@ -2073,7 +2222,7 @@ async function buildSunOutageWord(payload) {
       soKV(L('卫星', 'Satellite'), `${sat.name || '—'} · ${srcTxt}`),
       soKV(L('海拔高度', 'Altitude'), f(st.altitudeM ?? 0, 2, 'm')),
       soKV(L('频率 / 口径', 'Frequency / diameter'), (st.band || '') + ' ' + st.freq + ' GHz · ' + st.diameter + ' m'),
-      soKV(L('判据', 'Criterion'), soCriterion(crit, st, en)),
+      soKV(L('判据', 'Criterion'), soCriterion(crit, en)),
       soKV(L('接收系统噪声温度', 'Receive system noise temperature'), soReceiver(st, en))
     ] }))
     if (st.error && !seasons.some(sn => st[sn] && !st[sn].error)) {
@@ -2084,7 +2233,7 @@ async function buildSunOutageWord(payload) {
     for (const sn of seasons) {
       const sea = st[sn]
       if (!sea) continue
-      const cn = sn === 'vernal' ? L('春分', 'Vernal equinox') : L('秋分', 'Autumnal equinox')
+      const cn = soSeason(sn, en)
       const rows = Array.isArray(sea.rows) ? sea.rows : []
       const issue = soIssue(sea, en)
       const count = sea.eventCount ?? rows.length
@@ -2115,7 +2264,7 @@ async function buildSunOutageWord(payload) {
         soTd(d.peakDisp || '', { align: 'right', bold: !!d.isPeak }),
         soTd(d.endDisp || '', { align: 'right' }),
         soTd(d.durStr || f(d.durMin, 1, 'min'), { align: 'right' }),
-        soTd(crit.mode === 'service' ? d.peakDb + ' · ' + f(d.serviceDb, 2) : d.peakDb, { align: 'right' }),
+        soTd(d.peakDb, { align: 'right' }),
         soTd([d.f107 ?? m.f107 ?? '—', d.solarTemp ?? m.solarTemp ?? '—', d.thresholdAngle ?? m.threshold ?? '—'].join(' · '), { align: 'right' }),
         ...(sat.source === 'ephemeris' ? [soTd(soOrbit(d, en))] : [])
       ] }))] }))
@@ -2125,19 +2274,20 @@ async function buildSunOutageWord(payload) {
 
   kids.push(new Paragraph({ children: [new TextRun({
     text: L(
-      '太阳站心视位置采用 VSOP87 和 IAU 1980 章动。日面按均匀盘与高斯主瓣卷积，3 dB 波束全宽取输入值或 70λ/D。太阳亮温来自 NoRP 回归谱和 F10.7，17 GHz 以上按 35、80 GHz 标定锚点外推。业务中断按端到端晴空余量估计。SGP4 外推不包含轨道保持机动。',
-      'Solar positions use topocentric VSOP87 with IAU 1980 nutation. A uniform solar disc is convolved with a Gaussian beam of the specified full 3 dB width or 70λ/D. Brightness follows the NoRP regression on F10.7, extrapolated above 17 GHz from calibration at 35 and 80 GHz. Service outage uses the end-to-end clear-sky margin. SGP4 excludes station-keeping manoeuvres.'
+      '太阳站心视位置采用 VSOP87 和 IAU 1980 章动。日面按均匀盘与高斯主瓣卷积，3 dB 波束全宽取输入值或 70λ/D。太阳亮温来自 NoRP 回归谱和 F10.7，17 GHz 以上按 35、80 GHz 标定锚点外推。SGP4 外推不包含轨道保持机动。',
+      'Solar positions use topocentric VSOP87 with IAU 1980 nutation. A uniform solar disc is convolved with a Gaussian beam of the specified full 3 dB width or 70λ/D. Brightness follows the NoRP regression on F10.7, extrapolated above 17 GHz from calibration at 35 and 80 GHz. SGP4 excludes station-keeping manoeuvres.'
     ),
     size: 16, color: '999999'
   })] }))
 
+  kids.push(...wordReferences(referencesById(['VSOP87', 'IERS TN 21', 'NoRP', 'NOAA SWPC'], p.lang), en, true))
   const doc = new Document({ styles: wordStyles(p.fonts), sections: [{ children: kids }] })
   return Packer.toBuffer(doc)
 }
 
-// ============================ 雨衰计算 批量结果 Excel（通用，面向各类卫星）============================
+// ============================ 大气传播分析 批量结果 Excel（通用，面向各类卫星）============================
 // payload：{ direction:'down'|'up', rainModel:'auto'|'manual', rows:[算例输入行], results:[core 结果] }。
-// Sheet1「雨衰批量结果」= 每行一个算例（输入 + 计算结果就地并排）；每算例再出一张 SatMaster 版详情表。
+// Sheet1「大气传播分析结果」= 每行一个算例（输入 + 计算结果就地并排）；每算例再出一张 SatMaster 版详情表。
 const POL_CN = { V: '垂直线极化 (V)', H: '水平线极化 (H)', C: '圆极化 (C)', RHCP: '右旋圆极化 (RHCP)', LHCP: '左旋圆极化 (LHCP)' }
 const POL_EN = { V: 'Vertical (V)', H: 'Horizontal (H)', C: 'Circular (C)', RHCP: 'Right-hand circular (RHCP)', LHCP: 'Left-hand circular (LHCP)' }
 const rainFields = require('../../src/rain/resultFields.json')
@@ -2284,7 +2434,7 @@ async function buildRainAttenuationExcel(payload) {
   // —— Sheet 1：批量结果（每行一个算例，三线表模板版式）。多站汇总打开时不出（其数据已被「多站汇总」页覆盖）——
   if (!hasDiv) {
     // 冻结线钉在表头行（页首标题 1 + 空行 2 + 表题 3 + 表头 4）
-    const ws = wb.addWorksheet(L('雨衰批量结果', 'Rain Batch Results'), { views: [{ showGridLines: false, state: 'frozen', ySplit: 4, xSplit: 1 }] })
+    const ws = wb.addWorksheet(L('大气传播分析结果', 'Atmospheric Propagation Results'), { views: [{ showGridLines: false, state: 'frozen', ySplit: 4, xSplit: 1 }] })
     const isNgso = orbitMode === 'ngso'
     const cols = [
       { k: 'stationName', h: L('地球站', 'Earth station'), w: 14, text: true },
@@ -2307,8 +2457,8 @@ async function buildRainAttenuationExcel(payload) {
     cols.forEach((c, i) => { ws.getColumn(i + 1).width = c.w })
     const fmts = cols.map((c) => c.fmt || '')
     const T = tplSheet(ws, 0, lang)
-    T.heading(L('雨衰计算结果', 'Rain Attenuation Results'))
-    T.caption(L('雨衰批量计算结果', 'Batch rain attenuation results'), ncol)
+    T.heading(L('大气传播分析结果', 'Atmospheric Propagation Analysis Results'))
+    T.caption(L('大气传播分析批量结果', 'Batch atmospheric propagation results'), ncol)
     T.headRow(cols.map((c) => c.h))
     rows.forEach((row, ri) => {
       const r = results[ri] || {}
@@ -2451,6 +2601,19 @@ async function buildRainAttenuationExcel(payload) {
     }
   }
 
+  const paths = results.filter(r => r && !r.error && r.propagation?.gas?.method !== 'space')
+  if (paths.length) {
+    const ids = ['ITU-R P.618-14', 'ITU-R P.676-13', 'ITU-R P.838-3', 'ITU-R P.839-4', 'ITU-R P.840-9',
+      'ITU-R P.453-14', 'ITU-R P.1144-13']
+    if (paths.some(r => r.rainRateAuto ?? (rainModel === 'auto'))) ids.push('ITU-R P.837-8')
+    if (paths.some(r => r.worstMonthAvail != null)) ids.push('ITU-R P.841-7')
+    if (paths.some(r => r.propagation?.gas?.method?.startsWith('annex1'))) ids.push('ITU-R P.835-7')
+    if (paths.some(r => ['annex2-stat', 'annex1-column'].includes(r.propagation?.gas?.method))) ids.push('ITU-R P.2145-0')
+    if (paths.some(r => r.propagation?.airborne)) ids.push('ITU-R P.2041-1')
+    if (paths.some(r => r.extrapolated)) ids.push('ITU-R P.1057-7')
+    appendExcelReferences(wb.worksheets[0], referencesById(ids, lang), en)
+  }
+
   // —— 每算例详情 sheet（三线表模板版式：三段各成一张 项/数值/单位 表）——
   const used = {}
   rows.forEach((row, ri) => {
@@ -2462,7 +2625,7 @@ async function buildRainAttenuationExcel(payload) {
     const ds = wb.addWorksheet(name, { views: [{ showGridLines: false }] })
     ds.getColumn(1).width = en ? 58 : 32; ds.getColumn(2).width = 20; ds.getColumn(3).width = 10
     const T = tplSheet(ds, 0, lang)
-    T.heading(L('雨衰详细计算结果 · ', 'Rain attenuation details · ') + (row.stationName || (L('算例', 'Case ') + (ri + 1))))
+    T.heading(L('大气传播分析明细 · ', 'Atmospheric Propagation Details · ') + (row.stationName || (L('算例', 'Case ') + (ri + 1))))
     let open = false
     for (const [label, value, unit, format] of rainDetailRows(r, row, down, en)) {
       if (value === null && unit === null) {          // 分段标记 → 上一张表收底线，起新表
@@ -2500,6 +2663,9 @@ function sunOutageIcsEvents(payload) {
   const satName = sat.name || sat.slotText || (en ? 'Satellite' : '卫星')
   const satKey = sat.noradId || sat.slotText || 'sat'
   const crit = p.criterion || {}
+  const geometric = crit.mode === 'geometric'
+  const windowLabel = soWindowLabel(geometric, en)
+  const labels = soScheduleLabels(en)
   const f4 = v => soNum(v, 4)
   const out = []
   const seen = new Map()
@@ -2517,27 +2683,35 @@ function sunOutageIcsEvents(payload) {
         const count = (seen.get(key) || 0) + 1
         seen.set(key, count)
         const who = satName + ' @ ' + stnName
-        const local = d.date + ' ' + [d.startDisp, d.peakDisp, d.endDisp].join(' / ')
         const location = stnName + ' (' + f4(st.lat) + ', ' + f4(st.lon) + ')'
-        const db = 'ΔC/N ' + d.peakDb + ' dB' + (crit.mode === 'service' ? ' · ΔC/(N+I) ' + d.serviceDb + ' dB' : '')
+        // 跨夏令时的显示串已逐端点带偏移，不再给摘要追加整季的两个偏移。
+        const peak = d.peakDisp + (d.peakDisp?.includes(' UTC') ? '' : ' (' + tz + ')')
+        const utc = windowLabel + '(UTC) ' + soUtcWindow(d)
+        const metric = soEventMetric(geometric, d, en)
+        const schedule = geometric ? [
+          ...soScheduleValues(d).map((value, i) => labels[i] + L('：', ': ') + value + (i === 0 ? ' (' + tz + ')' : '')),
+          metric, ...soScheduleIssues(sea, en)
+        ] : []
+        const details = [
+          L('卫星：', 'Satellite: ') + satName + (sat.slotText && sat.slotText !== satName ? ' (' + sat.slotText + ')' : ''),
+          L('地球站：', 'Earth station: ') + location + ' · Az ' + soNum(m.az, 2, '°') + ' · El ' + soNum(m.el, 2, '°'),
+          (!geometric || tz !== 'UTC') && utc,
+          !geometric && tz !== 'UTC' && windowLabel + '(' + tz + ') ' + d.date + ' ' + [d.startDisp, d.peakDisp, d.endDisp].join(' / '),
+          !geometric && L('时长 ', 'Duration ') + (d.durStr || (d.durMin + ' min')) + ' · ' + metric,
+          soEventCriterion(crit, en, sea, m),
+          soAntenna(st, sea, en),
+          !geometric && soReceiver(st, en),
+          soOrbit(d, en),
+          !geometric && soSunTempText(m, en),
+          !geometric && soIssue(sea, en)
+        ].filter(Boolean)
         out.push({
           uid: key + (count === 1 ? '' : '-' + count) + '@satsim-platform',
           date: d.dateUTC, endDate: d.endDateUTC, start: d.startUtc, end: d.endUtc,
           startMs: d.startMs, peakMs: d.peakMs, endMs: d.endMs,
-          summary: L('日凌 ', 'Sun outage ') + who + L(' · 峰值 ', ' · peak ') + d.peakDisp + ' (' + tz + ') · −' + d.peakDb + ' dB',
-          description: [
-            L('卫星：', 'Satellite: ') + satName + (sat.slotText ? ' (' + sat.slotText + ')' : ''),
-            L('地球站：', 'Earth station: ') + location + ' · Az ' + soNum(m.az, 2, '°') + ' · El ' + soNum(m.el, 2, '°'),
-            L('起峰止 (UTC) ', 'Start/peak/end (UTC) ') + soUtcWindow(d),
-            tz === 'UTC' ? '' : L('起峰止 ', 'Start/peak/end ') + '(' + tz + ') ' + local,
-            L('时长 ', 'Duration ') + (d.durStr || (d.durMin + ' min')) + ' · ' + db,
-            soCriterion(crit, st, en) + ' · θ_th ' + soNum(m.threshold, 3, '°'),
-            soAntenna(st, sea, en),
-            soReceiver(st, en),
-            soOrbit(d, en),
-            soSunTempText(m, en),
-            soIssue(sea, en)
-          ].filter(Boolean).join('\n'),
+          summary: L('日凌 ', 'Sun outage ') + who + (geometric ? L(' · 最小夹角时刻 ', ' · closest approach ') : L(' · 峰值 ', ' · peak ')) +
+            peak + (geometric ? '' : ' · −' + d.peakDb + ' dB'),
+          description: [schedule.join('\n'), details.join('\n')].filter(Boolean).join('\n\n'),
           location: stnName,
           categories: en ? ['SUN OUTAGE'] : ['日凌', 'SUN OUTAGE'],
           alarms: [
@@ -2613,6 +2787,8 @@ function soSeasonSheet(wb, payload, season) {
   const sat = payload.sat || {}
   const year = payload.year != null ? payload.year : ''
   const en = soEn(payload)
+  const crit = payload.criterion || {}
+  const geometric = crit.mode === 'geometric'
   const seasonCn = (en ? SO_SEASON_TABLE_EN : SO_SEASON_TABLE)[season] || ''
   const satName = sat.name || sat.slotText || (en ? 'Satellite' : '卫星')
   // ★ views 必须显式给：exceljs 不写 <sheetViews> 时，Excel 打开会把【整表行高按 2/3 缩掉】
@@ -2632,6 +2808,10 @@ function soSeasonSheet(wb, payload, season) {
   ws.mergeCells(1, 1, 1, SO_NCOL)
   const t = ws.getCell(1, 1)
   t.value = en ? `${satName}  ${seasonCn} ${year} Sun Outage Schedule` : `${satName}  ${year}年${seasonCn}日凌时间表`
+  // 值班表保留九列与日期真值。只有使用附件 2 门限的季表才链接该建议书。
+  if (geometric && payload.stations?.some(s => s[season]?.model?.thresholdAngleSource === 'itu-s1525-1-annex2')) {
+    t.value = { text: t.value, hyperlink: primaryUrl('ITU-R S.1525-1'), tooltip: 'ITU-R S.1525-1 · ' + (en ? 'Annex 2' : '附件 2') }
+  }
   t.font = { name: SO_FONT_TITLE, size: 24, bold: true }
   t.alignment = SO_MID
   ws.getRow(1).height = 34.5
@@ -2683,19 +2863,18 @@ function soSeasonSheet(wb, payload, season) {
         c.font = { name: SO_FONT_BODY, size: 11 }
         c.alignment = SO_MID
       })
-      // 时间表只有九列。保留原值类型与行列布局，日期批注补足峰值、时区和本次模型。
+      // 时间表只有九列。保留原值类型与行列布局，日期批注补足最小夹角时刻、时区和判据。
       if (Number.isFinite(d.startMs)) {
         const m = soModel(s, sea, d)
         ws.getCell(rn, 6).note = [
-          (en ? 'Start/peak/end ' : '起峰止 ') + '(UTC) ' + soUtcWindow(d),
+          soWindowLabel(geometric, en) + '(UTC) ' + soUtcWindow(d),
           sea.tzLabel === 'UTC' ? '' : (sea.tzLabel || payload.tzLabel) + ' · ' + [d.date, d.startDisp, d.peakDisp, d.endDisp].join(' '),
-          soNum(d.durSec, 3, 's') + ' · ΔC/N ' + d.peakDb + ' dB' +
-            (payload.criterion?.mode === 'service' ? ' · ΔC/(N+I) ' + d.serviceDb + ' dB' : ''),
-          soCriterion(payload.criterion || {}, s, en) + ' · θ_th ' + soNum(m.threshold, 3, '°'),
+          soNum(d.durSec, 3, 's') + ' · ' + soEventMetric(geometric, d, en),
+          soEventCriterion(crit, en, sea, m),
           soOrbit(d, en),
-          soSunTempText(m, en)
+          !geometric && soSunTempText(m, en)
         ].filter(Boolean).join('\n')
-        if (rn === top) ws.getCell(rn, 2).note = [soAntenna(s, sea, en), soReceiver(s, en)].join('\n')
+        if (rn === top) ws.getCell(rn, 2).note = [soAntenna(s, sea, en), !geometric && soReceiver(s, en)].filter(Boolean).join('\n')
       }
       ws.getRow(rn).height = 14
       rn++
@@ -2908,7 +3087,7 @@ async function buildVisAccessExcel(payload, timeZones) {
 
 module.exports = {
   buildWord, buildExcel, buildSunOutageWord, buildSunOutageExcel, sunOutageIcsEvents, buildRainAttenuationExcel, buildVisAccessExcel,
-  enrichReportModel, buildReportWorkbook, sectionsOf, linkSectionTitle,
+  enrichReportModel, buildReportWorkbook, sectionsOf, linkSectionTitle, referenceRows,
   // 独立《服务等级指标（SLA）》报告的 Excel 出口（reportSla.js）复用这几件：只加导出，实现一个字不动。
   // 版式必须与全报告一致（三线表 / 表头随数据列对齐 / logo / 中西文分家），照抄一份必然漂移。
   applyBookFont, placeLogo, bookBox, numOrText, strFor, buildSlaMatrix, sheetNameFor,

@@ -34,13 +34,12 @@ const isNum = (v) => v !== null && v !== undefined && (typeof v === 'number' || 
 // ★ 为什么要在这里放一份：小程序载入配置是【整块替换】
 //   （app.globalData.satelliteParams = config.satelliteParams），不做字段补全。
 //   平台没有的字段若不给，小程序界面上那一格就是 undefined —— 输入框空白、选择器索引 -1。
-//   故导出一律「先铺一层小程序默认值，再用平台值覆盖」，保证每个界面绑定的键都存在。
+//   故导出先铺小程序默认值，再用平台值覆盖。载频仅传上、下行中心频率。
 // ★★ 改这里之前先对一眼 app.js：这是一份【镜像】，漂了就是小程序界面上凭空多出的空格。
 
 export const MINI_SAT_DEFAULTS = {
   satelliteName: 'Satellite',
   orbitPosition: 110.5,
-  frequencyBand: 'Ku',
   uplinkPolarization: 'V',
   sfdRef: -84,
   sfdGtRef: 0,
@@ -180,7 +179,7 @@ export function toMiniParams(P, { satForm, carrierForm, txStation, rxStation, tx
  * @param {object} o
  *   mod          'GEO' | 'NGSO'
  *   P            params 模块（同 toMiniParams）
- *   name         配置名（调用方已拼好，形如「中星10R Ku · 北京→上海」）
+ *   name         配置名（调用方已拼好，形如「中星10R · 北京→上海」）
  *   forms        { satForm, carrierForm, txStation, rxStation, txEs, rxEs }
  *   result       该行的引擎结果 d（可空 —— 没算过就不带结果）
  *   resolvedMargin  求解器最终喂给引擎的余量（功带平衡等方式下由它解出；可空）

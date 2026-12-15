@@ -346,15 +346,16 @@ ok('掩模签名：与旧分析页内联算式逐位相同（已落盘的 maskSi
 ok('链路预算库条目：G/T · EIRP · 上行频率 · 挂的 G/T 方向图；下拉短标签；G/T 反推主瓣宽', () => {
   const geo = { ns: 'geo', id: 'g1', form: { frequencyBand: 'Ku', centerFrequency: '14.25', rxCenterFrequency: '12.5', orbitPosition: '125', sfdGtRef: '3' }, grd: { gtKey: 'CS26|GT1' } }
   assert.deepEqual(M.lbAntennaInfo(geo), { freqGHz: 14.25, gtDbK: 3, eirpDbw: null, grdKey: 'CS26|GT1' })
-  assert.equal(M.lbAntennaSummary(geo), 'Ku · 14.25/12.5 GHz · G/T 3 dB/K · 125°')
+  assert.equal(M.lbAntennaSummary(geo), '14.25/12.5 GHz · G/T 3 dB/K · 125°')
   const e2e = { ns: 'e2e', id: 'e1', form: { frequencyBand: 'Ka', gt: '2', eirpSat: '46' } }
-  assert.deepEqual(M.lbAntennaInfo(e2e), { freqGHz: 29.5, gtDbK: 2, eirpDbw: 46, grdKey: '' }, '没填频率按频段出厂上行频率')
-  assert.equal(M.lbAntennaSummary(e2e), 'Ka · G/T 2 dB/K · EIRP 46 dBW')
+  assert.deepEqual(M.lbAntennaInfo(e2e), { freqGHz: 29.5, gtDbK: 2, eirpDbw: 46, grdKey: '' }, '模型工作台仍兼容没有上行频率的旧库')
+  assert.equal(M.lbAntennaSummary(e2e), 'G/T 2 dB/K · EIRP 46 dBW')
+  assert.equal(M.lbAntennaInfo({ form: {} }).freqGHz, null, '新库没有上行频率时不猜测')
   near(M.hpbwFromGt(0, 500), Math.sqrt(41253 / 500), 1e-9, 'G = 0 + 10 lg 500 ≈ 27 dBi')
   assert.equal(M.hpbwFromGt(-30, 500), null, '增益 ≤ 3 dBi 给不出主瓣')
   assert.equal(M.hpbwFromGt(null, 500), null)
   const opts = M.antennaOptions({ lbSats: [{ ...geo, name: 'CS26', summary: M.lbAntennaSummary(geo) }] })
-  assert.equal(opts[2].label, 'CS26 · Ku · 14.25/12.5 GHz · G/T 3 dB/K · 125°')
+  assert.equal(opts[2].label, 'CS26 · 14.25/12.5 GHz · G/T 3 dB/K · 125°')
 })
 ok('姿态律缺省判据（模板 / JSON 导入只在缺省时采用）', () => {
   assert.equal(M.isDefaultAttitude(undefined), true)

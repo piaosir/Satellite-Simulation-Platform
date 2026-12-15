@@ -19,7 +19,7 @@ const { buildReportPresentation } = require('./reportPresentation')
 const { topologyReference } = require('./reportTopologyReference')
 const { cascadeTopologyFigures } = require('./reportCascadeTopology')
 const { buildCompactReport } = require('./reportCompact')
-const { buildSlaMatrix } = require('./report')
+const { buildSlaMatrix, referenceRows } = require('./report')
 
 // 模型暂存：打印页载入后向主进程要（不走 URL 传参——一份报告带着几十兆的图，URL 塞不下）。
 // 通道就在本模块注册（谁存的谁发），不必让 ipc/register.js 代管一份别人的状态。
@@ -85,6 +85,7 @@ function waitReady(win, timeoutMs, lang) {
 async function renderReportPdf(model) {
   wire()
   model.presentation = buildReportPresentation(model)
+  model.referenceRows = referenceRows(model)
   // Keep the solution illustration byte-for-byte identical to the Word report.
   // Pass a data URL rather than a local path: packaged apps and Chinese install
   // paths must load the image through the same decoded-image readiness check.

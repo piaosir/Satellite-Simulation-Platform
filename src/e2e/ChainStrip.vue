@@ -7,7 +7,7 @@
 //   ③ 端到端汇总条——三个数字卡：端到端余量 / 系统可用度 / 端到端时延。
 // 链过长在本容器内横向滚动。纯展示 + 事件，不碰数据：增删改都 emit 给宿主。
 import { numStrict } from '../shared/num.js'
-import { computed, ref } from 'vue'
+import { computed, ref, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import LbResourceIcon from '../components/LbResourceIcon.vue'
 import { hopTypeOf, isSpaceHop, segmentsOf } from './e2eParams.js'
 import { byLang } from '../shared/i18n/lang.js'   // 空名占位是界面语汇，却画在打了 skip 的名字位上（呈现层翻不到），故在这里按语言出字
@@ -29,6 +29,30 @@ const hops = computed(() => (props.row && props.row.hops) || [])
 const segs = computed(() => segmentsOf(nodes.value))
 const hopType = (i) => hopTypeOf(nodes.value[i], nodes.value[i + 1], hops.value[i])
 const HOP_LBL = { up: '上行', down: '下行', isl: '星间微波', laser: '星间激光' }
+
+// 只滚动本条链的横轴，切换节点、增删拓扑或调整工作区宽度时保留中栏的纵向位置。
+const strip = ref(null)
+function revealSelection() {
+  const box = strip.value
+  const active = box?.querySelector('.cs-flow > .on')
+  if (!active) return
+  const left = active.offsetLeft
+  const right = left + active.offsetWidth
+  if (left < box.scrollLeft) box.scrollLeft = left
+  else if (right > box.scrollLeft + box.clientWidth) box.scrollLeft = right - box.clientWidth
+}
+watch(() => [props.sel.type, props.sel.index, nodes.value.length], revealSelection, { flush: 'post' })
+function selectPart(type, index, carrier = false) {
+  if (props.sel.type === type && props.sel.index === index) revealSelection()
+  emit('select', { type, index, carrier })
+}
+let observer
+onMounted(() => {
+  if (!strip.value) return
+  observer = new ResizeObserver(revealSelection)
+  observer.observe(strip.value)
+})
+onBeforeUnmount(() => observer?.disconnect())
 
 // 引擎回填：逐段 C/N、逐跳结果、逐颗透明星的转发器占用
 const hopRes = (i) => (props.result && props.result.hops && props.result.hops[i]) || null
@@ -76,17 +100,28 @@ function hopDist(i) {
   return hops.value[i].rangeKm || ''
 }
 
-// 右键菜单
+// 菜单按渲染后的尺寸收进视口，窄窗或大比例下仍可点到底部选项。
+const menuEl = ref(null)
+function openMenu(target, e, kind, index) {
+  const anchor = e.detail === 0 && e.type === 'click' ? e.currentTarget.getBoundingClientRect() : null
+  target.value = { open: true, x: anchor?.left ?? e.clientX, y: anchor?.bottom ?? e.clientY, kind, index }
+  nextTick(() => {
+    if (!target.value.open || !menuEl.value) return
+    const r = menuEl.value.getBoundingClientRect()
+    target.value.x = Math.max(4, Math.min(target.value.x, window.innerWidth - r.width - 4))
+    target.value.y = Math.max(4, Math.min(target.value.y, window.innerHeight - r.height - 4))
+  })
+}
 const ctx = ref({ open: false, x: 0, y: 0, kind: '', index: -1 })
 function openCtx(e, kind, index) {
-  ctx.value = { open: true, x: e.clientX, y: e.clientY, kind, index }
+  openMenu(ctx, e, kind, index)
 }
 function closeCtx() { ctx.value.open = false }
 function ctxDo(fn) { closeCtx(); fn() }
 
 // 插入菜单（「＋」圆钮）
 const ins = ref({ open: false, x: 0, y: 0, index: -1 })
-function openIns(e, i) { ins.value = { open: true, x: e.clientX, y: e.clientY, index: i } }
+function openIns(e, i) { openMenu(ins, e, 'insert', i) }
 // 地面转接站的入段是星地下行、出段是星地上行 ⇒ 只能插在星间段上（插在星地段上会造出「站→站」）
 const insCanRelay = computed(() => ins.value.index >= 0 && isSpaceHop(hopType(ins.value.index)))
 function doInsert(kind) { const i = ins.value.index; ins.value.open = false; emit('insert', i, kind) }
@@ -107,12 +142,14 @@ const hopBot = (i) => {
     <div v-if="!row" class="cs-empty">暂无链路。</div>
     <template v-else>
       <!-- ① 链路行 -->
-      <div class="cs-scroll">
+      <div ref="strip" class="cs-scroll">
         <div class="cs-flow">
           <template v-for="(nd, i) in nodes" :key="nd._id">
             <div class="cs-node" :class="[nd.kind, { on: sel.type === 'node' && sel.index === i }]"
-                 :title="nodeTitle(nd, i)"
-                 @click="emit('select', { type: 'node', index: i })"
+                 :title="nodeTitle(nd, i)" role="button" tabindex="0" :aria-pressed="sel.type === 'node' && sel.index === i"
+                 @keydown.enter.exact.prevent="selectPart('node', i)"
+                 @keydown.space.exact.prevent="selectPart('node', i)"
+                 @click="selectPart('node', i)"
                  @contextmenu.prevent.stop="openCtx($event, 'node', i)">
               <div class="cs-n-top">
                 <span class="cs-n-t"><LbResourceIcon :kind="nd.kind === 'es' ? 'station' : 'sat'" />{{ nodeTypeLabel(nd) }}</span>
@@ -135,7 +172,9 @@ const hopBot = (i) => {
               </div>
             </div>
             <div v-if="i < hops.length" class="cs-hop" :class="{ on: sel.type === 'hop' && sel.index === i }"
-                 @click="emit('select', { type: 'hop', index: i })"
+                 tabindex="0" @keydown.enter.self.exact.prevent="selectPart('hop', i)"
+                 @keydown.space.self.exact.prevent="selectPart('hop', i)"
+                 @click="selectPart('hop', i)"
                  @contextmenu.prevent.stop="openCtx($event, 'hop', i)">
               <div class="cs-h-top">
                 <span>{{ HOP_LBL[hopType(i)] }}</span>
@@ -157,7 +196,8 @@ const hopBot = (i) => {
 
         <!-- ② 跳标尺 -->
         <div class="cs-ruler">
-          <div v-for="(sg, si) in segs" :key="si" class="cs-band"
+          <button v-for="(sg, si) in segs" :key="si" type="button" class="cs-band"
+               @click="selectPart('node', sg.from, true)"
                :class="{ weak: segRes(si) && segRes(si).weakest }"
                :style="{ flex: (sg.to - sg.from) }"
                :title="segRes(si)?.laser ? '接收光功率与光链路余量' : '本跳 C/(N+I) 与链路余量'">
@@ -167,7 +207,7 @@ const hopBot = (i) => {
             <span v-if="segRes(si) && segRes(si).laser" class="cs-b-v" title="接收光功率 P_rx">{{ segRes(si).prxResult }}<i>dBm</i></span>
             <span v-else-if="segRes(si)" class="cs-b-v">{{ segRes(si).cnResult }}<i>dB</i></span>
             <span v-if="segRes(si)" class="cs-b-m" :class="marginCls(segRes(si).marginResult)">{{ segRes(si).marginResult }}<i>dB</i></span>
-          </div>
+          </button>
         </div>
       </div>
 
@@ -192,9 +232,11 @@ const hopBot = (i) => {
       </div>
     </template>
 
+    <!-- 菜单坐标相对窗口，不受链路所在栏的容器查询影响。 -->
+    <Teleport v-if="ctx.open || ins.open" to="body">
     <!-- 右键菜单 -->
     <div v-if="ctx.open" class="lb-ctx-mask menu-mask" @click="closeCtx" @contextmenu.prevent="closeCtx">
-      <div class="lb-ctx menu" role="menu" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }" @click.stop>
+      <div ref="menuEl" class="lb-ctx menu" role="menu" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }" @click.stop>
         <template v-if="ctx.kind === 'node'">
           <!-- 两条整句而非「切换为{插值}卫星」：界面翻译按整串查表，插值会把中文劈成查不到的碎片 -->
           <template v-if="isEnd(ctx.index)">
@@ -222,20 +264,21 @@ const hopBot = (i) => {
                   @click="ctxDo(() => emit('toggle-link', ctx.index))">切换为星间微波</button>
           <button v-else-if="isSpaceHop(hopType(ctx.index))" class="lb-ctx-i menu-item" role="menuitem"
                   @click="ctxDo(() => emit('toggle-link', ctx.index))">切换为星间激光</button>
-          <button class="lb-ctx-i menu-item" role="menuitem" @click="ctxDo(() => emit('select', { type: 'hop', index: ctx.index }))">编辑本段参数</button>
+          <button class="lb-ctx-i menu-item" role="menuitem" @click="ctxDo(() => selectPart('hop', ctx.index))">编辑本段参数</button>
         </template>
       </div>
     </div>
 
     <!-- 插入节点：类型选择 -->
     <div v-if="ins.open" class="lb-ctx-mask menu-mask" @click="ins.open = false" @contextmenu.prevent="ins.open = false">
-      <div class="lb-ctx menu" role="menu" :style="{ left: ins.x + 'px', top: ins.y + 'px' }" @click.stop>
+      <div ref="menuEl" class="lb-ctx menu" role="menu" :style="{ left: ins.x + 'px', top: ins.y + 'px' }" @click.stop>
         <div class="cs-ins-hd menu-hd">插入节点</div>
         <button class="lb-ctx-i menu-item" role="menuitem" @click="doInsert('txp')">透明卫星</button>
         <button class="lb-ctx-i menu-item" role="menuitem" @click="doInsert('regen')">再生卫星</button>
         <button v-if="insCanRelay" class="lb-ctx-i menu-item" role="menuitem" @click="doInsert('es')">地面转接站</button>
       </div>
     </div>
+    </Teleport>
   </div>
 </template>
 
@@ -245,12 +288,15 @@ const hopBot = (i) => {
 .cs { display: flex; flex-direction: column; gap: 8px; min-width: 0;
       --cs-wire: color-mix(in srgb, var(--text) 55%, var(--bg)); }
 .cs-empty { font-size: var(--fs-3); color: var(--text-faint); padding: 14px 2px; }
-.cs-scroll { overflow-x: auto; overflow-y: hidden; padding-bottom: 2px; }
+.cs-scroll {
+  position: relative; display: grid; grid-template-columns: minmax(min-content, 1fr);
+  overflow-x: auto; overflow-y: hidden; padding-bottom: 2px;
+}
 .cs-flow { display: flex; align-items: stretch; gap: 0; min-width: min-content; }
 
 /* 读数按指标分行。卡片随字号增长，超长名称自然折行，整链由 cs-scroll 横向滚动。 */
 .cs-node {
-  flex: none; width: max(158px, calc(13 * var(--fs-3))); padding: 5px 8px 6px; cursor: pointer; user-select: none;
+  flex: 0 1 max(158px, calc(13 * var(--fs-3))); min-width: 126px; padding: 5px 7px 6px; cursor: pointer; user-select: none;
   background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-box, 3px);
 }
 .cs-node:hover { border-color: var(--border-strong); }
@@ -297,6 +343,10 @@ const hopBot = (i) => {
 .cs-hop:hover:not(.on) .cs-h-arrow { border-left-color: color-mix(in srgb, var(--text) 78%, var(--bg)); }
 .cs-h-top { display: flex; align-items: baseline; justify-content: center; gap: 5px; font-size: var(--fs-2); color: var(--text-muted); white-space: nowrap; }
 .cs-h-top b { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+@container e2-work (max-width: 1200px) {
+  .cs-h-top { flex-direction: column; align-items: center; gap: 1px; }
+  .cs-hop { flex-basis: 68px; }
+}
 .cs-h-line { display: flex; align-items: center; gap: 3px; padding: 3px 0; }
 .cs-h-wire { flex: 1; height: 1px; background: var(--cs-wire); }
 .cs-h-arrow { width: 0; height: 0; border-top: 3.5px solid transparent; border-bottom: 3.5px solid transparent; border-left: 6px solid var(--cs-wire); }
@@ -315,9 +365,10 @@ const hopBot = (i) => {
    体制名先被挤成「2…」——读数卡上的数被裁掉就等于没有。下界钉在内容宽后，多出来的
    空间照旧按比例分，与上方链路行仍近似对齐；实在放不下就整条标尺随 .cs-scroll 横滚。 */
 .cs-band {
-  min-width: max-content; padding: 3px 7px; display: flex; align-items: baseline; gap: 8px;
+  min-width: max-content; padding: 3px 7px; display: flex; align-items: baseline; gap: 8px; cursor: pointer;
   background: var(--surface); border: 0.5px solid var(--border); border-radius: var(--r-ctl, 2px); white-space: nowrap;
 }
+.cs-band:hover { background: var(--wash-hover); border-color: var(--accent-ui); }
 .cs-band.weak { border: 2px solid var(--accent); padding: 1.5px 5.5px; }
 .cs-b-n { font-size: var(--fs-2); color: var(--text-muted); }
 /* 跳号与「跳」字拆成两个节点：界面翻译按整串查表，「跳 1」这种带数字的串没法进词典

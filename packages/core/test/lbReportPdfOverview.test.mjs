@@ -65,8 +65,8 @@ function printComponent(name) {
 const ReportOverview = printComponent('ReportOverview')
 const ReportBudgetTables = printComponent('ReportBudgetTables')
 const fixture = (lang, orbitType = 'GEO') => {
-  const model = buildReportModel({ lang, orbitType, satelliteName: 'SAT-1', frequencyBand: 'Ku',
-    links: [{ no: 1, txName: 'TX-1', rxName: 'RX-1', ok: true, data: { linkmargin: '2.50' },
+  const model = buildReportModel({ lang, orbitType, satelliteName: 'SAT-1', calc: { frequencyBand: 'Ku', mode: 'TEST-MODE' },
+    links: [{ no: 1, txName: 'TX-1', rxName: 'RX-1', ok: true, data: { linkmargin: '2.50', carrierTotalCN: '-5.1743', thresholdCN: '6.9062', linkDelayResult: '250.244' },
       inputs: [{ title: 'RF', rows: [{ label: 'f', value: '14.25', unit: 'GHz' }] }],
       figures: [{ title: 'Budget contour', dataUrl: 'data:image/png;base64,cHJlc2VydmVk' }] }] })
   enrichReportModel(model)
@@ -78,7 +78,8 @@ for (const lang of ['zh', 'en']) {
   const expected = topologyReference(model), presentation = buildReportPresentation(model)
   assert.equal((await buildReportPdf(model)).toString(), 'PDF')
   const { model: handedOff, options } = printed.at(-1)
-  assert.equal(handedOff.presentation.intro, presentation.intro, 'PDF and Word use the same snapshot-derived overview')
+  assert.ok(handedOff.referenceRows.some(r => r.links.some(l => l.url.includes('R-REC-P.618-14-202308-I'))))
+  assert.deepEqual(handedOff.presentation.readingRows, presentation.readingRows, 'PDF and Word use the same snapshot-derived overview')
   assert.deepEqual(Buffer.from(handedOff.topologyReference.dataUrl.split(',')[1], 'base64'), expected.data,
     'The PDF embeds the exact PNG used by Word')
   assert.ok(handedOff.topologyReference.dataUrl.startsWith('data:image/png;base64,'))
@@ -87,7 +88,11 @@ for (const lang of ['zh', 'en']) {
   assert.ok(options.printBackground && options.preferCSSPageSize, 'The existing PDF print style is retained')
   const html = await renderToString(createSSRApp(ReportOverview, { model: handedOff }))
   assert.ok(html.includes(lang === 'en' ? 'Solution overview' : '方案概述'))
-  assert.ok(html.includes(presentation.intro))
+  assert.ok(html.includes('rp-totals') && html.includes('rp-readings'))
+  assert.ok(html.includes('2.50 dB'))
+  assert.doesNotMatch(html, /TEST-MODE|频段|Frequency band|\bKu\b|计算方式|Calculation mode/i)
+  assert.deepEqual(presentation.readingRows.map(row => row.map(r => r.value)), [['#1', '250.244'], ['-5.1743', '6.9062']])
+  for (const r of presentation.readingRows.flat()) assert.ok(html.includes('>' + r.value + '</dd>'))
   assert.ok(html.includes(handedOff.topologyReference.dataUrl) && html.includes(expected.caption),
     'The print page renders the illustration and source caption, not just model metadata')
   assert.ok(html.includes('943') && html.includes('398'), 'The original aspect ratio is available before decoding')
@@ -97,6 +102,8 @@ for (const lang of ['zh', 'en']) {
   assert.deepEqual(headings, Array(1 + segments.length).fill(lang === 'en' ? 'Dimension' : '量纲'))
   assert.ok(details.includes('>GHz</td>') && details.includes('>dB</td>'))
 }
+const css = fs.readFileSync(new URL('../../../src/styles/lbreport.css', import.meta.url), 'utf8')
+assert.doesNotMatch(css, /\.rp-(?:totals|readings)[^{]*\{[^}]*background/, 'Overview has no background fill')
 for (const lang of ['zh', 'en']) for (const orbitType of ['REGEN', 'E2E']) {
   const model = fixture(lang, orbitType), before = JSON.stringify(model.links)
   await buildReportPdf(model)

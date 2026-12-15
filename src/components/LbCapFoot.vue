@@ -9,7 +9,8 @@ import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 const props = defineProps({
   // 单行兼容接口 { no, name, err, items:[{ key, label, value, unit, tip, bad }] }；null = 不出读数行
   readout: { type: Object, default: null },
-  readouts: { type: Array, default: null }
+  readouts: { type: Array, default: null },
+  rowTitle: { type: String, default: '选中行的计算结果，按表格行序显示（指标随「结果列」勾选）' }
 })
 
 // 标签与数值分别取最大宽度，让同一列的数值起点一致。被测元素保留内容宽度，
@@ -21,7 +22,7 @@ function measure() {
   const g = gridEl.value
   if (!g) return
   let labelW = 0, valueW = 0
-  const lines = g.querySelectorAll('.lbx-rowline')
+  const lines = g.querySelectorAll('.lbx-rr-grid')
   const limit = Math.min(lines.length, 4)
   for (let i = 0; i < limit; i++) {
     for (const it of lines[i].querySelectorAll('.lbx-rr-i')) {
@@ -43,7 +44,7 @@ function observe() {
   if (!g) return
   const title = g.querySelector('.lbx-cap-t')
   if (title) ro.observe(title)
-  const firstLine = g.querySelector('.lbx-rowline')
+  const firstLine = g.querySelector('.lbx-rr-grid')
   if (firstLine) for (const el of firstLine.querySelectorAll('.lbx-rr-l, .lbx-rr-v')) ro.observe(el)
 }
 onMounted(() => { ro = new ResizeObserver(measure); nextTick(() => { observe(); measure() }) })
@@ -54,7 +55,7 @@ watch(rows, () => nextTick(() => { observe(); measure() }))
 <template>
   <div v-if="rows.length" ref="gridEl" class="lbx-capblk lbx-capfoot">
     <!-- 左栏＝标题 + 行号/站对（定宽），右栏＝指标网格：等宽格「标签…数值」，次序同「结果列」 -->
-    <div v-for="readout in rows" :key="readout.rowId || readout.no" class="lbx-rowline" title="选中行的计算结果，按表格行序显示（指标随「结果列」勾选）">
+    <div v-for="readout in rows" :key="readout.rowId || readout.no" class="lbx-rowline" :title="rowTitle">
       <div class="lbx-rr-hd">
         <span class="lbx-cap-t">核心计算结果</span>
         <span class="lbx-rr-id" :title="readout.name || ''"><b class="lbx-rr-no">#{{ readout.no }}</b><em v-if="readout.name" data-i18n-skip>{{ readout.name }}</em></span>
@@ -66,7 +67,7 @@ watch(rows, () => nextTick(() => { observe(); measure() }))
           <span class="lbx-rr-v" :class="{ bad: it.bad }">{{ it.value }}<i v-if="it.unit">{{ it.unit }}</i></span>
         </span>
       </div>
-      <span v-else class="lbx-rr-none">该行尚未计算</span>
+      <span v-else class="lbx-rr-none">{{ readout.loading ? '计算中…' : '该行尚未计算' }}</span>
     </div>
   </div>
 </template>

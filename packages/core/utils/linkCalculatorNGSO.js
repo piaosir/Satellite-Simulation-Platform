@@ -1,6 +1,7 @@
 const { POWER_PROBE, parallel, bentPipePower, upcReserve, wetXpi } = require('./bentPipePower.js');
 const { carrierPfd, freeSpacePfd, writeFluxResults } = require('./fluxDensity.js');
 const physics = require('./itu/propagation.js');
+const { noiseDefaults, snapshotParams } = require('./rxNoise.js');
 const { isSpaceTerminal, rangeAtElevation } = require('./stationGeometry.js');
 // linkCalculatorNGSO.js
 // NGSO（非地球静止轨道）卫星链路本地计算模块
@@ -228,7 +229,6 @@ function performCalculations(satParams, inputs, captureInputs, powerProbe) {
 
   // ============ 基础参数提取 ============
   const satelliteName = satParams.satelliteName || satParams.name || "未命名卫星";
-  const frequencyBand = satParams.frequencyBand;
   const transponderStatus = satParams.transponderStatus || 'single';
   // 修复：优先从 inputs 读取极化参数，如果没有则从 satParams 读取
   // 保存原始极化显示值（L/R/LHCP/RHCP/V/H），并转换为计算用的值（C/V/H）
@@ -304,12 +304,9 @@ function performCalculations(satParams, inputs, captureInputs, powerProbe) {
   const rxRainRate = hasDown ? isSpaceTerminal(rxAltitude) ? 0 : physics.rainRateAt(inputs.rxRainRate, rxLatitude, rxLongitude, rxDownlinkAvailabilityPct) : null;
 
   // 噪声温度参数 (支持输入0)
-  const antennaNoiseTemp = (inputs.rxAntennaNoiseTemp !== undefined && inputs.rxAntennaNoiseTemp !== '' && inputs.rxAntennaNoiseTemp !== null)
-    ? parseFloat(inputs.rxAntennaNoiseTemp)
-    : ((frequencyBand === 'C' || frequencyBand === 'ExtC') ? 30 : 35); // K
-  const receiverNoiseTemp = (inputs.rxReceiverNoiseTemp !== undefined && inputs.rxReceiverNoiseTemp !== '' && inputs.rxReceiverNoiseTemp !== null)
-    ? parseFloat(inputs.rxReceiverNoiseTemp)
-    : ((frequencyBand === 'C' || frequencyBand === 'ExtC') ? 40 : 75); // K
+  const noise = noiseDefaults(inputs, satParams);
+  const antennaNoiseTemp = pickNum(inputs.rxAntennaNoiseTemp, noise.antenna); // K
+  const receiverNoiseTemp = pickNum(inputs.rxReceiverNoiseTemp, noise.receiver); // K
 
   // ============ NGSO 专属：星间链路(ISL) 参数 ============
   // cIsl: ISL SNR (dB，manual 模式用户输入)。参考带宽口径 = 整个转发器带宽（transponderBandwidth）：
@@ -336,10 +333,10 @@ function performCalculations(satParams, inputs, captureInputs, powerProbe) {
   };
   // 单跳 ISL 距离（km）：用户可覆盖，否则用代表值
   const islHopDistanceKm = islNum('islHopDistance', ISL_HOP_DISTANCE_KM);
-  // —— RF ISL 参数（默认取代表性高增益定向星间终端：Ka/V 频段，~45 dBW EIRP、~12 dB/K G/T）——
+  // —— RF ISL 参数（默认取代表性高增益定向星间终端：~45 dBW EIRP、~12 dB/K G/T）——
   const islRfEirp = islNum('islEirp', 45);        // ISL 发射 EIRP (dBW)
   const islRfGT = islNum('islGT', 12);            // ISL 接收 G/T (dB/K)
-  const islRfFreq = islNum('islFreq', 23);        // ISL 频率 (GHz，典型 Ka/V 频段星间)
+  const islRfFreq = islNum('islFreq', 23);        // ISL 频率 (GHz)
   const islRfMiscLoss = islNum('islMiscLoss', 1); // ISL 其他损耗 (dB)
   // —— 光学 ISL 参数（接收灵敏度法）——
   const islOptTxPower = islNum('islOptTxPower', 20);      // 发射光功率 (dBm，厂商手册口径；默认 20 dBm = 0.1 W)
@@ -961,7 +958,7 @@ function performCalculations(satParams, inputs, captureInputs, powerProbe) {
   // 与 GEO 一样从未格式化的运算变量留底；只有主计算显式要求才生成，避免扫描开销。
   if (captureInputs) captureInputs({
     satParams: {
-      ...satParams, satelliteName, frequencyBand, transponderStatus, orbitPosition,
+      ...snapshotParams(satParams), satelliteName, transponderStatus, orbitPosition,
       transponderBandwidth, sfdRef: SFDref, BOi, BOo,
       aciUplinkFactor, adjUplinkFactor, xpolUplinkFactor, hpaIntermodFactor,
       aciDownlinkFactor, adjDownlinkFactor, xpolDownlinkFactor, xpdrIntermodFactor,
@@ -971,7 +968,7 @@ function performCalculations(satParams, inputs, captureInputs, powerProbe) {
       islOptPointingLoss, islOptSensitivity, islOptSensRate, islOptSensEbN0
     },
     linkParams: {
-      ...inputs, infoRate, modulation, fec, rsCode, bandwidthFactor, ber: -berExponent,
+      ...snapshotParams(inputs), infoRate, modulation, fec, rsCode, bandwidthFactor, ber: -berExponent,
       noiseRatioMode, ebno: inputNoiseRatio, margin, m,
       ...(snrChain ? { phy: snrChain.phy } : {}),
       earthStationLocation, longitude: earthLon, latitude: earthLat, altitude: altitudeInput,

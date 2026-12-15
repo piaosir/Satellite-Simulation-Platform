@@ -78,7 +78,7 @@ export function antennaExt(lbList = []) {
 
 /**
  * 四窗卫星库条目：[{ns, id, name, summary, form, ngsoSat?, grd?}]（读不到的窗口跳过）。
- * summary = 频段 · 上 / 下行频率 · G/T · EIRP（有的才列）· GEO 轨位（mountLogic.lbAntennaSummary；天线下拉的短标签）
+ * summary = 上 / 下行频率 · G/T · EIRP（有的才列）· GEO 轨位（mountLogic.lbAntennaSummary；天线下拉的短标签）
  */
 export async function lbLibrarySats() {
   const out = []

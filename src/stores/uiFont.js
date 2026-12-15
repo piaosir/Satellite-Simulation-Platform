@@ -80,6 +80,7 @@ function compose(latinKey, cjkKey) {
 function apply() {
   const s = compose(uiFont.latin, uiFont.cjk)
   uiFont.stack = s
+  if (typeof document === 'undefined') return
   const el = document.documentElement
   if (uiFont.latin === DEF_LATIN && uiFont.cjk === DEF_CJK) el.style.removeProperty('--font-ui')
   else el.style.setProperty('--font-ui', s)
@@ -125,7 +126,7 @@ export function availableFonts() {
   return _cache
 }
 
-window.addEventListener('storage', (e) => {
+if (typeof window !== 'undefined') window.addEventListener('storage', (e) => {
   if (e.key !== KEY_LAT && e.key !== KEY_CJK) return
   uiFont.latin = read(KEY_LAT, LATIN_FONTS, DEF_LATIN)
   uiFont.cjk = read(KEY_CJK, CJK_FONTS, DEF_CJK)

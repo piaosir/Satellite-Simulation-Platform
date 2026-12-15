@@ -21,7 +21,7 @@ import { DOC_FIELDS } from '../shared/lbReport.js'
 // 台标读写走公共件（从 LbReportDialog 搬出来的那份）：全局键 lb/report/logo，与链路预算三窗共用
 // 同一枚台标。svgSize 顺带用来读 chartSvg 出的那幅 SVG 的内在高度（栅格化要按它定 PNG 尺寸）。
 import { svgSize, fileToPng, urlToPng, saveLogo, loadLogo } from '../shared/reportLogo.js'
-import appLogoUrl from '../assets/logo.png'
+import appLogoUrl from '../assets/linklab-avatar-dark.png'
 import { REPORT_FONT_DEF, reportFontOf, normReportFontSel, reportFontOptions, composeReportFonts, reportFontLabel } from '../shared/lbReportFont.js'
 import { chartSvg } from '../shared/ssaChartSvg.js'
 import { svgToPngDataUrl } from '../shared/freqPlanRender.js'
@@ -126,7 +126,7 @@ async function pickLogo(e) {
 }
 const clearLogo = () => { doc.logo = null; logoName.value = ''; logoErr.value = ''; saveLogo(null, '') }
 // 「用平台标志」：台标槽位空着时报告右上角就是空的，而多数场合用户要的只是「先放个能看的」。
-// 用的是本软件自己的标志（src/assets/logo.png，同「关于」窗口那一枚），不涉任何第三方品牌；
+// 用的是本软件自己的标志（同「关于」窗口那一枚），不涉任何第三方品牌；
 // 换成本单位的台标仍走上面的「选择图片」，两个入口写的是同一个全局键。
 const useAppLogo = async () => {
   logoErr.value = ''

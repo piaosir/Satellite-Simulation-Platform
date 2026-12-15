@@ -108,6 +108,9 @@ export const SsaGridTable = defineComponent({
 // ★ 结果区不出现任何文字判定；变化量只给带符号的数，不染色、不加箭头（仓库 CLAUDE.md）。
 import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import SsaChart from './SsaChart.vue'
+import SourceLink from '../components/SourceLink.vue'
+import { stdById } from '../shared/stdLedger.js'
+const sourceLink = (b, i) => stdById(b.sourceIds?.[i])?.links?.[0]
 import { formatColumns, sourceLine, chapterNo } from '../shared/ssaFormat.js'
 
 const props = defineProps({
@@ -382,7 +385,11 @@ defineExpose({ secEl })
 
           <!-- ⑤ 参考文献（附录 C，GB/T 7714 顺序编码制） -->
           <ol v-else-if="b.type === 'refs'" class="ssa-blk ssa-refs">
-            <li v-for="(t, i) in b.items" :key="i"><span class="ssa-ref-n">[{{ i + 1 }}]</span>{{ t }}</li>
+            <li v-for="(t, i) in b.items" :key="i">
+              <span class="ssa-ref-n">[{{ i + 1 }}]</span>
+              <SourceLink v-if="sourceLink(b, i)" :link="sourceLink(b, i)" :lang="lang">{{ t }}</SourceLink>
+              <template v-else>{{ t }}</template>
+            </li>
           </ol>
         </template>
       </article>

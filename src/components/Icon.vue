@@ -22,6 +22,7 @@ const ICONS = {
   'chevron-up': '<path d="m18 15-6-6-6 6"/>',
   'chevron-right': '<path d="m9 18 6-6-6-6"/>',
   'chevron-left': '<path d="m15 18-6-6 6-6"/>',
+  'book-open': '<path d="M12 7c-2-2-5-3-10-2v14c5-1 8 0 10 2 2-2 5-3 10-2V5c-5-1-8 0-10 2Zm0 0v14"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   // 图钉（Lucide pin）：波束组「常显」—— 答的是「钉不钉住」，不是「看不看得见」（激活组总是看得见的）

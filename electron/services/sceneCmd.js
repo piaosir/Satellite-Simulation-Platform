@@ -1,7 +1,7 @@
 'use strict'
 // 计算窗 → 主窗口的反向通道（scene:cmd）的参数清洗。纯函数，不碰 electron。
 //
-// 计算窗（NGSO 典型时刻 t*、日凌逐日表、星间距离极值、C/I 最差时刻…）把一个动作发回主窗口：
+// 计算窗（NGSO 典型时刻 t*、星间距离极值、C/I 最差时刻…）把一个动作发回主窗口：
 //   seekClock  { tMs }                        拨主时间轴到该时刻（暂停）
 //   focusSat   { norad?, name? }              聚焦该星
 //   faceLonLat { lat, lon, name? }            画面正对该点（瞬时）

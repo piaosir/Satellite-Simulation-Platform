@@ -2208,7 +2208,6 @@ function buildLinkSummary(results, meta) {
   return {
     satellite: d(m.satelliteName),
     orbit: d(m.orbitLabel),
-    band: d(m.frequencyBand),
     infoRate: d(r.infoRateResult),
     modulation: d(r.modulationResult),
     fec: d(r.fecResult),

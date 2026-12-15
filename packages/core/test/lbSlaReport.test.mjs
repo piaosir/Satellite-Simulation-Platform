@@ -124,6 +124,39 @@ ok('有 DVB 链路才列 EN 302 307',
 ok('有 NTN 链路才列 3GPP',
   ids(m).every((x) => !/3GPP/.test(x)) && ids(model({ std: '3GPP NTN NR' })).some((x) => /3GPP/.test(x)))
 ok('每条引用都有编号 / 名称 / 用途三栏', m.refs.every((r) => r.id && r.title && r.use))
+{
+  const link = (carrierStd, data = {}) => ({ ok: true, carrierStd, data,
+    sla: { rows: [{ key: 'cir', label: 'CIR' }, { key: 'loss', label: 'Loss' }] } })
+  const air = (links, opts = {}) => ids(buildSlaReportModel({ links, ...opts }))
+    .filter(id => /^(ETSI|3GPP)/.test(id)).join(',')
+  const s2 = 'ETSI EN 302 307-1 V1.4.1 (2014-11)'
+  const s2x = 'ETSI EN 302 307-2 V1.4.1 (2024-08)'
+  const nr = '3GPP TS 38.211 / TS 38.214', nb = '3GPP TS 36.211'
+  ok('S2 与 S2X 的正常帧按实际 QEF 表归属',
+    air([link('DVB-S2')]) === s2 &&
+    air([link('DVB-S2X', { modulationResult: 'QPSK', fecResult: '1/4' })]) === s2 &&
+    air([link('DVB-S2X', { modulationResult: 'QPSK', fecResult: '2/9' })]) === s2x)
+  ok('S2X 短帧、中帧只引第 2 部分',
+    air([link('DVB-S2X Short'), link('DVB-S2X VL-SNR Medium')]) === s2x)
+  ok('其他标准、自定义、未列入 SLA 和失败链路不带出 S2 或 NTN',
+    air([link('usr:1'), link('custom'), link('DVB-RCS2'), link('DVB-S'),
+      { ...link('DVB-S2'), ok: false }, { ...link('3GPP NR-NTN'), sla: null }]) === '')
+  ok('NR 和 NB-IoT 按物理层回显或标准键分开引用',
+    air([link('3GPP NR-NTN Table 2')]) === nr &&
+    air([link('3GPP NB-IoT NTN NPUSCH MT')]) === nb &&
+    air([link('usr:42', { phyKindResult: 'nbiot' })]) === nb)
+  const chain = { ...link('DVB-S2', { carriers: [{}, {}, { phyKindResult: 'nr' }, {}],
+    segments: [{}, { laser: true }, {}, {}] }),
+    carrierKeys: ['DVB-S2', 'DVB-S2X Short', 'usr:42', '3GPP NB-IoT NTN'] }
+  ok('端到端逐跳取并集，跳过激光段的占位载波', air([chain], { orbitType: 'E2E' }) === [s2, nr, nb].join(','))
+  const space = buildSlaReportModel({ orbitType: 'REGEN', regenMode: ['isl', 'laser'], monthly: 1,
+    links: [link('custom', { linkType: 'isl' }), link('DVB-S2', { linkType: 'laser' })] })
+  ok('纯星间模块不列大气传播、最坏月换算与激光占位载波',
+    ids(space).every(id => !/ITU-R P\.|ETSI|3GPP/.test(id)))
+  ok('显式整族开关仍能强制开启或关闭',
+    air([link('custom')], { hasDvb: true, hasNtn: true }) === [s2, s2x, nr, nb].join(',') &&
+    air([link('DVB-S2'), link('3GPP NR-NTN')], { hasDvb: false, hasNtn: false }) === '')
+}
 
 // —— ④ 档位表 ——
 const sc = m.links[0].scan
@@ -151,7 +184,7 @@ ok('给了日凌就带逐日窗口（UTC 与北京时两套）',
 
 // —— 逐链路摘要 ——
 const sum = m.links[0].summary
-ok('摘要带卫星 / 频段（缺省取 calc）', sum.satellite === '中星 6D' && sum.band === 'Ku')
+ok('摘要带卫星，移除旧频段字段', sum.satellite === '中星 6D' && !('band' in sum))
 ok('摘要带载波（速率 / MODCOD / 符号率 / 带宽）',
   near(sum.carrier.infoRate, parseFloat(geo.data.infoRateResult), 1e-9) && sum.carrier.modcod === 'QPSK 3/4'
   && sum.carrier.symbolRate > 0 && sum.carrier.bandwidth > 0)
@@ -185,9 +218,9 @@ ok('SLA 参数行已翻好随模型走',
 }
 
 // —— 报告名 ——
-ok('端到端的报告名另走一句', slaReportTitle('', '', 'zh', 'E2E') === '端到端链路服务等级指标（SLA）')
-ok('卫星名与频段都空时仍是一句完整的名字', slaReportTitle('', '', 'zh', 'GEO') === '卫星服务等级指标（SLA）',
-  slaReportTitle('', '', 'zh', 'GEO'))
+ok('端到端的报告名另走一句', slaReportTitle('', 'zh', 'E2E') === '端到端链路服务等级指标（SLA）')
+ok('卫星名为空时仍是一句完整的名字', slaReportTitle('', 'zh', 'GEO') === '卫星服务等级指标（SLA）',
+  slaReportTitle('', 'zh', 'GEO'))
 
 // —— 定义表按给定顺序、认不出的 key 直接跳过（不编一条定义出来）——
 ok('认不出的条款 key 不编定义', slaDefinitions(['沒有這條'], {}, 'zh', 0).length === 0)

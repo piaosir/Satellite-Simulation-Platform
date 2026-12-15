@@ -16,7 +16,8 @@ import { createRequire } from 'node:module'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..').split(path.sep).join('/')
 const require = createRequire(ROOT + '/package.json')
 const J = require(ROOT + '/packages/core/data/standards.json')
-const { reportRefGroups, slaRefList, lbConditions, useText, STANDARDS } = await import('file:///' + ROOT + '/src/shared/stdLedger.js')
+const { reportRefGroups, slaRefList, lbConditions, useText, STANDARDS, literatureEntries, searchLiterature } = await import('file:///' + ROOT + '/src/shared/stdLedger.js')
+const { referenceRows, primaryUrl, isReferenceUrl } = require('./electron/services/references.js')
 const { buildReportModel, methodology, schemeOf, usedStandards } = await import('file:///' + ROOT + '/src/shared/lbReport.js')
 const { slaRefs } = await import('file:///' + ROOT + '/src/shared/lbSlaReport.js')
 
@@ -31,8 +32,8 @@ const DVB_S2X = { dvbS2: true, dvbS2x: true, rcs2: false, nr: false, nbiot: fals
 
 /* ---- ① 台账字段 ---- */
 const VALEX = new Set(['达标', '已知偏差', '未实现', null])
-const LB_WHEN = new Set(['ground', 'pfd', 'airborne', 'orbit', 'dvbS2', 'dvbS2x', 'rcs2', 'nr', 'nbiot'])
-const SLA_WHEN = new Set(['always', 'monthly', 'dvb', 'ntn'])
+const LB_WHEN = new Set(['ground', 'gasLayered', 'gasStatistics', 'pfd', 'airborne', 'orbit', 'dvbS2', 'dvbS2x', 'rcs2', 'nr', 'nbiot'])
+const SLA_WHEN = new Set(['always', 'monthly', 'dvb', 'ntn', 'airborne', 'gasLayered', 'gasStatistics'])
 ok('每条都有编号 / 版本 / 名称（中英）/ 实现条款 / 数据版本字段 / ValEx 状态，且取值合法',
   STANDARDS.every((s) => s.id && typeof s.version === 'string' && s.title && s.title.zh && s.title.en &&
     Array.isArray(s.clauses) && s.clauses.length && s.clauses.every((c) => c.zh && c.en && VALEX.has(c.valex === undefined ? null : c.valex)) &&
@@ -138,7 +139,9 @@ ok('SLA 引用表与改前同形 { id, title, use }，英文版无中文', slaRe
     grp(m2.method.refGroups, '体制与通信标准').items.map((i) => i.id).join(',') === 'ETSI EN 302 307-2 V1.4.1 (2024-08)')
   const m3 = buildReportModel({ lang: 'zh', orbitType: 'GEO', links: [L(['custom'])] })
   ok('未套标准（自定义载波）：体制组整组不出', !grp(m3.method.refGroups, '体制与通信标准'))
-  ok('usedStandards：链路都没带键 → null；仅按 terminalTypeResult 识别机载终端（端到端看 hops）', usedStandards([{ data: {} }]) === null &&
+  ok('usedStandards：读取引擎的高空标记，兼容历史终端类型，排除离地高度推断', usedStandards([{ data: {} }]) === null &&
+    usedStandards([{ data: { uplinkAirborne: true } }]).airborne === true &&
+    usedStandards([{ data: { hops: [{ propagation: { airborne: true } }] } }]).airborne === true &&
     usedStandards([{ data: { terminalTypeResult: 'airborne' }, carrier: { keys: ['DVB-S2X'] } }]).airborne === true &&
     usedStandards([{ data: { hops: [{ terminalTypeResult: 'Airborne' }] }, carrier: { keys: [] } }]).airborne === true &&
     usedStandards([{ data: { uplinkAglResult: '10.2' }, carrier: { keys: [] } }]).airborne === false &&
@@ -154,7 +157,52 @@ for (const ot of ['GEO', 'NGSO', 'REGEN', 'E2E']) {
       JSON.stringify(methodology(schemeOf(ot, 'downlink'), lang, used)))))
 }
 ok('useText：条款上的 only 生效、英文首字母大写', /^§2\.2\.1\.1 slant-path rain attenuation/.test(useText(STANDARDS[0], 'GEO', 'en')) && !/§8/.test(useText(STANDARDS[0], 'GEO', 'zh')))
-ok('台账声明的更新日期', J.updated === '2026-12-14')
+ok('台账声明的更新日期', J.updated === '2026-12-16')
+
+/* ---- ⑥ 关于页、报告模型和导出文件中的原文 ---- */
+const entries = literatureEntries()
+ok('导引编号唯一，只有已采用的文献，排除别名', new Set(entries.map(s => s.id)).size === entries.length &&
+  !entries.some(s => /P\.372-|P\.531-|36\.211 \(NB-IoT\)/.test(s.id)))
+ok('导引条目中英齐全，链接均可由主进程按台账打开', entries.every(s =>
+  s.title.zh && s.title.en && s.use.zh && s.use.en && s.links.length &&
+  s.links.every(l => l.name && isReferenceUrl(l.url) && new URL(l.url).protocol === 'https:')))
+ok('中英文检索兼容全角、无标点标准号和组合文献', ['Ｐ６１８ 雨衰', 'P.618 rain'].every(q =>
+  searchLiterature(entries, q).some(s => s.id === 'ITU-R P.618-14')) &&
+  searchLiterature(entries, '38.821').some(s => s.links.length === 2))
+ok('高空修正同步到 SLA', !sla({}).includes('ITU-R P.2041-1') &&
+  sla({ used: { airborne: true } }).includes('ITU-R P.2041-1'))
+const cases = data => buildReportModel({ orbitType: 'NGSO', links: [{ data, carrier: { keys: [] } }] }).method.refGroups
+const gasIds = method => ids(cases({ uplinkGasMethod: method })).filter(id => /P\.(835|2145)-/.test(id))
+ok('P.676 的统计法、分层法与低仰角气柱法分别关联对应数据源',
+  gasIds('annex2-stat').join() === 'ITU-R P.2145-0' && gasIds('annex1-layered').join() === 'ITU-R P.835-7' &&
+  gasIds('annex1-column').length === 2)
+ok('固定仰角与长期统计区分 §8，尾部拟合才引 P.1057',
+  !p618(cases({ uplinkS8: null })).includes('§8') && p618(cases({ downlinkS8: { applied: true } })).includes('§8') &&
+  !ids(geo).includes('ITU-R P.1057-7') && ids(cases({ uplinkRainExtrapolated: true })).includes('ITU-R P.1057-7'))
+const optics = buildReportModel({ orbitType: 'E2E', links: [{ data: { hops: [{ type: 'laser' }], segments: [{ laser: true }] },
+  carrier: { keys: ['DVB-S2'] } }] }).method.refGroups
+ok('纯星间激光链路列光通信依据，不引用大气及微波载波标准',
+  ids(optics).includes('MathWorks · Optical ISL') && !grp(optics, '传播与衰减') && !grp(optics, '体制与通信标准'))
+{
+  const model = buildReportModel({ lang: 'zh', orbitType: 'GEO', links: [{ no: 1, txName: 'T', rxName: 'R', ok: true,
+    data: { linkmargin: '2.50', downlinkAirborne: true }, carrier: { keys: ['3GPP NR-NTN'] } }] })
+  const { buildReportWorkbook, enrichReportModel } = require('./electron/services/report.js')
+  const { buildReportDocx } = require('./electron/services/reportDocx.js')
+  enrichReportModel(model)
+  const combo = entries.find(s => s.id === '3GPP TS 38.101-5 / TR 38.821')
+  const expected = [primaryUrl('ITU-R P.618-14'), primaryUrl('ITU-R P.2041-1'), ...combo.links.map(l => l.url)]
+  const urls = referenceRows(model).flatMap(r => r.links.map(l => l.url))
+  ok('原文取自台账，组合标准保留两个目标', expected.every(url => urls.includes(url)) &&
+    !referenceRows({ kind: 'sla', refs: [{ id: 'unknown', url: 'https://example.org/' }] }).length)
+  const book = new (require('exceljs').Workbook)()
+  await book.xlsx.load(await buildReportWorkbook(model))
+  const targets = new Set()
+  book.worksheets[0].eachRow(r => r.eachCell(c => { if (c.hyperlink) targets.add(c.hyperlink) }))
+  ok('Excel 概览含原生超链接', expected.every(url => targets.has(url)))
+  const file = await require('jszip').loadAsync(await buildReportDocx(model))
+  const rels = await file.file('word/_rels/document.xml.rels').async('string')
+  ok('Word 原文以超链接关系写入', expected.every(url => rels.includes(url)) && rels.includes('TargetMode="External"'))
+}
 
 console.log(`\n${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

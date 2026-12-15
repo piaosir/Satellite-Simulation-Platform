@@ -16,7 +16,7 @@
 // 每个字段 target：'sat'→satParams，'link'→linkParams，'meta'→仅 UI（载波信号/卫星 id，不进引擎）。
 
 import { defaultsFor, withFieldDefaults } from '../ngso/ngsoParams.js'
-import { satelliteBand } from '../shared/lbSatBand.js'
+import rxNoise from '../../packages/core/utils/rxNoise.js'
 import { halfStr, numStrict } from '../shared/num.js'   // 全角减号/数字归一到半角，避免负数（经纬度/EIRP/SFDref 等）被引擎 Number()/parseFloat() 吞掉
 // 数值字段（type:'num'）先归一全角→半角再入参；文本/select 原样（勿改站名等）
 const putNum = (obj, f, v) => { obj[f.key] = f.type === 'num' ? halfStr(v) : v }
@@ -74,7 +74,7 @@ export const FIELD_GROUPS = [
   },
   {
     // 地球站库：每份配置 = 一种站型的收发射频参数（side:'common' 收发共用 / side:'tx' 发射链 / side:'rx' 接收链）。
-    // 一份配置 = 一座站 = 一面天线：口径收发共用（rxKey 标注收侧引擎键名），效率随收发频段分设。
+    // 一份配置 = 一座站 = 一面天线：口径收发共用（rxKey 标注收侧引擎键名），效率按收发方向分设。
     // 干扰系数已上移「卫星群」逐星配置（与 GSO/NGSO 一致，见 sat 组）——不再随站型走。
     // 站表（发/收信站群）只留站址信息 + 「地球站配置」选择列。
     key: 'station', title: '地球站', icon: 'dish',
@@ -171,7 +171,7 @@ export const FIELD_GROUPS = [
       // 星间干扰：与星地那八项不是同一个物理域（真空段无雨致去极化、无地面 ASI 路径），且随这条
       // 链路的几何与频率复用而变，故聚合成一项挂在这条星间链路上（与 islEirp/islGT 同构），不挂卫星。
       { key: 'islCI', label: '星间 C/I', alias: ['星间C/I', 'ISL C/I'], tip: '星间载波功率与同频、邻道及交叉极化干扰总功率之比', unit: 'dB', type: 'num', def: '', target: 'sat' },
-      { key: 'islFreq', label: '星间载波频率', alias: ['星间频率', 'ISL Frequency'], tip: '星间链路频率（GHz，典型 Ka/V 频段星间）', unit: 'GHz', type: 'num', min: 0.1, softMax: 100, def: '23', target: 'sat' },
+      { key: 'islFreq', label: '星间载波频率', alias: ['星间频率', 'ISL Frequency'], tip: '星间链路频率（GHz）', unit: 'GHz', type: 'num', min: 0.1, softMax: 100, def: '23', target: 'sat' },
       { key: 'islMiscLoss', label: '星间其他路径损耗', alias: ['其他损耗', 'Other losses'], tip: '指向/极化/馈线等未单列损耗之综合（dB）', unit: 'dB', type: 'num', min: 0, def: '1', target: 'sat' },
       { key: 'islAtmMargin', label: '大气净空高度', alias: ['大气余量', 'Atmospheric Margin'], tip: '星间视线相对于地表的最小净空高度，仅用于遮挡判断', unit: 'km', type: 'num', min: 0, def: '100', target: 'geom', autoOnly: true },
       // 最大工作距离：把「几何上互视」收窄成「工程上会用这条链路」。留空＝不限，最差工况就落在
@@ -229,12 +229,9 @@ export const ES_RX_FIELDS = ES_FIELDS.filter((f) => f.side === 'rx')   // 接收
 
 export { defaultsFor, withFieldDefaults }   // 后者：留空格按 f.def（灰字）入算，见 ngsoParams.js
 
-// 每次仅复制当前方向的频率、极化和干扰。对向频率也不能改变本方向的默认噪温频段。
+// 每次仅复制当前方向的频率、极化和干扰，避免对向频率改变本方向的默认噪温。
 function groundSatellite(satForm, linkParams, up) {
-  const satParams = { frequencyBand: satelliteBand({
-    frequencyBand: satForm.frequencyBand,
-    [up ? 'centerFrequency' : 'rxCenterFrequency']: satForm[up ? 'centerFrequency' : 'rxCenterFrequency']
-  }) }
+  const satParams = up ? {} : rxNoise.satelliteNoiseParams(satForm, true)
   for (const f of SAT_FIELDS) {
     if (f.pair === (up ? 'dn' : 'up')) continue
     if ((up ? /Downlink|xpdrIntermod/ : /Uplink|hpaIntermod/).test(f.key)) continue
@@ -361,9 +358,8 @@ export function buildRegenIslParams(txSatForm, carrierForm, islLink) {
   const satParams = {}
   const linkParams = {}
   txSatForm = txSatForm || {}
-  // 卫星身份取发射卫星（频段等；ISL RF 预算不依赖，仅标注）
+  // 卫星名称仅作标注，取发射卫星。
   satParams.satelliteName = txSatForm.satelliteName
-  satParams.frequencyBand = satelliteBand(txSatForm)
   // 载波（门限/带宽）
   for (const f of CARRIER_FIELDS) { if (f.target === 'op') continue; putNum(linkParams, f, carrierForm[f.key]) }   // 求解策略(target:'op')不进引擎
   // ISL 各项（target:'sat'，含星间干扰 islCI——留空即引擎不计入）；islAtmMargin(target:'geom') 只喂几何，不进引擎

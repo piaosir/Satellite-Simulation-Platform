@@ -1,6 +1,7 @@
 const { POWER_PROBE, bentPipePower, upcReserve } = require('./bentPipePower.js');
 const { carrierPfd, writeFluxResults } = require('./fluxDensity.js');
 const physics = require('./itu/propagation.js');
+const { noiseDefaults, snapshotParams } = require('./rxNoise.js');
 const { isSpaceTerminal } = require('./stationGeometry.js');
 // linkCalculator.js
 // 卫星链路本地计算模块
@@ -160,7 +161,6 @@ function performCalculations(satParams, inputs, captureInputs, powerProbe) {
 
   // ============ 基础参数提取 ============
   const satelliteName = satParams.satelliteName || satParams.name || "未命名卫星";
-  const frequencyBand = satParams.frequencyBand;
   const transponderStatus = satParams.transponderStatus || 'single';
   // 修复：优先从 inputs 读取极化参数，如果没有则从 satParams 读取
   // 保存原始极化显示值（L/R/LHCP/RHCP/V/H），并转换为计算用的值（C/V/H）
@@ -236,12 +236,9 @@ function performCalculations(satParams, inputs, captureInputs, powerProbe) {
   const rxRainRate = isSpaceTerminal(rxAltitude) ? 0 : physics.rainRateAt(inputs.rxRainRate, rxLatitude, rxLongitude, rxDownlinkAvailabilityPct);
   
   // 噪声温度参数 (支持输入0)
-  const antennaNoiseTemp = (inputs.rxAntennaNoiseTemp !== undefined && inputs.rxAntennaNoiseTemp !== '' && inputs.rxAntennaNoiseTemp !== null)
-    ? parseFloat(inputs.rxAntennaNoiseTemp)
-    : ((frequencyBand === 'C' || frequencyBand === 'ExtC') ? 30 : 35); // K
-  const receiverNoiseTemp = (inputs.rxReceiverNoiseTemp !== undefined && inputs.rxReceiverNoiseTemp !== '' && inputs.rxReceiverNoiseTemp !== null)
-    ? parseFloat(inputs.rxReceiverNoiseTemp)
-    : ((frequencyBand === 'C' || frequencyBand === 'ExtC') ? 40 : 75); // K
+  const noise = noiseDefaults(inputs, satParams);
+  const antennaNoiseTemp = pickNum(inputs.rxAntennaNoiseTemp, noise.antenna); // K
+  const receiverNoiseTemp = pickNum(inputs.rxReceiverNoiseTemp, noise.receiver); // K
     const aciUplinkFactor = satParams.aciUplinkFactor !== undefined && satParams.aciUplinkFactor !== '' && satParams.aciUplinkFactor !== null
     ? parseFloat(satParams.aciUplinkFactor) 
     : 30; // dB
@@ -863,16 +860,16 @@ function performCalculations(satParams, inputs, captureInputs, powerProbe) {
 
   
   // 只在主计算要求留底时捕获，扫描 / 求解中间点不生成快照。数值直接取本次运算的局部变量，
-  // 不从字段 schema 或格式化出参重建默认值（接收口径、频段噪温及极化都有条件默认）。
+  // 不从字段 schema 或格式化出参重建默认值（接收口径、噪温及极化都有条件默认）。
   if (captureInputs) captureInputs({
     satParams: {
-      ...satParams, satelliteName, frequencyBand, transponderStatus, orbitPosition,
+      ...snapshotParams(satParams), satelliteName, transponderStatus, orbitPosition,
       transponderBandwidth, sfdRef: SFDref, BOi, BOo,
       aciUplinkFactor, adjUplinkFactor, xpolUplinkFactor, hpaIntermodFactor,
       aciDownlinkFactor, adjDownlinkFactor, xpolDownlinkFactor, xpdrIntermodFactor
     },
     linkParams: {
-      ...inputs, infoRate, modulation, fec, rsCode, bandwidthFactor, ber: -berExponent,
+      ...snapshotParams(inputs), infoRate, modulation, fec, rsCode, bandwidthFactor, ber: -berExponent,
       noiseRatioMode, ebno: inputNoiseRatio, margin, m,
       ...(snrChain ? { phy: snrChain.phy } : {}),
       earthStationLocation, longitude: earthLon, latitude: earthLat, altitude: altitudeInput,

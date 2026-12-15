@@ -42,20 +42,30 @@ async function run() {
   const size = Number(process.argv.find(x => x.startsWith('--size='))?.slice(7))
   for (const n of size ? [size] : [1, 8, 68, 100, 500]) {
     // 先经原有配置迁移入口恢复不同规模的站表，计时从点击计算到 Vue 结果提交。
-    await js(count => {
+    const freq = n === 8 ? 11.7 : 12.5
+    await js((count, freq) => {
+      localStorage.setItem('sun/tz', '480')
       localStorage.setItem('sun/last', JSON.stringify({
         sat: { name: 'GSO', slotLon: '110.5', source: 'slot' }, year: '2025', seasons: ['vernal','autumnal'],
-        criterion: { mode: 'degradation', degDb: '1' },
+        criterion: { mode: 'degradation', degDb: '1' }, altitudeUnit: 'km',
         stations: Array.from({ length: count }, (_, i) => ({ stationName: 'Station-' + i,
           latitude: String(18 + i * 19 % 34 + i / 100), longitude: String(85 + i * 13 % 45),
-          diameter: '2.4', frequency: '12.5', band: 'Ku', sysTemp: '150', feederLossDb: '0' }))
+          diameter: '2.4', frequency: String(freq), band: 'Ku', altitude: '0.132',
+          sysTemp: '150', feederLossDb: '0', beamwidthDeg: '1.5' }))
       }))
-    }, n)
+    }, n, freq)
     await win.loadFile(page)
     await until(() => js(count => document.querySelectorAll('.lb-result .rain-sel option').length === count &&
       document.querySelector('input[inputmode=numeric]')?.value === '2025', n))
     await wait(200)
-    const timing = await js(async count => {
+    if (n === 8) {
+      const grid = await js(() => ({
+        oldControls: !!document.querySelector('.so-criterion, .so-threshold, .so-more'),
+        units: [...document.querySelectorAll('.sg-hrow .sg-hcol')].map(th => th.querySelector('i')?.textContent.trim() || '')
+      }))
+      assert.deepEqual(grid, { oldControls: false, units: ['', '(°E)', '(°N)', '(km)', '', '(GHz)', '(m)'] })
+    }
+    const timing = await js(async (count, freq) => {
       const year = document.querySelector('input[inputmode=numeric]')
       year.value = '2026'
       year.dispatchEvent(new Event('input', { bubbles: true }))
@@ -76,23 +86,72 @@ async function run() {
       })
       const first = await run(), e2e = [], ipc = []
       const rows = Array.from({ length: count }, (_, i) => ({ year: 2026, satLon: 110.5, lat: 18 + i * 19 % 34 + i / 100,
-        lon: 85 + i * 13 % 45, diameter: 2.4, customFreq: 12.5, sysTemp: 150 }))
+        lon: 85 + i * 13 % 45, diameter: 2.4, customFreq: freq, altitudeM: 132, criterion: 'geometric', includeRadio: false }))
+      let eventCount
       for (let i = 0; i < 6; i++) {
         const elapsed = await run()
         const t0 = performance.now()
         const a = await window.api.sunOutage.computeBatch(rows)
         const dt = performance.now() - t0
         if (a.length !== count || a.some(z => z.vernal.error || z.autumnal.error)) throw Error('IPC result error')
+        eventCount = a.reduce((sum, z) => sum + z.vernal.dailyResults.length + z.autumnal.dailyResults.length, 0)
         if (i) { e2e.push(elapsed); ipc.push(dt) }
       }
-      return { first, e2e, ipc, dayRows: document.querySelectorAll('.so-sec .tbl tbody tr').length }
-    }, n)
+      return { first, e2e, ipc, eventCount, dayRows: document.querySelectorAll('.so-sec .tbl tbody tr').length }
+    }, n, freq)
     const metric = { n, first: timing.first, ipc: median(timing.ipc), e2e: median(timing.e2e), dayRows: timing.dayRows }
     console.log(JSON.stringify(metric))
     times.push(metric)
     assert.equal(await js(() => document.querySelectorAll('.so-sec').length), 2)
+    assert.ok(await js(() => {
+      const panel = document.querySelector('.lb-result-bd')
+      return !panel.querySelector('button, .card') && panel.scrollWidth === panel.clientWidth &&
+        [...panel.querySelectorAll('.tbl tr')].every(tr => tr.cells.length === 5)
+    }))
     if (n === 8) {
+      assert.equal(await js(() => document.querySelectorAll('.sg-hrow .sg-hcol').length), 7)
+      assert.deepEqual(await js(() => [...document.querySelector('.tbl thead tr').cells].map(th => th.textContent)),
+        ['日期', '开始时刻', '最小夹角时刻', '结束时刻', '时长'])
+      assert.ok(await js(async freq => {
+        const [result] = await window.api.sunOutage.computeBatch([{
+          year: 2026, satLon: 110.5, lat: 18, lon: 85, diameter: 2.4, customFreq: freq, altitudeM: 132,
+          criterion: 'geometric', includeRadio: false
+        }])
+        const width = 70 * 0.299792458 / (freq * 2.4)
+        const threshold = Number(((width + 0.48) / 2).toFixed(3))
+        if ([result.vernal, result.autumnal].some(s => s.beamWidth !== Number(width.toFixed(3)) || s.thresholdAngle !== threshold)) {
+          throw Error('Unexpected 3 dB beamwidth or sun outage angle')
+        }
+        const displayed = [...document.querySelectorAll('.tbl tbody tr')]
+        const actual = [...result.vernal.dailyResults, ...result.autumnal.dailyResults]
+        return actual.length === displayed.length && actual.every((d, i) =>
+          [d.startTimeBJT, d.peakTimeBJT, d.endTimeBJT].every((t, j) => displayed[i].cells[j + 1].textContent === t))
+      }, freq))
+      const rows = await js(async () => {
+        const read = () => document.querySelector('.lb-result-bd').innerText
+        const before = read()
+        const select = document.querySelector('.lb-result .rain-sel')
+        const change = async index => {
+          select.selectedIndex = index
+          select.dispatchEvent(new Event('change', { bubbles: true }))
+          await Promise.resolve()
+          return read()
+        }
+        return [before, await change(1), await change(0)]
+      })
+      assert.notEqual(rows[0], rows[1])
+      assert.equal(rows[0], rows[2])
       fs.writeFileSync(output('png'), (await wc.capturePage()).toPNG())
+      const original = win.getContentSize()
+      win.setContentSize(1160, 700)
+      await until(() => js(() => innerWidth === 1160))
+      fs.writeFileSync(output('narrow.png'), (await wc.capturePage()).toPNG())
+      const overflows = await js(() => ['.lb-body', '.lb-result-bd', '.sg-scroll', '.lbr'].flatMap(selector => {
+        const el = document.querySelector(selector)
+        return el.scrollWidth > el.clientWidth ? [{ selector, content: el.scrollWidth, available: el.clientWidth }] : []
+      }))
+      assert.deepEqual(overflows, [])
+      win.setContentSize(...original)
       for (const [label, ext] of [['Excel','xlsx'], ['Word','docx'], ['ICS','ics']]) {
         await js(name => [...document.querySelectorAll('button.lbr-big')].find(b => b.textContent.trim() === name).click(), label)
         await until(() => fs.existsSync(output(ext)))
@@ -103,8 +162,11 @@ async function run() {
       const doc = await require('jszip').loadAsync(fs.readFileSync(output('docx')))
       const text = await doc.file('word/document.xml').async('string')
       assert.ok(text.includes('Station-7') && text.includes('2026'))
-      const events = fs.readFileSync(output('ics'), 'utf8').split('BEGIN:VEVENT').length - 1
-      assert.ok(events > 60)
+      const calendar = fs.readFileSync(output('ics'), 'utf8')
+      assert.doesNotMatch(text + calendar, /F10\.7|恶化门限|接收系统噪声温度/)
+      const events = calendar.split('BEGIN:VEVENT').length - 1
+      assert.ok(events > 0)
+      assert.equal(events, timing.eventCount)
       console.log('xlsx rows', workbook.worksheets.map(s => s.rowCount), 'docx xml', text.length, 'ICS events', events)
     }
     if (n === 500) {
@@ -117,10 +179,10 @@ async function run() {
         input.value = '2027'
         input.dispatchEvent(new Event('input', { bubbles: true }))
         await new Promise(r => setTimeout(r, 200))
-        return [busy, button.title, document.querySelector('.so-loc')?.disabled]
+        return [busy, button.title, !!document.querySelector('.wsb-stale')]
       })
       console.log('input change during batch', canceled)
-      assert.ok(canceled[1].includes('Ctrl+Enter') && canceled[2] !== false)
+      assert.ok(canceled[1].includes('Ctrl+Enter') && canceled[2])
     }
   }
   if (!size) {
@@ -129,8 +191,8 @@ async function run() {
       const orbit = { type: 'omm', noradId: '44067', epoch: '2026-09-16T07:28:42.354912',
         meanMotion: 1.00269682, ecc: 0.00142053, incl: 0.0493, raan: 315.955, argp: 106.5058,
         ma: 175.4334, bstar: 0, mdot: -0.0000034, mddot: 0 }
-      const p = { lat: 39.9042, lon: 116.4074, diameter: 2.4, customFreq: 12.5, sysTemp: 150, year: 2026,
-        seasons: ['autumnal'], f107: 120, orbit }
+      const p = { lat: 39.9042, lon: 116.4074, diameter: 2.4, customFreq: 12.5, year: 2026,
+        seasons: ['autumnal'], criterion: 'geometric', includeRadio: false, orbit }
       const peak = async spec => {
         const [r] = await sunOutage.computeBatch([{ ...p, orbit: spec }])
         return r.autumnal.dailyResults.find(x => x.date === '2026-10-09').peakMs

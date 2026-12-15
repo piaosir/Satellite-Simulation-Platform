@@ -51,8 +51,7 @@ export function carrierAutoName(form) {
 // 卫星：
 //   GSO          星名 · 轨位（「CHINASAT 6D · 110.5°E」）
 //   NGSO/再生式  星名（2026-08-15 起）——星历检索来的星名本就长（「STARLINK-31234」「QIANFAN-0123」），
-//                再挂上频段与「h=1145 km i=53°」，列表里一条名字要折两行，反倒认不出是哪颗星；
-//                频段与轨道改由列表摘要报（见各窗口 satLibSummary / satSummary）。
+//                轨道改由列表摘要报（见各窗口 satLibSummary / satSummary）。
 // 两者靠 ngsoSat（轨道来源态）分流：GSO 窗口的卫星条目没有这一项（见 LinkBudgetApp.makeSatConfig）。
 // 星名：取星定轨（天线树 / 星历检索）时以所选星为准，其余取表单里的卫星名称；GSO 取星时
 // SatellitePanel 已把 satelliteName 回填成节点星名，故同一条口径通吃三窗。
@@ -87,7 +86,7 @@ export function satAutoName(cfg) {
   return [nm, satOrbitText(f)].filter(Boolean).join(' · ')
 }
 
-// 无 nameAuto 的旧库可能使用原始经度或折算后的 °E/°W。只认与条目参数一致的旧名。
+// 无 nameAuto 的旧库先按原始表单匹配自动名，再由载入流程剥掉退役键。只认与条目参数一致的旧名。
 function matchesLegacySatName(cfg, name) {
   const nm = satName(cfg)
   if (!nm) return false

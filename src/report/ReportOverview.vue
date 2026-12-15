@@ -13,11 +13,26 @@ const meta = computed(() => [[t.value.cvDocNo, d.value.docNo], [t.value.org, d.v
 <template>
   <header class="rp-opening">
     <h1 class="rp-cv-title">{{ d.title }}</h1>
-    <p class="rp-origin">{{ meta }}</p>
-    <h2 v-if="p.intro" class="rp-h2">{{ en ? 'Solution overview' : '方案概述' }}</h2>
-    <p v-if="p.intro" class="rp-solution-intro">{{ p.intro }}</p>
-    <p v-if="p.facts?.length" class="rp-origin">{{ p.facts.map((r) => r.label + ': ' + r.value).join(' · ') }}</p>
-    <p v-if="p.cards?.length" class="rp-overview-line">{{ p.cards.map((c) => c.label + ': ' + c.value + (c.unit ? ' ' + c.unit : '')).join('　　') }}</p>
+    <p v-if="meta" class="rp-origin">{{ meta }}</p>
+    <section class="rp-overview">
+      <h2 class="rp-h2">{{ p.title }}</h2>
+      <div v-if="p.facts?.length" class="rp-facts">
+        <span v-for="f in p.facts" :key="f.label">{{ f.label }} <strong>{{ f.value }}</strong></span>
+      </div>
+      <dl class="rp-totals">
+        <div v-for="c in p.cards" :key="c.label">
+          <dt>{{ c.label }}</dt>
+          <dd>{{ c.value }}{{ c.unit ? ' ' + c.unit : '' }}</dd>
+        </div>
+      </dl>
+      <dl v-if="p.readingRows?.length" class="rp-readings">
+        <div v-for="(row, i) in p.readingRows" :key="i">
+          <template v-for="r in row" :key="r.label">
+            <dt>{{ r.label }}</dt><dd>{{ r.value }}</dd>
+          </template>
+        </div>
+      </dl>
+    </section>
     <figure v-if="reference?.dataUrl" class="rp-fig rp-solution-figure">
       <img :src="reference.dataUrl" :alt="reference.title" :width="reference.width" :height="reference.height">
       <figcaption>{{ reference.caption }}</figcaption>
