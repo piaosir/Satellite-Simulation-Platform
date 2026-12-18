@@ -1,150 +1,150 @@
 {
-  "generatedAt": "2026-12-15T13:21:50.120Z",
+  "generatedAt": "2026-12-18T06:59:08.989Z",
   "note": "内置 OMM 兜底快照（CelesTrak GP CSV + SATCAT 编目 CSV）",
   "groups": {
     "starlink": {
-      "count": 11149,
-      "bytes": 1701447,
-      "gzBytes": 561974,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "count": 11141,
+      "bytes": 1674831,
+      "gzBytes": 543130,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "oneweb": {
       "count": 683,
-      "bytes": 101895,
-      "gzBytes": 33581,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 100421,
+      "gzBytes": 32655,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "kuiper": {
       "count": 427,
-      "bytes": 64154,
-      "gzBytes": 22245,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 63338,
+      "gzBytes": 21689,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "gps": {
       "count": 32,
-      "bytes": 4855,
-      "gzBytes": 1984,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 4841,
+      "gzBytes": 1954,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "beidou": {
       "count": 37,
-      "bytes": 5498,
-      "gzBytes": 2119,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 5476,
+      "gzBytes": 2125,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "galileo": {
       "count": 32,
-      "bytes": 4846,
-      "gzBytes": 1843,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 4848,
+      "gzBytes": 1809,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "qianfan": {
       "count": 275,
-      "bytes": 40804,
-      "gzBytes": 13918,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 39968,
+      "gzBytes": 13514,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "guowang": {
-      "count": 270,
-      "bytes": 42608,
-      "gzBytes": 13713,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "count": 279,
+      "bytes": 43538,
+      "gzBytes": 13985,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "geo": {
       "count": 550,
-      "bytes": 74533,
-      "gzBytes": 27545,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 74148,
+      "gzBytes": 27576,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "glonass": {
       "count": 28,
-      "bytes": 4202,
-      "gzBytes": 1710,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 4194,
+      "gzBytes": 1695,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "o3b": {
       "count": 33,
-      "bytes": 4675,
-      "gzBytes": 1772,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 4619,
+      "gzBytes": 1739,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "iridium": {
       "count": 80,
-      "bytes": 12041,
-      "gzBytes": 4122,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 11871,
+      "gzBytes": 4043,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "globalstar": {
       "count": 36,
-      "bytes": 5717,
-      "gzBytes": 2146,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 5657,
+      "gzBytes": 2127,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "stations": {
       "count": 17,
-      "bytes": 2820,
-      "gzBytes": 841,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 2786,
+      "gzBytes": 886,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "planet": {
-      "count": 134,
-      "bytes": 20157,
-      "gzBytes": 7520,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "count": 133,
+      "bytes": 19726,
+      "gzBytes": 7271,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "spire": {
       "count": 72,
-      "bytes": 11402,
-      "gzBytes": 4722,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 11275,
+      "gzBytes": 4631,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "active": {
-      "count": 16966,
-      "bytes": 2562580,
-      "gzBytes": 892356,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "count": 16957,
+      "bytes": 2523408,
+      "gzBytes": 867187,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "gnss": {
       "count": 155,
-      "bytes": 22451,
-      "gzBytes": 8633,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 22403,
+      "gzBytes": 8583,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "weather": {
       "count": 75,
-      "bytes": 11054,
-      "gzBytes": 4520,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 10865,
+      "gzBytes": 4443,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "earth-resources": {
       "count": 166,
-      "bytes": 24713,
-      "gzBytes": 10279,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 24217,
+      "gzBytes": 9992,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "sar": {
       "count": 138,
-      "bytes": 20837,
-      "gzBytes": 8385,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 20502,
+      "gzBytes": 8213,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "science": {
       "count": 44,
-      "bytes": 6576,
-      "gzBytes": 2956,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 6451,
+      "gzBytes": 2910,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "amateur": {
       "count": 97,
-      "bytes": 14958,
-      "gzBytes": 6544,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "bytes": 14715,
+      "gzBytes": 6406,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     },
     "satcat": {
-      "count": 71662,
-      "bytes": 6829184,
-      "gzBytes": 1488417,
-      "generatedAt": "2026-12-15T13:21:50.120Z"
+      "count": 71673,
+      "bytes": 6830315,
+      "gzBytes": 1487914,
+      "generatedAt": "2026-12-18T06:59:08.989Z"
     }
   }
 }

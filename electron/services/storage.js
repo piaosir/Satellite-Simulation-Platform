@@ -15,11 +15,26 @@ function dir() {
   return baseDir
 }
 function file(name) { return path.join(dir(), name) }
-// 主文件损坏（写入中途崩溃/断电）→ 回退上一份完好备份，避免「配置全没了」
-function read(name, def) { return readJsonSafe(file(name), def).value }
-// 原子写：见 jsonStore。崩溃/断电至多丢「本次未落盘的改动」，
-// 不会让既有 configs.json 被截断成乱码后被 read 当空列表清空。
-function write(name, val) { writeJsonAtomic(file(name), val, 2) }
+// 只检查库的容器形状，不限制旧配置的字段。语法合法的 null / {} 等错型内容同样要回退备份。
+const isRecord = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
+const isRecordList = (v) => Array.isArray(v) && v.every(isRecord)
+function storeFormat(name) {
+  if (name === 'library.json') return isRecord
+  if (name === 'configs.json') return Array.isArray   // 旧库的空条目由 belongsTo 过滤
+  if (name.startsWith('configs.') || name.startsWith('versions' + path.sep)) return isRecordList
+}
+function readStore(name, def) { return readJsonSafe(file(name), def, storeFormat(name)) }
+// 有独立本地后备的窗口需要区分「新装空库」和「主备都读不出」，其他调用保留原有缺省值。
+function read(name, def, options, transform) {
+  const { value: raw, corrupt, fromBackup = false, missing = false } = readStore(name, def)
+  if (corrupt && options?.strict) throw new Error(`[storage] ${name} 与其备份均无法读取`)
+  const value = transform ? transform(raw) : raw
+  return options?.withSource === true ? { value, fromBackup, missing } : value
+}
+// 仅配置、资源库和版本启用同步刷盘，避免给高频设置写入增加开销。
+function write(name, val, fromBackup) {
+  writeJsonAtomic(file(name), val, 2, { flush: !!storeFormat(name), fromBackup })
+}
 
 // ---- 读-改-写专用：读不出来就【不许写】 ----
 // jsonStore 早就把 corrupt 标志算好了（注释里也写明「调用方据此拒写」），但这里一路只取 .value，
@@ -29,14 +44,14 @@ function write(name, val) { writeJsonAtomic(file(name), val, 2) }
 // 客户凭空变成一台全新的未激活设备；而时钟锚每分钟落盘一次，等于每天 1440 次机会踩这颗雷。
 // 修法：读到 corrupt 就放弃这次写（返回 null），等下一次读得出来时再写。数据宁可不更新，不能丢。
 function mutate(name, def, fn) {
-  const { value, corrupt } = readJsonSafe(file(name), def)
+  const { value, corrupt, fromBackup } = readStore(name, def)
   if (corrupt) {
     console.warn(`[storage] ${name} 与其 .bak 均无法解析，本次写入已放弃（不拿空库覆盖既有数据）`)
     return null
   }
-  const next = fn(value)
+  const next = fn(value, fromBackup)
   if (next === undefined) return null
-  write(name, next)
+  write(name, next, fromBackup)
   return next
 }
 function genId() { return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8) }
@@ -83,16 +98,19 @@ function belongsTo(it, ns) {
 // 首次访问某命名空间：从旧 configs.json 拆出属于它的那批。旧文件只读不动，留作回滚兜底。
 // 拆完把指向本命名空间之外的 parentId 清成 null —— 跨库的父级引用在新文件里必然悬空。
 // 判在场要连 .bak 一起看：主文件被外部删掉而备份还在时，重迁会拿旧库盖掉 readJsonSafe 本可恢复的那份。
-function migrateNs(ns) {
+function migrateNs(ns, options) {
   const f = cfgFile(ns)
   if (fs.existsSync(file(f)) || fs.existsSync(file(f) + '.bak')) return
-  const legacy = readJsonSafe(file('configs.json'), null).value
+  const legacy = read('configs.json', null, { strict: options?.strict })
   if (!Array.isArray(legacy)) return                 // 全新安装：不建文件，首次写入时自然创建
   const mine = legacy.filter((it) => belongsTo(it, ns))
   const ids = new Set(mine.map((it) => it.id))
   write(f, mine.map((it) => (it.parentId != null && !ids.has(it.parentId)) ? { ...it, parentId: null } : it))
 }
-function listConfigs(ns) { migrateNs(ns); return migrateConfigList(ns, read(cfgFile(ns), [])) }
+function listConfigs(ns, options) {
+  migrateNs(ns, options)
+  return read(cfgFile(ns), [], options, list => migrateConfigList(ns, list))
+}
 // 读配置时的就地迁移（同 migrateLibrary：只改返回的这一份，窗口下次存场景时落盘；幂等）：
 //   端到端的载波挂在链节点上（state.chains[].nodes[].carrier），不在资源库里 —— 套用 v1 内置 MODCOD 表、
 //   之后没手改过的 DVB-S2 / S2X 门限在这里一并订正（2026-10-17，见 modcodTables.migrateCarrierForm）。
@@ -117,13 +135,17 @@ function migrateConfigList(ns, list) {
 function listAllConfigs() { return CFG_NS.map((ns) => ({ ns, items: listConfigs(ns) })) }
 // 同 setSettings 走 mutate：配置库是用户的活儿，被空库整份覆盖等于场景全丢。
 // 读不出来时返回 null / false，调用方（IPC → 渲染端）据此提示保存失败，总好过静默清空。
-function saveConfig(ns, cfg) {
+function saveConfig(ns, cfg, options) {
   migrateNs(ns)
   let out = null
-  mutate(cfgFile(ns), [], (list) => {
+  mutate(cfgFile(ns), [], (list, fromBackup) => {
     if (cfg.id) {
       const i = list.findIndex((c) => c.id === cfg.id)
       if (i >= 0) { list[i] = { ...list[i], ...cfg, updatedAt: new Date().toISOString() }; out = list[i]; return list }
+    }
+    if (options?.updateOnly) {
+      if (!fromBackup) out = { gone: true }
+      return undefined
     }
     const item = { id: genId(), createdAt: new Date().toISOString(), ...cfg }
     list.unshift(item); out = item; return list
@@ -138,9 +160,10 @@ function updateConfigState(ns, id, patch) {
   migrateNs(ns)
   const p = patch || {}
   let out = null, gone = false
-  const r = mutate(cfgFile(ns), [], (list) => {
+  const r = mutate(cfgFile(ns), [], (list, fromBackup) => {
     const i = list.findIndex((c) => c && c.id === id && c.type !== 'folder')
-    if (i < 0) { gone = true; return undefined }      // undefined = 不写盘（见 mutate）
+    // 较旧的备份可能还没有这项。交给独立后备重试，不能误当成用户主动删除。
+    if (i < 0) { gone = !fromBackup; return undefined }
     const next = { ...list[i], state: p.state, updatedAt: new Date().toISOString() }
     if (typeof p.name === 'string' && p.name.trim()) next.name = p.name.trim()
     if (typeof p.nameAuto === 'boolean') next.nameAuto = p.nameAuto
@@ -247,7 +270,13 @@ function addVersion(ns, cfgId, v) {
   mutate(f, [], (list0) => {
     const list = Array.isArray(list0) ? list0 : []
     if (v.hash && list[0] && list[0].hash === v.hash) { out = list[0]; return undefined }   // 与最新一档相同
-    const item = { id: genId(), t: new Date().toISOString(), kind: String(v.kind || 'auto'), name: String(v.name || ''), meta: v.meta || null, hash: String(v.hash || ''), state: v.state }
+    // 离线留档补写时沿用原 id 和时间。重复回执不能再插一份，也不能让已打开的版本清单失效。
+    const replay = typeof v.id === 'string' && /^[a-f0-9-]{36}$/.test(v.id) && typeof v.t === 'string' && Number.isFinite(Date.parse(v.t))
+    if (replay) {
+      const existing = list.find(entry => entry.id === v.id)
+      if (existing) { out = existing; return undefined }
+    }
+    const item = { id: replay ? v.id : genId(), t: replay ? v.t : new Date().toISOString(), kind: String(v.kind || 'auto'), name: String(v.name || ''), meta: v.meta || null, hash: String(v.hash || ''), state: v.state }
     out = item
     return [item, ...list].slice(0, VERSION_CAP)
   })
@@ -257,14 +286,15 @@ function addVersion(ns, cfgId, v) {
 function dropVersions(ns, ids) {
   for (const id of ids || []) {
     const f = file(verFile(ns, id))
-    for (const p of [f, f + '.bak', f + '.tmp']) { try { fs.rmSync(p, { force: true }) } catch (e) { /* 删不掉下次再说，不拦删配置 */ } }
+    for (const p of [f, f + '.bak', f + '.tmp', f + '.bak.tmp']) { try { fs.rmSync(p, { force: true }) } catch (e) { /* 删不掉下次再说，不拦删配置 */ } }
   }
 }
 
-// ---- 链路预算全局资源库（地球站/卫星/载波，按体制命名空间 geo/ngso/regen 各一套）----
+// ---- 链路预算全局资源库（地球站/卫星/载波，按体制命名空间 geo/ngso/regen/e2e 各一套）----
 // 库脱离场景配置全局存放：场景（configs.json 里的 state）只存站址行 + 库条目 id 引用。
-// 整个命名空间整读整写（库条目量级为个位数到几十，无需增量接口）；write 已原子落盘带 .bak。
-function getLibrary(ns) { const all = read('library.json', {}); return migrateLibrary((ns && all[ns]) || null) }
+function getLibrary(ns, options) {
+  return read('library.json', {}, options, all => migrateLibrary((ns && all[ns]) || null))
+}
 // 读库时的就地迁移（只改内存里这一份，窗口下次存库时落盘；幂等，迁过的条目再读不再变）：
 //   载波条目里早先从 v1 内置 MODCOD 表套用进来、之后没手改过的 DVB-S2 / S2X 门限 → ETSI 原表订正值
 //   （2026-10-17，判据与边界见 packages/core/utils/modcodTables.js 的 migrateCarrierForm）。迁移出错不挡读库。
@@ -279,9 +309,42 @@ function migrateLibrary(lib) {
   } catch (e) { console.warn('[storage] 载波 MODCOD 迁移跳过：' + (e && e.message)) }
   return lib
 }
-function saveLibrary(ns, data) {
+const LIB_GROUPS = ['es', 'sat', 'carrier']
+// 本窗口整库保存时，保留从其他窗口复制进来、尚未加载过的条目。已加载却没提交的就是用户删除的。
+function mergeLibrary(old, data, knownIds) {
+  if (!isRecord(old) || !isRecord(knownIds) || !isRecord(data)) return data
+  const next = { ...data }
+  for (const kind of LIB_GROUPS) {
+    if (!Array.isArray(old[kind]) || !Array.isArray(knownIds[kind])) continue
+    const items = Array.isArray(data[kind]) ? data[kind] : []
+    const seen = new Set([...knownIds[kind], ...items.map(item => item?.id)])
+    const extra = []
+    for (const item of old[kind]) {
+      if (!item?.id || seen.has(item.id)) continue
+      seen.add(item.id)
+      extra.push(item)
+    }
+    if (extra.length) next[kind] = [...items, ...extra]
+  }
+  return next
+}
+function saveLibrary(ns, data, options) {
   if (!ns) return false
-  return mutate('library.json', {}, (all) => ({ ...all, [ns]: data })) !== null
+  const append = options?.append
+  if (append !== undefined && (!LIB_GROUPS.includes(append?.kind) || !isRecord(append.entry) ||
+      typeof append.entry.id !== 'string' || !append.entry.id.trim())) return false
+  let duplicate = false
+  const result = mutate('library.json', {}, (all) => {
+    if (!append) return { ...all, [ns]: mergeLibrary(all[ns], data, options?.knownIds) }
+    // 跨窗「复制到」只提交单条。读取和追加在同一次同步事务中完成，重试不重复追加。
+    const { kind, entry } = append
+    const old = all[ns] ?? {}
+    const items = old[kind] ?? []
+    if (!isRecord(old) || !Array.isArray(items)) return undefined
+    if (items.some(item => item?.id === entry.id)) { duplicate = true; return undefined }
+    return { ...all, [ns]: { ...old, [kind]: [...items, entry] } }
+  })
+  return duplicate || result !== null
 }
 
 // ---- 应用设置 ----

@@ -11,6 +11,8 @@ const require = createRequire(import.meta.url)
 let pass = 0
 const ok = (cond, msg) => { assert.ok(cond, msg); pass++ }
 const eq = (a, b, msg) => { assert.deepEqual(a, b, msg); pass++ }
+const strict = { strict: true }
+const withSource = { strict: true, withSource: true }
 
 // 每个用例一份干净数据目录：storage 的 baseDir 只解析一次，故 storage 也要跟着重新 require
 function freshStore(legacy) {
@@ -40,7 +42,9 @@ const LEGACY = [
 // —— ① 迁移：逐条归位，与各窗口原过滤规则一致 ——
 {
   const { dir, storage } = freshStore(LEGACY)
-  eq(storage.listConfigs('geo').map((c) => c.id), ['g-folder', 'g1', 'g2', 'g3'], 'GEO 白名单：显式 + 无 orbitType + 无 state 三种都收')
+  const initial = storage.listConfigs('geo', withSource)
+  eq(initial.value.map((c) => c.id), ['g-folder', 'g1', 'g2', 'g3'], 'GEO 白名单：显式 + 无 orbitType + 无 state 三种都收')
+  eq(initial, { value: storage.listConfigs('geo'), fromBackup: false, missing: false }, '从迁移后的主文件读配置时可查询来源')
   eq(storage.listConfigs('ngso').map((c) => c.id), ['n-folder', 'n1'], 'NGSO 只收自己那批')
   eq(storage.listConfigs('regen').map((c) => c.id), ['r1'], '再生式只收自己那批')
   eq(storage.listConfigs('e2e').map((c) => c.id), ['e-folder', 'e1', 'x1'], '端到端只收自己那批')
@@ -111,6 +115,10 @@ const LEGACY = [
 {
   const { dir, storage } = freshStore(null)
   eq(storage.listConfigs('e2e'), [], '无旧库时为空列表')
+  eq(storage.listConfigs('e2e', strict), [], '严格读取能区分空配置库和读取失败')
+  eq(storage.getLibrary('geo', strict), null, '严格读取能区分空资源库和读取失败')
+  eq(storage.listConfigs('e2e', withSource), { value: [], fromBackup: false, missing: true }, '空配置库不标记回退')
+  eq(storage.getLibrary('geo', withSource), { value: null, fromBackup: false, missing: true }, '空资源库不标记回退')
   ok(!existsSync(join(dir, 'configs.e2e.json')), '只读不写：未落盘空文件')
   storage.saveConfig('e2e', { name: '第一份' })
   eq(storage.listConfigs('e2e').length, 1, '首次写入时自然创建')
@@ -127,6 +135,156 @@ const LEGACY = [
   eq(all.find((g) => g.ns === 'sun').items.length, 0, '日凌库从旧库迁不出任何条目')
   eq(all.reduce((n, g) => n + g.items.length, 0), LEGACY.length, '总览覆盖全部条目')
   rmSync(dir, { recursive: true, force: true })
+}
+
+// —— ⑧ 回退后再写不能把损坏的主文件轮换进 .bak；下一次正常写才轮换 ——
+for (const ns of ['geo', 'ngso', 'regen', 'e2e']) {
+  const { dir, storage } = freshStore(null)
+  try {
+    const f = join(dir, `configs.${ns}.json`)
+    const { id } = storage.saveConfig(ns, { name: '原配置', state: { value: 1 } })
+    storage.updateConfigState(ns, id, { state: { value: 2 } })
+    const backup = readFileSync(f + '.bak', 'utf8')
+    writeFileSync(f, ns === 'geo' ? '[{' : '{}')
+    eq(storage.listConfigs(ns, strict)[0].state, { value: 1 }, ns + ' 从完好备份读取')
+    eq(storage.listConfigs(ns, withSource), { value: storage.listConfigs(ns), fromBackup: true, missing: false }, ns + ' 可识别备份来源')
+    ok(storage.updateConfigState(ns, id, { state: { value: 3 } }).ok, ns + ' 从备份恢复后可继续写入')
+    eq(readFileSync(f + '.bak', 'utf8'), backup, ns + ' 备份逐字不变')
+    eq(readNs(dir, ns)[0].state, { value: 3 }, ns + ' 新内容已落入主文件')
+    storage.updateConfigState(ns, id, { state: { value: 4 } })
+    eq(JSON.parse(readFileSync(f + '.bak', 'utf8'))[0].state, { value: 3 }, ns + ' 正常写入继续轮换备份')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+
+// —— ⑨ 资源库各分区、同配置的多档版本均可从备份继续写 ——
+{
+  const { dir, storage } = freshStore(null)
+  try {
+    const lib = join(dir, 'library.json')
+    storage.saveLibrary('ngso', { sat: [{ id: 's1' }] })
+    storage.saveLibrary('geo', { es: [] })
+    const backup = readFileSync(lib + '.bak', 'utf8')
+    writeFileSync(lib, '[]')
+    eq(storage.getLibrary('ngso', strict), { sat: [{ id: 's1' }] }, '严格读取也允许回退到完好备份')
+    eq(storage.getLibrary('ngso', withSource), { value: storage.getLibrary('ngso'), fromBackup: true, missing: false }, '识别资源库备份来源')
+    ok(storage.saveLibrary('geo', { es: [{ id: 'e1' }] }), '资源库主文件错型时恢复')
+    eq(storage.getLibrary('ngso'), { sat: [{ id: 's1' }] }, '恢复时保留其他分区')
+    eq(storage.getLibrary('geo'), { es: [{ id: 'e1' }] }, '当前分区写入成功')
+    eq(storage.getLibrary('geo', withSource), { value: storage.getLibrary('geo'), fromBackup: false, missing: false }, '识别资源库主文件来源')
+    eq(readFileSync(lib + '.bak', 'utf8'), backup, '资源库完好备份不被覆盖')
+
+    const ver = join(dir, 'versions', 'geo', 'g1.json')
+    const first = storage.addVersion('geo', 'g1', { state: { value: 1 } })
+    storage.addVersion('geo', 'g1', { state: { value: 2 } })
+    const old = readFileSync(ver + '.bak', 'utf8')
+    writeFileSync(ver, '[null]')
+    const last = storage.addVersion('geo', 'g1', { state: { value: 3 } })
+    eq(storage.listVersions('geo', 'g1').map(v => v.id), [last.id, first.id], '追加时保留可恢复的旧版本')
+    eq(readFileSync(ver + '.bak', 'utf8'), old, '历史版本备份不被覆盖')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+
+// —— ⑩ 主文件不可用、备份也坏了：保留原件，按既有接口返回失败 ——
+{
+  const { dir, storage } = freshStore(null)
+  try {
+    const cfg = join(dir, 'configs.geo.json')
+    const lib = join(dir, 'library.json')
+    const ver = join(dir, 'versions', 'geo', 'g1.json')
+    storage.addVersion('geo', 'g1', { state: { value: 1 } })
+    for (const f of [cfg, lib, ver]) {
+      writeFileSync(f, 'null')
+      writeFileSync(f + '.bak', '{')
+    }
+    eq(storage.listConfigs('geo'), [], '默认读取损坏配置库仍返回空列表')
+    eq(storage.getLibrary('geo'), null, '默认读取损坏资源库仍返回 null')
+    assert.throws(() => storage.listConfigs('geo', strict), /均无法读取/); pass++
+    assert.throws(() => storage.getLibrary('geo', strict), /均无法读取/); pass++
+    assert.throws(() => storage.listConfigs('geo', withSource), /均无法读取/); pass++
+    assert.throws(() => storage.getLibrary('geo', withSource), /均无法读取/); pass++
+    eq(storage.saveConfig('geo', { name: '新配置' }), null, '创建配置失败回 null')
+    const r = storage.updateConfigState('geo', 'g1', { state: { value: 2 } })
+    ok(r.ok === false && r.error && !r.gone, '自动保存不能误报配置已删除')
+    eq(storage.saveLibrary('geo', { es: [] }), false, '资源库失败回 false')
+    eq(storage.addVersion('geo', 'g1', { state: { value: 2 } }), null, '版本失败回 null')
+    for (const f of [cfg, lib, ver]) {
+      eq(readFileSync(f, 'utf8'), 'null', '保留损坏的主文件')
+      eq(readFileSync(f + '.bak', 'utf8'), '{', '保留损坏的备份')
+    }
+    rmSync(cfg)
+    assert.throws(() => storage.listConfigs('geo', strict), /均无法读取/); pass++
+    eq(storage.saveConfig('geo', { name: '新配置' }), null, '主文件缺失，备份损坏仍拒写')
+    ok(!existsSync(cfg), '不把备份损坏当成首次安装')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+
+// —— ⑪ 模拟刷盘、备份复制中途报错 ——
+{
+  const { dir, storage } = freshStore(null)
+  const fs = require('node:fs')
+  const originalCopy = fs.copyFileSync
+  const originalWrite = fs.writeFileSync
+  try {
+    const f = join(dir, 'configs.geo.json')
+    const { id } = storage.saveConfig('geo', { name: '测试', state: { value: 1 } })
+    storage.updateConfigState('geo', id, { state: { value: 2 } })
+    const backup = readFileSync(f + '.bak', 'utf8')
+    fs.writeFileSync = (path, data, opts) => {
+      originalWrite(path, data, opts)
+      if (path === f + '.tmp' && opts?.flush) throw new Error('模拟刷盘失败')
+    }
+    assert.throws(() => storage.updateConfigState('geo', id, { state: { value: 3 } }), /模拟刷盘失败/); pass++
+    eq(readNs(dir, 'geo')[0].state, { value: 2 }, '刷盘失败不替换主文件')
+    eq(readFileSync(f + '.bak', 'utf8'), backup, '刷盘失败不轮换备份')
+    ok(!existsSync(f + '.tmp'), '刷盘失败清理临时文件')
+    fs.writeFileSync = originalWrite
+    fs.copyFileSync = (_src, dest) => { originalWrite(dest, '['); throw new Error('模拟复制中断') }
+    ok(storage.updateConfigState('geo', id, { state: { value: 4 } }).ok, '备份复制失败不阻断主文件写入')
+    eq(readFileSync(f + '.bak', 'utf8'), backup, '复制失败不截断已有备份')
+    ok(!existsSync(f + '.bak.tmp'), '复制失败删除残缺的备份临时文件')
+  } finally {
+    fs.writeFileSync = originalWrite
+    fs.copyFileSync = originalCopy
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// —— ⑫ 跨工作台复制与原窗口整库保存交错：保留外部新增，已知条目的删改由原窗口决定 ——
+{
+  const { dir, storage } = freshStore(null)
+  try {
+    const groups = ['es', 'sat', 'carrier']
+    const initial = { seq: { sat: 9 } }, knownIds = {}, edited = { seq: { sat: 10 } }, expected = { seq: { sat: 10 } }
+    for (const kind of groups) {
+      initial[kind] = [{ id: 'keep' }, { id: 'delete' }, { name: '无编号' }]
+      knownIds[kind] = ['keep', 'delete']
+      edited[kind] = [{ id: 'keep', name: '修改' }, { id: 'same', name: '本地编辑' }]
+      expected[kind] = [...edited[kind], { id: 'first', kind }, { id: 'second', kind }]
+    }
+    storage.saveLibrary('geo', initial)
+    storage.saveLibrary('ngso', { sat: [{ id: 'other' }] })
+    const append = (kind, entry) => storage.saveLibrary('geo', { seq: {}, sat: [] }, { append: { kind, entry } })
+    for (const kind of groups) {
+      eq(append(kind, { id: 'first', kind }), true, kind + ' 跨窗追加')
+      eq(append(kind, { id: 'first', name: '重试' }), true, kind + ' 重复追加也成功')
+      eq(append(kind, { id: 'second', kind }), true, kind + ' 第二次追加')
+      eq(append(kind, { id: 'same', name: '较早的副本' }), true, kind + ' 追加随后被本地编辑的条目')
+      eq(storage.getLibrary('geo')[kind], [...initial[kind], { id: 'first', kind }, { id: 'second', kind }, { id: 'same', name: '较早的副本' }], kind + ' 追加幂等，保留顺序和原条目')
+    }
+    eq(storage.getLibrary('geo').seq, initial.seq, '追加忽略过期整库快照')
+    for (const [kind, entry] of [['unknown', { id: 'x' }], ['sat', null], ['es', {}], ['carrier', { id: ' ' }], ['sat', { id: {} }]]) {
+      eq(append(kind, entry), false, '非法分组或编号拒写')
+    }
+    eq(storage.saveLibrary('geo', edited, { knownIds }), true, '整库保存成功')
+    eq(storage.getLibrary('geo'), expected, '外部新增条目按序保留，已知删除不复活，同编号采用本地值')
+    eq(storage.saveLibrary('geo', edited, { knownIds }), true, '重试整库保存')
+    eq(storage.getLibrary('geo'), expected, '重试不会重复插入')
+    eq(storage.getLibrary('ngso'), { sat: [{ id: 'other' }] }, '跨窗操作不改其他分区')
+    eq(storage.saveLibrary('geo', { es: [] }, {}), true, '无选项保持原有整库替换行为')
+    eq(storage.getLibrary('geo'), { es: [] }, '普通保存没有隐式合并')
+    eq(storage.saveLibrary('regen', null, { append: { kind: 'es', entry: { id: 'new' } } }), true, '空分区也可追加')
+    eq(storage.getLibrary('regen'), { es: [{ id: 'new' }] }, '仅创建指定分组')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
 console.log(`configStore: ${pass} 项断言全部通过`)

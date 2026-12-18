@@ -8,12 +8,13 @@ import AppDialog from './AppDialog.vue'
 
 const props = defineProps({
   open: { type: Boolean, default: false },
+  store: { type: Object, default: null },
   ns: { type: String, required: true },
   cfgId: { type: String, default: null },
   cfgName: { type: String, default: '' }
 })
 const emit = defineEmits(['update:open', 'restore', 'duplicate'])
-const api = typeof window !== 'undefined' ? window.api : null
+const api = props.store ? { store: props.store } : (typeof window !== 'undefined' ? window.api : null)
 
 const list = ref([])
 const loading = ref(false)

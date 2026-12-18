@@ -475,7 +475,7 @@ export function makeLibCopy(kind, fromNs, toNs, entry, takenNames) {
   return out
 }
 
-// 读目标库 → 追加 → 写回。返回新条目（含最终名字）；不能搬 / 写盘失败抛错（调用方 reportError）
+// 读取目标库只用于名称去重。实际追加在主进程内完成，避免覆盖读取以后的并发改动。
 export async function copyLibEntry(api, kind, fromNs, toNs, entry) {
   const why = libCopyBlock(kind, fromNs, toNs, entry)
   if (why) throw new Error(why)
@@ -485,8 +485,10 @@ export async function copyLibEntry(api, kind, fromNs, toNs, entry) {
   const made = makeLibCopy(kind, fromNs, toNs, entry, arr.map((c) => c && c.name))
   if (!made) throw new Error('条目内容不完整')
   arr.push(made)
-  const ok = await api.store.saveLibrary(toNs, { ...lib, [kind]: arr })
-  if (ok === false) throw new Error('资源库写盘失败')
+  const ok = api.store.appendLibrary
+    ? await api.store.appendLibrary(toNs, kind, made)
+    : await api.store.saveLibrary(toNs, { ...lib, [kind]: arr }, { append: { kind, entry: made } })
+  if (ok !== true) throw new Error(ok?.locked ? '软件未激活' : '资源库写盘失败')
   return made
 }
 

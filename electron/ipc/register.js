@@ -1797,9 +1797,9 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
   ipcMain.handle('store:history:delete', (_e, id) => storage.deleteHistory(id))
   ipcMain.handle('store:history:clear', () => storage.clearHistory())
   // 配置库按工作台命名空间分家（geo/ngso/regen/e2e/rain），ns 由渲染端逐窗传常量；见 storage.cfgFile
-  ipcMain.handle('store:config:list', (_e, ns) => storage.listConfigs(ns))
+  ipcMain.handle('store:config:list', (_e, ns, options) => storage.listConfigs(ns, options))
   ipcMain.handle('store:config:listAll', () => storage.listAllConfigs())
-  ipcMain.handle('store:config:save', (_e, { ns, cfg }) => storage.saveConfig(ns, cfg))
+  ipcMain.handle('store:config:save', (_e, { ns, cfg, options }) => storage.saveConfig(ns, cfg, options))
   ipcMain.handle('store:config:delete', (_e, { ns, id }) => storage.deleteConfig(ns, id))
   ipcMain.handle('store:config:reorder', (_e, { ns, ids }) => storage.reorderConfigs(ns, ids))
   ipcMain.handle('store:config:move', (_e, { ns, id, parentId, anchorId, position }) => storage.moveItem(ns, id, parentId, anchorId, position))
@@ -1844,8 +1844,8 @@ function register({ core, storage, report, loadTimeZones, coverage, coverageGrd,
   })
   // 行政边界包（resources/adm，逐国懒加载）：只读查询
   ipcMain.handle('adm:pack', (_e, lvl, iso) => admBoundaries.pack(lvl, iso))
-  ipcMain.handle('store:library:get', (_e, ns) => storage.getLibrary(ns))
-  ipcMain.handle('store:library:save', (_e, { ns, data }) => storage.saveLibrary(ns, data))
+  ipcMain.handle('store:library:get', (_e, ns, options) => storage.getLibrary(ns, options))
+  ipcMain.handle('store:library:save', (_e, { ns, data, options }) => storage.saveLibrary(ns, data, options))
 
   // ---- 通用二进制导出（原生保存对话框 → 写盘）：覆盖图 PNG / 矢量 PDF 等 ----
   // payload: { defaultName, data:ArrayBuffer|Uint8Array, filters:[{name,extensions}] }

@@ -30,6 +30,7 @@ process.env.SATSIM_DATA_DIR = dir
 const storage = require('../../../electron/services/storage.js')
 const { useConfigAutosave, fpHash, RETRY_MS, AUTOSAVE_DELAY_MS, AUTOSAVE_MAX_WAIT_MS, VERSION_EVERY_MS } = await import('../../../src/shared/useConfigAutosave.js')
 const { useConfigTree, flattenTree } = await import('../../../src/shared/useConfigTree.js')
+const { useLbLibraryAutosave } = await import('../../../src/shared/useLbLibraryAutosave.js')
 const { useConfigVersions } = await import('../../../src/shared/useConfigVersions.js')
 
 const NS = 'geo'
@@ -103,6 +104,8 @@ function mkApi() {
   const n0 = readCfg().length
   eq(storage.updateConfigState(NS, 'no-such-id', { state: { rows: [9] } }), { ok: false, gone: true }, '查无此项 → gone')
   eq(readCfg().length, n0, '★ 查无此项不新建（迟到的写盘不复活已删配置）')
+  eq(storage.saveConfig(NS, { id: 'deleted', name: '改名' }, { updateOnly: true }), { gone: true }, '迟到的改名不复活已删配置')
+  eq(readCfg().length, n0, '迟到的改名没有插入空白记录')
   eq(storage.updateConfigState(NS, f.id, { state: { rows: [9] } }), { ok: false, gone: true }, '文件夹不是配置 → gone')
   ok(!readCfg().find((c) => c.id === f.id).state, '文件夹没被塞进 state')
   storage.updateConfigState(NS, a.id, { state: { rows: [3] }, name: '  新名  ', nameAuto: true })
@@ -284,6 +287,110 @@ const stored = (id) => readCfg().find((x) => x.id === id)
   L.api.store.updateConfigState = async () => ({ locked: true })
   L.W.ws.rows.push(2); L.as.touch(); await L.clock.advance(1000)
   eq(L.as.error.value, '软件未激活', '门禁拦下 → 告警「软件未激活」')
+}
+
+// 切换 / 关窗只等这一次 flush。留档或写入期间的最后一笔不能等下一次防抖。
+for (const step of ['addVersion', 'updateConfigState']) {
+  const B = mkBench()
+  B.as.attach()
+  const entered = gate(), release = gate()
+  const call = B.api.store[step]
+  B.api.store[step] = async (...args) => {
+    entered.release()
+    await release.wait
+    return call(...args)
+  }
+  B.W.ws.rows.push(2); B.as.touch()
+  const leaving = B.as.flush()
+  await entered.wait
+  B.W.ws.rows.push(3); B.as.touch()
+  release.release()
+  ok(await leaving, step + ' 期间有新输入，等新内容写完再放行')
+  eq(stored(B.c.id).state.rows, [1, 2, 3], '最后一笔也已落盘')
+  ok(!B.as.isDirty() && !B.clock.pending(), '不留未写的防抖任务')
+  eq(storage.listVersions(NS, B.c.id).map(v => v.kind), ['open'], '打开时快照只留一次')
+}
+{
+  const B = mkBench()
+  B.as.attach()
+  const update = B.api.store.updateConfigState
+  B.api.store.updateConfigState = async (...args) => {
+    const result = await update(...args)
+    B.W.ws.rows.push(3); B.as.touch()
+    B.s.fail = 'disk full'
+    return result
+  }
+  B.W.ws.rows.push(2); B.as.touch()
+  ok(!(await B.as.flush()) && B.as.isDirty(), '补写失败不能按上一笔成功放行')
+  eq(stored(B.c.id).state.rows, [1, 2], '保留已成功写入的版本')
+  B.api.store.updateConfigState = update
+  B.s.fail = null
+  await B.clock.advance(RETRY_MS[0])
+  eq(stored(B.c.id).state.rows, [1, 2, 3], '补写失败后重试最新内容')
+}
+
+// 第一次读取失败且本地从未存过，关窗冲刷不能将出厂默认值当成已载入的资源库。
+{
+  const B = mkBench()
+  B.as.attach()
+  let value = '出厂值', ready = false
+  const writes = []
+  B.api.store.getLibrary = async () => {
+    if (!ready) throw new Error('EPERM')
+    return { value: '已有卫星' }
+  }
+  B.api.store.saveLibrary = async (_, data) => { writes.push(data); return true }
+  const lib = useLbLibraryAutosave({ api: B.api, ns: NS, timers: B.clock, autosave: B.as,
+    serialize: () => ({ value }), toast: m => B.toasts.push(m) })
+  await lib.load(data => { value = data.value })
+  await lib.flushAll()
+  eq(writes, [], '没有读取成功，不能覆写原库')
+  ready = true
+  await B.clock.advance(RETRY_MS[0] + 500)
+  eq(writes, [{ value: '已有卫星' }], '恢复读取后使用原库')
+  eq(B.toasts, [], '恢复读取全程静默')
+  lib.dispose()
+}
+
+// 资源库写盘有三种失败回执，都应保留待写数据并自动重试。
+{
+  const B = mkBench()
+  B.as.attach()
+  let value = '1', reply = false
+  const save = v => storage.saveLibrary(NS, v)
+  B.api.store.saveLibrary = async (ns, data) => {
+    if (reply instanceof Error) throw reply
+    return reply === true ? save(data) : reply
+  }
+  const lib = useLbLibraryAutosave({ api: B.api, ns: NS, timers: B.clock, autosave: B.as,
+    serialize: () => ({ value }), toast: m => B.toasts.push(m) })
+  lib.touch()
+  await B.clock.advance(500)
+  ok(lib.saveError.value.includes('资源库'), '资源库返回 false 必须告警')
+  reply = { locked: true }
+  ok(!(await lib.flushAll()) && lib.saveError.value.includes('未激活'), '资源库未激活时关窗不能直接放行')
+  reply = new Error('EPERM')
+  ok(!(await lib.flushAll()) && lib.saveError.value.includes('EPERM'), '资源库异常按写入失败处理')
+  eq(B.toasts.length, 1, '连续失败只提示一次')
+  reply = true
+  await B.clock.advance(RETRY_MS[2])
+  eq(storage.getLibrary(NS), { value }, '故障消除后自动补写')
+  eq(lib.saveError.value, '', '写入成功后告警清除')
+  const entered = gate(), resume = gate()
+  B.api.store.saveLibrary = async (ns, data) => {
+    entered.release()
+    await resume.wait
+    return save(data)
+  }
+  value = '2'; lib.touch()
+  const closing = lib.flushAll()
+  await entered.wait
+  value = '3'; lib.touch()
+  resume.release()
+  ok(await closing, '资源库写盘中再次修改，写完才放行')
+  eq(storage.getLibrary(NS), { value }, '只保留最新资源库')
+  lib.dispose()
+  eq(B.clock.pending(), 0, '卸载取消计时器')
 }
 
 // ================= ③-f 写盘途中换配置：结果不串到新配置 =================

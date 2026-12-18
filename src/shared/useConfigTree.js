@@ -61,6 +61,7 @@ export function useConfigTree(opts) {
     // guardedLeave / setBaseline 照旧由窗口注入：自动保存窗口里它们分别是「先把改动写盘」与「以当前内容为已落盘基线」。
     // 雨衰 / 空间态势 / 日凌三窗不开，行为与此前逐字相同。
     autosave = false,
+    prepareCopy,                        // 复制当前配置时等站址等异步输入就绪，不触发离开确认
     onNameAuto = () => {}              // (id) => void：某配置交还了自动命名（窗口据此当场重写当前配置的名字）
   } = opts
 
@@ -97,8 +98,12 @@ export function useConfigTree(opts) {
 
   // —— 载入 ——
   async function loadConfigs() {
-    try { configs.value = (api && await api.store.listConfigs(ns)) || [] }
-    catch (e) { configs.value = [] }
+    // 刷新失败时保留已加载的列表。清空会让当前工作区丢掉自动保存的目标。
+    try {
+      const items = api ? await api.store.listConfigs(ns) : []
+      if (!Array.isArray(items)) throw new Error('配置列表不可用')
+      configs.value = items
+    } catch (e) { toast('读取配置列表失败：' + errText(e)); return }
     pruneExpanded()
   }
   // selfId：给某一项起名时不跟它自己比（自动命名每次写盘都会重算，不排除自己就会给自己加上「 2」）
@@ -119,25 +124,42 @@ export function useConfigTree(opts) {
   }
   function openSaveDlg() { if (!needApi()) return; cfgDlg.name = defaultCfgName(); cfgDlg.open = true }
   const errText = (e) => (e && e.message) || String(e)
+  // IPC 也可能正常返回 null / locked。未拿到配置 id 时不切工作区、不重置基线。
+  async function saveItem(payload) {
+    try {
+      const item = await api.store.saveConfig(ns, payload)
+      if (!item?.id) throw new Error(item?.locked ? '软件未激活' : item?.error || '配置未写入')
+      return item
+    } catch (e) { toast('保存失败：' + errText(e)); return null }
+  }
+  // 父目录随副本一次存好。主库暂时不可用时，后备里已经有副本，
+  // 只调整同级顺序的请求即使失败也不能让它从列表里消失。
+  async function saveCopy(payload, anchorId, position) {
+    const item = await saveItem(payload)
+    if (!item) return null
+    if (position) {
+      try { await api.store.moveItem(ns, { id: item.id, parentId: payload.parentId, anchorId, position }) }
+      catch { /* 沿用创建顺序 */ }
+    }
+    await loadConfigs()
+    return itemById(item.id)
+  }
   async function confirmCfgDlg() {
     const name = (cfgDlg.name || '').trim()
     if (!name) { toast('配置名称为空。'); return }
-    let item = null
-    try { item = await api.store.saveConfig(ns, { name, state: serializeState() }) }
-    catch (e) { toast('保存失败：' + errText(e)); return }   // 对话框留着，用户可改名重试
+    const item = await saveItem({ name, state: serializeState() })
+    if (!item) return
     cfgDlg.open = false
     await loadConfigs()
-    if (item && item.id) { activeId.value = item.id; focusId.value = item.id; setBaseline() }
+    activeId.value = item.id; focusId.value = item.id; setBaseline()
     toast('已保存配置：' + name)
   }
   // 当前工作区直接存成一份新配置并接上（不弹对话框；名字缺省走窗口的 defaultCfgName）。带上下文打开窗口时用：
   // 没有归属配置、又不是出厂空白的工作区先这样存一份留底，带来的内容再存成另一份——两份都不丢。返回新项，失败返回 null
   async function saveWorkspaceAs(name) {
     if (!needApi()) return null
-    let item = null
-    try { item = await api.store.saveConfig(ns, { name: uniqueCfgName(String(name || '').trim() || defaultCfgName()), state: serializeState() }) }
-    catch (e) { toast('保存失败：' + errText(e)); return null }
-    if (!item || !item.id) return null
+    const item = await saveItem({ name: uniqueCfgName(String(name || '').trim() || defaultCfgName()), state: serializeState() })
+    if (!item) return null
     await loadConfigs()
     activeId.value = item.id; focusId.value = item.id; setBaseline(); revealItem(item.id)
     return itemById(item.id)
@@ -146,8 +168,7 @@ export function useConfigTree(opts) {
   async function updateConfig() {
     if (!api || !activeId.value) return false
     const c = itemById(activeId.value); if (!c) return false
-    try { await api.store.saveConfig(ns, { id: c.id, name: c.name, state: serializeState() }) }
-    catch (e) { toast('保存失败：' + errText(e)); return false }
+    if (!(await saveItem({ id: c.id, name: c.name, state: serializeState() }))) return false
     setBaseline(); await loadConfigs(); toast('已保存修改到：' + c.name)
     return true
   }
@@ -156,22 +177,23 @@ export function useConfigTree(opts) {
   // —— 新建 ——
   async function addFolder(parentId = null) {
     if (!needApi()) return
-    const item = await api.store.saveConfig(ns, { type: 'folder', name: uniqueCfgName(newFolderName()), parentId: parentId || null, orbitType })
+    const item = await saveItem({ type: 'folder', name: uniqueCfgName(newFolderName()), parentId: parentId || null, orbitType })
+    if (!item) return
     expandFolder(parentId)
-    if (item && item.id) expandFolder(item.id)
+    expandFolder(item.id)
     await loadConfigs()
-    if (item && item.id) { focusId.value = item.id; startRename(item) }
+    focusId.value = item.id; startRename(item)
   }
   async function addBlankConfig(parentId = null, name = '') {
     if (!needApi()) return
     if (!(await guardedLeave())) return
     const state = blankState()
-    const item = await api.store.saveConfig(ns, {
+    const item = await saveItem({
       name: name || uniqueCfgName(newCfgName()), ...(autosave ? { nameAuto: !name } : {}), state, parentId: parentId || null
     })
+    if (!item) return
     expandFolder(parentId)          // 建在折叠文件夹里时不展开＝新配置当场「消失」
     await loadConfigs()
-    if (!item || !item.id) return
     activeId.value = item.id; focusId.value = item.id; applyState(state); setBaseline()
     toast('已添加空白配置')
     return item.id
@@ -197,10 +219,11 @@ export function useConfigTree(opts) {
     if (c) { applyConfig(c); revealItem(c.id); return c }
     if (!api) return null
     const state = blankState()
-    const item = await api.store.saveConfig(ns, { name: uniqueCfgName(newCfgName()), ...(autosave ? { nameAuto: true } : {}), state, parentId: null })
+    const item = await saveItem({ name: uniqueCfgName(newCfgName()), ...(autosave ? { nameAuto: true } : {}), state, parentId: null })
+    if (!item) return null
     await loadConfigs()
-    if (item && item.id) { activeId.value = item.id; focusId.value = item.id; applyState(state); setBaseline() }
-    return itemById(item && item.id)
+    activeId.value = item.id; focusId.value = item.id; applyState(state); setBaseline()
+    return itemById(item.id)
   }
   // 删掉当前配置后接替它的那一份：树序（全展开）里它之后第一份不在被删集合里的配置，没有就往前找
   function successorOf(removed) {
@@ -214,12 +237,11 @@ export function useConfigTree(opts) {
   // 新建一份配置并打开（副本 / 历史版本另建副本共用）：先把当前配置的改动写盘，落在 anchorId 之后
   async function createAndOpen({ state, name, nameAuto = false, parentId = null, anchorId = null }) {
     if (!needApi() || !state) return null
-    if (!(await guardedLeave())) return null
-    const item = await api.store.saveConfig(ns, { name: uniqueCfgName(name || newCfgName()), ...(nameAuto ? { nameAuto: true } : {}), state, parentId: parentId != null ? parentId : null })
-    if (!item || !item.id) return null
-    if (anchorId) await api.store.moveItem(ns, { id: item.id, parentId: parentId != null ? parentId : null, anchorId, position: 'after' })
-    await loadConfigs()
-    const n = itemById(item.id)
+    const origin = activeId.value
+    if (!(await guardedLeave()) || activeId.value !== origin) return null
+    // 当前工作区的副本等守卫完成站址、斜距和方向图回填后再取快照。历史版本则直接用传入的那份。
+    if (typeof state === 'function') state = state()
+    const n = await saveCopy({ name: uniqueCfgName(name || newCfgName()), ...(nameAuto ? { nameAuto: true } : {}), state, parentId }, anchorId, anchorId ? 'after' : null)
     if (n) { applyConfig(n); revealItem(n.id) }
     return n
   }
@@ -227,7 +249,7 @@ export function useConfigTree(opts) {
   // 名字随内容的原项，副本也随内容；钉死名字的原项，副本叫「原名 副本」
   async function duplicateItem(c) {
     if (!c || c.type === 'folder') return
-    const state = JSON.parse(JSON.stringify(c.id === activeId.value ? serializeState() : c.state))
+    const state = () => JSON.parse(JSON.stringify(c.id === activeId.value ? serializeState() : c.state))
     const auto = !!c.nameAuto
     const n = await createAndOpen({ state, name: auto ? c.name : copyNameOf(c.name), nameAuto: auto, parentId: c.parentId != null ? c.parentId : null, anchorId: c.id })
     if (n) toast('已创建副本：' + n.name)
@@ -247,12 +269,16 @@ export function useConfigTree(opts) {
     editing.id = null
     // 自动保存模式：名字清空 = 交还自动命名（同资源库条目的口径）
     if (autosave && c && !nm && c.type !== 'folder') {
-      if (!c.nameAuto) { await api.store.saveConfig(ns, { id: c.id, nameAuto: true }); await loadConfigs(); onNameAuto(c.id); toast('已恢复自动命名') }
+      if (!c.nameAuto && await saveItem({ id: c.id, nameAuto: true })) {
+        await loadConfigs(); onNameAuto(c.id); toast('已恢复自动命名')
+      }
       return
     }
     // 只传 { id, name }：saveConfig 做 merge，既不动 state/parentId，又对文件夹（无 state）通用，且规避 Proxy 克隆报错。
     // 名字随内容的配置一经改名即钉死（nameAuto 置 false）
-    if (c && nm && nm !== c.name) { await api.store.saveConfig(ns, { id: c.id, name: nm, ...(c.nameAuto ? { nameAuto: false } : {}) }); await loadConfigs(); toast('已改名：' + nm) }
+    if (c && nm && nm !== c.name && await saveItem({ id: c.id, name: nm, ...(c.nameAuto ? { nameAuto: false } : {}) })) {
+      await loadConfigs(); toast('已改名：' + nm)
+    }
   }
 
   // —— 删除 ——
@@ -320,9 +346,20 @@ export function useConfigTree(opts) {
     if (!c) return
     if (c.type === 'folder') { toast('文件夹仅能剪切，不能复制'); return }
     // 自动保存模式下复制当前配置取工作区现值：列表里那份可能还差最后不到 1 s 的改动
-    const st = (autosave && c.id === activeId.value) ? serializeState() : c.state
-    cfgClip.value = { mode: 'copy', id: c.id, name: c.name, isFolder: false, nameAuto: !!(autosave && c.nameAuto), state: JSON.parse(JSON.stringify(st)) }
-    toast('已复制：' + c.name)
+    const current = autosave && c.id === activeId.value
+    const clip = { mode: 'copy', id: c.id, name: c.name, isFolder: false, nameAuto: !!(autosave && c.nameAuto), state: null }
+    cfgClip.value = clip
+    async function capture() {
+      try {
+        if (current && prepareCopy && !(await prepareCopy())) return
+        if (cfgClip.value !== clip || (current && c.id !== activeId.value)) return
+        clip.state = JSON.parse(JSON.stringify(current ? serializeState() : c.state))
+        toast('已复制：' + c.name)
+      } catch (e) { toast('复制失败：' + errText(e)) }
+      finally { if (!clip.state && cfgClip.value === clip) cfgClip.value = null }
+    }
+    clip.ready = capture()
+    return clip.ready
   }
   function cutItem(c) {
     if (!c) return
@@ -333,25 +370,34 @@ export function useConfigTree(opts) {
   async function pasteConfig(targetId, into = false) {
     const clip = cfgClip.value
     if (!clip || !needApi()) return
-    let movingId = clip.id
     if (clip.mode === 'copy') {
-      // 名字随内容的原项，粘出来的也随内容（名字先占原名去重，打开时按内容重算）；钉死名字的叫「原名 副本」
-      const item = await api.store.saveConfig(ns, clip.nameAuto
-        ? { name: uniqueCfgName(clip.name), nameAuto: true, state: JSON.parse(JSON.stringify(clip.state)) }
-        : { name: uniqueCfgName(copyNameOf(clip.name)), state: JSON.parse(JSON.stringify(clip.state)) })
-      movingId = item && item.id
+      // Ctrl+C 后立即 Ctrl+V 时可能仍在查站址。后来的复制或剪切优先。
+      await clip.ready
+      if (clip !== cfgClip.value || !clip.state) return
     }
-    if (!movingId) return
-    const target = (targetId && targetId !== movingId) ? itemById(targetId) : null
+    const target = clip.mode === 'cut' && targetId === clip.id ? null : itemById(targetId)
     // 剪切文件夹时：落点在自己子树内即成环，storage 那头有兜底，这里先挡下来给个说法
     if (clip.mode === 'cut' && clip.isFolder && target && descendantsOf(clip.id).has(target.id)) {
       toast('不能把文件夹移进它自己的子级'); return
     }
-    if (into && target && target.type === 'folder') await moveItem(movingId, target.id, null, 'inside')
-    else if (target) await moveItem(movingId, target.parentId != null ? target.parentId : null, target.id, 'after')
-    else await moveItem(movingId, null, null, 'inside')
-    if (clip.mode === 'cut') cfgClip.value = null
-    focusId.value = movingId
+    const inside = into && target?.type === 'folder'
+    const parentId = inside ? target.id : target?.parentId ?? null
+    const anchorId = inside ? null : target?.id ?? null
+    const position = anchorId ? 'after' : 'inside'
+    if (clip.mode === 'copy') {
+      const item = await saveCopy({
+        name: uniqueCfgName(clip.nameAuto ? clip.name : copyNameOf(clip.name)),
+        ...(clip.nameAuto ? { nameAuto: true } : {}),
+        state: JSON.parse(JSON.stringify(clip.state)), parentId
+      }, anchorId, position)
+      if (!item) return
+      if (inside) expandFolder(parentId)
+      focusId.value = item.id
+    } else {
+      await moveItem(clip.id, parentId, anchorId, position)
+      if (cfgClip.value === clip) cfgClip.value = null
+      focusId.value = clip.id
+    }
     toast('已粘贴')
   }
   function descendantsOf(id) {

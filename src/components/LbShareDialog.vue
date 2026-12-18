@@ -21,7 +21,7 @@ import { stateInKm } from '../shared/altitudeUnits.js'
 //     refsOf(state) → { es:[], carrier:[], sat:[] }   该场景引用了哪些库条目（含空串=库里第一份）
 //     remapState(state, idMap)             // 就地把行引用改写成本机 id
 //     saveConfig(payload) → Promise<item>  // 直通 api.store.saveConfig
-//     flushLib() → Promise                 // 冲刷全局库的防抖写盘（并库后、写配置前必须等它）
+//     flushLib() → Promise<boolean>        // 并库成功落盘后才能写配置
 //     onImported({ last, plan })           // 落盘后：刷新列表 / 载入末条 / 展开新建的文件夹
 //   }
 import { ref, reactive, computed, watch } from 'vue'
@@ -264,23 +264,29 @@ async function doImport() {
   if (!api) { imp.err = '导入需在桌面客户端中运行'; return }
   imp.busy = true
   try {
-    const idMap = adoptLib(plan, props.ctx)                      // ① 并库（就地 push 进各库数组）
+    // 失败后重试同一份计划，沿用已并入内存的库条目和已经写入的配置，避免重复创建。
+    const idMap = plan.idMap ||= adoptLib(plan, props.ctx)
     // 库先落盘，再写配置：新配置的行引用指向的正是这批条目，反了顺序则中途关窗后引用解析不到，
     // 会静默回退到本机库里第一份配置——算出一组看着合理其实是别人参数的数（见 lbShare.js 文件头）
-    if (props.ctx.flushLib) await props.ctx.flushLib()
+    if (props.ctx.flushLib && !(await props.ctx.flushLib())) throw new Error('资源库保存失败')
     const fid = new Map()                                        // ② 文件夹 find-or-create（plan.folders 已是根→叶序）
     for (const f of plan.folders) {
       if (f.id) { fid.set(f.key, f.id); continue }
       const parent = f.parentKey ? (fid.get(f.parentKey) || null) : null
       const it = await props.ctx.saveConfig({ type: 'folder', name: f.name, parentId: parent, orbitType: props.ctx.mod })
-      fid.set(f.key, (it && it.id) || null)
+      if (!it?.id) throw new Error(it?.locked ? '软件未激活' : '文件夹保存失败')
+      f.id = it.id
+      fid.set(f.key, it.id)
     }
     let last = null                                              // ③ 配置：行引用按 idMap 改写后存为新配置
     for (const c of plan.configs) {
+      if (c.savedId) continue
       const state = stateInKm(JSON.parse(JSON.stringify(c.config.state)))
       if (props.ctx.remapState) props.ctx.remapState(state, idMap)
       const it = await props.ctx.saveConfig({ name: c.finalName, state, parentId: (c.folderKey ? fid.get(c.folderKey) : null) || null })
-      if (it) last = { id: it.id, state }
+      if (!it?.id) throw new Error(it?.locked ? '软件未激活' : '配置保存失败')
+      c.savedId = it.id
+      last = { id: it.id, state }
     }
     if (imp.msgId) {                                             // ④ 从收件箱移除已接收的那条
       try { await api.share.remove(props.deviceId, imp.msgId) } catch (e) { /* 清理失败无妨 */ }

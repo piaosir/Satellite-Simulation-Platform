@@ -3,24 +3,40 @@
 // 「空库」，紧接着的写再拿空库整份覆盖 —— 旧数据就永久没了（盘上的 .gxt 还在，索引没了）。
 const fs = require('fs')
 
-// 先写满 .tmp，保留上一份 .bak，再 rename 覆盖（Windows MoveFileEx 覆盖）。
-// 崩溃/断电至多丢「本次未落盘的改动」，不会留下被截断的主文件。
-function writeJsonAtomic(f, val, space) {
+// 预算库要求临时文件刷盘再替换。若本次读的是备份，主文件已不可信，不能再拿来轮换备份。
+function writeJsonAtomic(f, val, space, { flush = false, fromBackup = false } = {}) {
   const tmp = f + '.tmp'
-  fs.writeFileSync(tmp, JSON.stringify(val, null, space))
-  try { if (fs.existsSync(f)) fs.copyFileSync(f, f + '.bak') } catch { /* 备份尽力而为 */ }
-  fs.renameSync(tmp, f)
+  const content = JSON.stringify(val, null, space)
+  try {
+    fs.writeFileSync(tmp, content, { flush })
+    if (!fromBackup && fs.existsSync(f)) {
+      // 备份也先暂存，避免磁盘空间不足时 copyFileSync 截断现有 .bak。
+      const bak = f + '.bak'
+      try {
+        fs.copyFileSync(f, bak + '.tmp')
+        fs.renameSync(bak + '.tmp', bak)
+      } catch {
+        try { fs.unlinkSync(bak + '.tmp') } catch { /* 备份尽力而为 */ }
+      }
+    }
+    fs.renameSync(tmp, f)
+  } catch (e) {
+    try { fs.unlinkSync(tmp) } catch { /* 保留原始异常 */ }
+    throw e
+  }
 }
 
-// 读 JSON：主文件读不出就退到 .bak。返回 { value, corrupt }——
-// corrupt=true 专指「文件在、两份都解析不出」，与「本来就没有这个文件」是两回事：
-// 前者绝不能当空库用，调用方据此拒写，别让下一次写把坏文件整份覆盖掉。
-function readJsonSafe(f, def) {
+// 仅两份都不存在才是全新库。任一份损坏且另一份也不可用，都要让调用方拒绝覆盖。
+function readJsonSafe(f, def, validate) {
   let corrupt = false
-  try { return { value: JSON.parse(fs.readFileSync(f, 'utf8')), corrupt: false } }
-  catch (e) { corrupt = !(e && e.code === 'ENOENT') }
-  try { return { value: JSON.parse(fs.readFileSync(f + '.bak', 'utf8')), corrupt: false } }
-  catch { return { value: def, corrupt } }
+  for (const source of [f, f + '.bak']) {
+    try {
+      const value = JSON.parse(fs.readFileSync(source, 'utf8'))
+      if (!validate || validate(value)) return { value, corrupt: false, fromBackup: source !== f }
+      corrupt = true
+    } catch (e) { if (e?.code !== 'ENOENT') corrupt = true }
+  }
+  return { value: def, corrupt, missing: !corrupt }
 }
 
 module.exports = { writeJsonAtomic, readJsonSafe }

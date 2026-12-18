@@ -22,6 +22,8 @@ import ConfigTreeMenu from '../components/ConfigTreeMenu.vue'
 import { useConfigTree } from '../shared/useConfigTree.js'
 import { useLbFilePanels } from '../shared/useLbFilePanels.js'
 import { useConfigAutosave } from '../shared/useConfigAutosave.js'
+import { useLbLibraryAutosave } from '../shared/useLbLibraryAutosave.js'
+import { useLbApi } from '../shared/lbStorage.js'
 import { useConfigVersions } from '../shared/useConfigVersions.js'
 import LbVersionsDialog from '../components/LbVersionsDialog.vue'
 import LbShareDialog from '../components/LbShareDialog.vue'
@@ -94,13 +96,13 @@ import { useNotice } from '../shared/useNotice.js'
 import { reportError, reportPartial } from '../shared/reportError.js'
 import { LIB_WINDOWS, libCopyTargets, copyLibEntry, externalLibEntries } from '../shared/lbShare.js'
 
-const api = typeof window !== 'undefined' ? window.api : null
+const LIB_NS = 'e2e'
+const api = useLbApi(typeof window !== 'undefined' ? window.api : null, LIB_NS)
 const { zoom, cssScale, stepZoom } = useE2eZoom(api?.e2e?.setZoomFactor)
 // 通知条（shared/useNotice.js）：toast＝普通回执，toastFile＝导出回执（附「打开 · 在文件夹中显示」），toastError＝常驻错误；
 // 调用即把本窗登记为 reportError 的出口。必须先于下面的 useConfigTree（它要拿 toast）——const 不像函数声明那样提升。
 const N = useNotice()
 const { toast, toastFile, toastError } = N
-const LIB_NS = 'e2e'
 const ORBIT = 'E2E'
 
 // 左侧文件区：配置列表、资源库可同时显示，各自独立收起。
@@ -178,7 +180,7 @@ function refCount(kind, id) {
 function removeEsConfig(c) { removeLibEntry(esConfigs, c, 'es') }
 function removeSatConfig(c) { removeLibEntry(satConfigs, c, 'sat') }
 
-let _libLoaded = false, _libT = null
+let _libLoaded = false
 function serializeLibrary() {
   return JSON.parse(JSON.stringify({
     es: esConfigs.map((c) => ({ id: c.id, name: c.name, nameAuto: !!c.nameAuto, form: c.form })),
@@ -187,17 +189,7 @@ function serializeLibrary() {
     seq: { es: _esSeq, sat: _satSeq }
   }))
 }
-function scheduleLibSave() {
-  if (!_libLoaded || !api) return
-  clearTimeout(_libT)
-  _libT = setTimeout(() => { api.store.saveLibrary(LIB_NS, serializeLibrary()).catch((e) => reportError('资源库保存失败', e)) }, 500)   // 写盘失败常驻通知条
-}
-// 关窗前冲刷挂起的那次防抖写盘：库改动不入场景指纹，guardedLeave 拦不住它，改完 0.5 秒内关窗就丢
-async function flushLibSave() {
-  if (!_libLoaded || !api) return
-  clearTimeout(_libT)
-  try { await api.store.saveLibrary(LIB_NS, serializeLibrary()) } catch (e) { reportError('资源库保存失败', e) }   // 关窗途中失败不阻断，但要报出来
-}
+function scheduleLibSave() { if (_libLoaded) librarySave.touch() }
 function applyLibrary(lib) {
   if (!lib) return
   if (Array.isArray(lib.es) && lib.es.length) esConfigs.splice(0, esConfigs.length, ...lib.es.map((c, i) => ({ id: c.id || ('esb' + (i + 1)), name: c.name || '', nameAuto: adoptAutoFlag('es', c), form: { ...defaultsFor(ES_FIELDS), ...c.form } })))
@@ -1415,7 +1407,7 @@ const STATE_KEY = 'e2e/last'
 const cfgTree = useConfigTree({
   ns: 'e2e', orbitType: ORBIT, api, storageKey: 'e2e/expandedFolders',
   toast, blankState, serializeState, applyState, setBaseline, guardedLeave, askConfirm, defaultCfgName,
-  autosave: true, onNameAuto: (id) => { if (id === activeId.value) autosave.flush() }
+  autosave: true, prepareCopy: () => autosave.flush(), onNameAuto: (id) => { if (id === activeId.value) autosave.flush() }
 })
 const {
   configs, activeId, focusId, expandedFolders, editing, cfgClip, ctxMenu,
@@ -1426,12 +1418,14 @@ const {
   copyItem, cutItem, pasteConfig, ctxItem, ctxIsFolder, openCtx, closeCtx, ctxDo, onCfgKey
 } = cfgTree
 const autosave = useConfigAutosave({
-  ns: 'e2e', api, activeId, itemById: cfgTree.itemById, serialize: serializeState, fingerprint: fingerprintOf,
+  ns: LIB_NS, api, activeId, itemById: cfgTree.itemById, serialize: serializeState, fingerprint: fingerprintOf,
+  prepare: async () => { await nextTick(); await flushSites() },
   autoName: defaultCfgName, uniqueName: uniqueCfgName, summarize: (st) => ({ label: cfgLabelOf(st) }), toast
 })
-const { error: saveError } = autosave
+const librarySave = useLbLibraryAutosave({ api, ns: LIB_NS, serialize: serializeLibrary, autosave, toast })
+const { saveError, flush: flushLibSave, flushAll } = librarySave
 let stopAutosaveListen = null
-onBeforeUnmount(() => { if (stopAutosaveListen) stopAutosaveListen(); autosave.dispose() })
+onBeforeUnmount(() => { if (stopAutosaveListen) stopAutosaveListen(); autosave.dispose(); librarySave.dispose() })
 const { verDlg, openVersions, restoreVersion, duplicateVersion } = useConfigVersions({
   ns: 'e2e', api, tree: cfgTree, autosave, applyState, summarize: (st) => ({ label: cfgLabelOf(st) }), fingerprint: fingerprintOf, toast
 })
@@ -1535,7 +1529,7 @@ function blankState() { _blankSt = serializeChainsState([defaultChain()], 'manua
 
 // 离开当前配置（切换 / 新建 / 副本）前：把没落盘的改动写进去；写不进去（盘满 / 文件被占用 / 未激活）才问一句
 async function guardedLeave() {
-  if (await autosave.flush()) return true
+  if (await flushAll()) return true
   return await askConfirm(`「${activeName()}」的改动未能写入磁盘（${saveError.value}）。仍要离开？`)
 }
 
@@ -1562,8 +1556,9 @@ const shareConfigured = ref(false)
 const shareOpen = ref(false)
 const shareRef = ref(null)
 async function openShareDlg() {
-  if (!(await autosave.flush())) return
+  if (!(await flushAll())) return false
   shareOpen.value = true
+  return true
 }
 const shareCtx = {
   mod: ORBIT,
@@ -1573,8 +1568,8 @@ const shareCtx = {
   saveConfig: (payload) => api.store.saveConfig(LIB_NS, payload),
   flushLib: flushLibSave,
   onImported: async ({ last, plan, idMap }) => {
-    if (last && !(await autosave.flush())) return
     await loadConfigs()
+    if (last && !(await autosave.flush())) return   // 新配置已入库，原配置写失败时保留工作区
     if (last) {
       activeId.value = last.id
       applyState(last.state)
@@ -1604,8 +1599,7 @@ async function onWinDrop(e) {
   if (ext !== 'lbcfg' && ext !== 'json') { toast('不支持的文件类型：' + (ext ? '.' + ext : f.name)); return }
   let text
   try { text = await f.text() } catch (err) { reportError('读取拖入的文件', err); return }
-  await openShareDlg()
-  if (!shareOpen.value) return
+  if (!(await openShareDlg())) return
   await nextTick()
   shareRef.value?.importText(text, f.name)
 }
@@ -1930,9 +1924,8 @@ onMounted(async () => {
   try { appVersion.value = (api && await api.app.version()) || '' } catch (e) { appVersion.value = '' }
   try { cities.value = (api && await api.linkBudget.cities()) || [] } catch (e) { cities.value = [] }
   try { basebandOpts.value = (api && await api.linkBudget.baseband()) || {} } catch (e) { basebandOpts.value = {} }
-  try { const lib = api && await api.store.getLibrary(LIB_NS); if (lib) applyLibrary(lib) } catch (e) { reportError('读取资源库失败', e) }   // 保持默认库，但得让人知道
+  await librarySave.load(applyLibrary)
   _libLoaded = true
-  scheduleLibSave()
   await loadConfigs()
   // 打开上次那份配置；它没了就开树上第一份，一份都没有就新建一份空白配置（工作区恒对应一份配置；
   // 新建的空白配置在 applyState 里按站址取一遍降雨率 / 海拔，存盘场景一律存盘值优先）。
@@ -1958,14 +1951,13 @@ onMounted(async () => {
   try { shareConfigured.value = !!(api && await api.share.configured()) } catch (e) { shareConfigured.value = false }
   for (const row of chains) migrateCarriers(row)   // 老库读进来之后再迁一次（体制引用 → 节点上那份）
   syncChainNames()
-  // 关窗：把场景与资源库挂起的写盘冲掉即放行（观感上秒关）；只有场景写不进磁盘时才问一句
+  // 等场景与资源库都写完，再放行关窗。
   api?.e2e?.onCloseRequested?.(async () => {
-    const ok = await autosave.flush()
-    await flushLibSave()
+    const ok = await flushAll()
     if (!ok && !(await askConfirm(`「${activeName()}」的改动未能写入磁盘（${saveError.value}）。仍要关闭窗口？`))) return
     api.e2e.confirmClose()
   })
-  stopAutosaveListen = autosave.listen()   // 窗口失焦 / 页面隐藏 / 刷新前立即写盘
+  stopAutosaveListen = autosave.listen(window, document, flushAll)   // 窗口失焦 / 页面隐藏 / 刷新前立即写盘
   window.addEventListener('keydown', onGlobalKey)
   window.addEventListener('focus', reloadSatTree)
   window.addEventListener('focus', mergeLibFromDisk)   // 单例窗口：切回本窗口即并入别的窗口复制来的库条目
@@ -1985,7 +1977,7 @@ onMounted(async () => {
       @delete="onDeleteItem" @expand-all="expandAll" @collapse-all="collapseAll" @hide="showConfigs = false"
     />
     <!-- 历史版本（自动保存的后悔药）：还原 / 用那一版另建副本 -->
-    <LbVersionsDialog v-model:open="verDlg.open" ns="e2e" :cfg-id="verDlg.id" :cfg-name="verDlg.name" @restore="restoreVersion" @duplicate="duplicateVersion" />
+    <LbVersionsDialog :store="api?.store" v-model:open="verDlg.open" ns="e2e" :cfg-id="verDlg.id" :cfg-name="verDlg.name" @restore="restoreVersion" @duplicate="duplicateVersion" />
     <div class="lbr">
       <div class="e2-tools">
         <div class="lbr-g">
@@ -1995,7 +1987,7 @@ onMounted(async () => {
             <!-- 配置自动保存（无「保存」按钮）：这里是它的后悔药；写盘失败时旁边多出一枚告警，单击即重试 -->
             <button class="lbr-big" :disabled="!api || !activeId" title="历史版本：自动留存于打开时、编辑中每 10 分钟、还原前" @click="openVersions(activeId)"><Icon name="history" :size="16" />历史版本</button>
             <button class="lbr-big" :disabled="!api" title="分享 / 导入：配置（可多选）+ 资源库条目（可多选）——分享码 / 文件 / 发给用户ID" @click="openShareDlg"><Icon name="external-link" :size="16" />分享</button>
-            <button v-if="saveError" class="lbr-big lbx-savefail" :title="'配置未能写入磁盘：' + saveError + '。单击重试'" @click="autosave.flush()"><Icon name="alert-triangle" :size="16" />未写入</button>
+            <button v-if="saveError" class="lbr-big lbx-savefail" :title="'配置未能写入磁盘：' + saveError + '。单击重试'" @click="flushAll()"><Icon name="alert-triangle" :size="16" />未写入</button>
             <button class="lbr-big" :class="{ spin: refreshing }" :disabled="!api" title="刷新最新设置（城市库 / 载波信号选项）" @click="refreshLatest">
               <Icon name="refresh-cw" :size="16" />
               刷新

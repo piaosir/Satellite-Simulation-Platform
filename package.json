@@ -1,6 +1,6 @@
 {
   "name": "satellite-sim-platform",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "description": "卫星仿真平台 — 桌面端卫星链路预算与可视化（Electron + Vue3 + SQLite）",
   "author": "",
   "license": "MIT",
@@ -169,6 +169,8 @@
     "packages/core/test/configStore.test.mjs",
     "packages/core/test/configTree.test.mjs",
     "packages/core/test/configAutosave.test.mjs",
+    "packages/core/test/lbAutosave.test.mjs",
+    "packages/core/test/lbStorage.test.mjs",
     "packages/core/test/lbLibraryRefs.test.mjs",
     "packages/core/test/uiDict.test.mjs",
     "packages/core/test/shellUiCtx.test.mjs",

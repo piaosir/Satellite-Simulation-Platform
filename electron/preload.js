@@ -429,9 +429,9 @@ contextBridge.exposeInMainWorld('api', {
     deleteHistory: (id) => ipcRenderer.invoke('store:history:delete', id),
     clearHistory: () => ipcRenderer.invoke('store:history:clear'),
     // 配置库：首参一律是工作台命名空间 ns（geo/ngso/regen/e2e/rain），各窗只读写自己那份
-    listConfigs: (ns) => ipcRenderer.invoke('store:config:list', ns),
+    listConfigs: (ns, options) => ipcRenderer.invoke('store:config:list', ns, options),
     listAllConfigs: () => ipcRenderer.invoke('store:config:listAll'),
-    saveConfig: (ns, cfg) => ipcRenderer.invoke('store:config:save', { ns, cfg }),
+    saveConfig: (ns, cfg, options) => ipcRenderer.invoke('store:config:save', { ns, cfg, options }),
     // 自动保存：只更新已有配置（查无此项回 { gone:true }，不新建）；patch = { state, name?, nameAuto? }，调用方须给纯数据
     updateConfigState: (ns, id, patch) => ipcRenderer.invoke('store:config:updateState', { ns, id, ...(patch || {}) }),
     listVersions: (ns, id) => ipcRenderer.invoke('store:versions:list', { ns, id }),
@@ -445,8 +445,8 @@ contextBridge.exposeInMainWorld('api', {
     getSettings: () => ipcRenderer.invoke('store:settings:get'),
     setSettings: (s) => ipcRenderer.invoke('store:settings:set', s),
     // 链路预算全局资源库（地球站/卫星/载波），按体制命名空间 geo/ngso/regen 整读整写
-    getLibrary: (ns) => ipcRenderer.invoke('store:library:get', ns),
-    saveLibrary: (ns, data) => ipcRenderer.invoke('store:library:save', { ns, data })
+    getLibrary: (ns, options) => ipcRenderer.invoke('store:library:get', ns, options),
+    saveLibrary: (ns, data, options) => ipcRenderer.invoke('store:library:save', { ns, data, options })
   },
   report: {
     export: (payload) => ipcRenderer.invoke('report:export', payload),

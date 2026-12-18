@@ -395,7 +395,7 @@ export function chainInfoRate(row) {
 // 本窗口的节点上挂着两个【嵌套对象】——链首/跳起点的 carrier（那份体制）与卫星节点的 ov
 // （行内覆盖）。只剥一层 _id 的浅拷会把嵌套那层原样带出去，而那层是 Vue 的响应式 Proxy：
 // 它过不了 IPC 的结构化克隆（DataCloneError: could not be cloned），saveConfig 当场抛。
-// 三窗的行是纯扁平的（一层全是字符串），故只有本窗口会踩这个坑。
+// 其余三窗的站址、方向图等嵌套字段由 shared/lbConfigRow.js 处理。
 const stripId = (o) => { const r = {}; for (const k of Object.keys(o)) if (k !== '_id') r[k] = o[k]; return r }
 export function serializeChainsState(chains, geoMode, slaParams) {
   const st = {

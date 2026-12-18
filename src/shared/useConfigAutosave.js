@@ -50,6 +50,7 @@ export function useConfigAutosave(o) {
     activeId,                         // ref：工作区对应的配置 id
     itemById,                         // (id) => 配置列表里那一项（写盘后就地更新）
     serialize,                        // () => 场景纯数据（各窗 serializeState；必须能过结构化克隆）
+    prepare,                          // 可选：等仍在回填的输入就绪，避免把中间的空值存进配置
     fingerprint = stableStringify,    // (state) => string：只认场景内容（各窗 fingerprintOf）
     autoName = () => '',              // () => 随内容的名字（nameAuto 的配置用；各窗 defaultCfgName）
     uniqueName = (n) => n,            // (base, selfId) => 在本窗配置里去重后的名字
@@ -61,6 +62,7 @@ export function useConfigAutosave(o) {
 
   const error = ref('')               // 非空 = 最近一次写盘失败（功能区据此出告警）
   let gen = 0                         // 每次换配置 +1
+  let revision = 0                    // 同一配置在留档 / 写盘期间可能还有编辑或站址回填
   let savedFp = null                  // 已落盘内容的指纹；null = 没挂着配置
   let opened = null                   // { id, state, fp, kept }：打开时那份（第一次真写盘前留档）
   let versionedAt = 0                 // 本配置上一次留档的时刻
@@ -77,6 +79,7 @@ export function useConfigAutosave(o) {
   // 场景变了：约 1 s 后写；从第一笔没落盘的改动起算最迟 maxWaitMs
   function touch() {
     if (disposed || savedFp == null || !activeId.value) return
+    revision++
     const now = timers.now()
     if (!dirtySince) dirtySince = now
     schedule(Math.min(delayMs, dirtySince + maxWaitMs - now))
@@ -119,7 +122,21 @@ export function useConfigAutosave(o) {
 
   // 序列化 / 指纹若抛错（场景里混进了过不了克隆的对象之类），按写盘失败处理：告警 + 退避重试，不让调用方（切换 / 关窗）跟着抛
   async function run() {
-    try { return await runOnce() } catch (e) {
+    const g = gen
+    try {
+      // 切换配置会清掉防抖计时器，关窗则直接销毁工作区。放行前把等待 IPC
+      // 期间收到的改动一并写完。仍走指纹比较，内容相同不重复写。
+      let rev
+      do {
+        rev = revision
+        if (prepare && !disposed && savedFp != null) {
+          await prepare()
+          if (g !== gen) return true
+        }
+        if (!(await runOnce())) return false
+      } while (!disposed && g === gen && rev !== revision)
+      return true
+    } catch (e) {
       const first = !error.value
       error.value = errText(e)
       if (first) toast('配置未能写入磁盘：' + error.value)
@@ -132,9 +149,9 @@ export function useConfigAutosave(o) {
     clear()
     if (disposed) return true
     const id = activeId.value
-    if (!id || savedFp == null || !api || !api.store || !api.store.updateConfigState) { dirtySince = 0; return true }
+    if (!id || savedFp == null || !api) { dirtySince = 0; return true }
     const it = itemById(id)
-    if (!it) { dirtySince = 0; return true }
+    if (!it) throw new Error('当前配置不在配置列表中')
     const g = gen
     const state = serialize()
     const fp = fingerprint(state)
@@ -186,11 +203,11 @@ export function useConfigAutosave(o) {
     if (savedFp == null || !activeId.value) return false
     return fingerprint(serialize()) !== savedFp
   }
-  // 窗口失焦 / 页面隐藏 / 卸载前立即写（关机、更新安装绕过关窗守卫时，最多丢不到 1 s 的改动）
-  function listen(win = typeof window !== 'undefined' ? window : null, doc = typeof document !== 'undefined' ? document : null) {
+  // 失焦 / 页面隐藏时同时冲刷配置和资源库。正常关闭仍由窗口守卫等写盘完成。
+  function listen(win = typeof window !== 'undefined' ? window : null, doc = typeof document !== 'undefined' ? document : null, save = flush) {
     if (!win || !doc) return () => {}
-    const onBlur = () => { flush() }
-    const onVis = () => { if (doc.visibilityState === 'hidden') flush() }
+    const onBlur = () => { save() }
+    const onVis = () => { if (doc.visibilityState === 'hidden') save() }
     win.addEventListener('blur', onBlur)
     win.addEventListener('beforeunload', onBlur)
     doc.addEventListener('visibilitychange', onVis)

@@ -9,6 +9,7 @@ import { reportInputParams } from '../shared/lbReport.js'
 import { FIELD_GROUPS, SAT_FIELDS, CARRIER_FIELDS, TX_FIELDS, RX_FIELDS, ISL_FIELDS, LASER_FIELDS, ES_FIELDS, ES_COMMON_FIELDS, ES_TX_FIELDS, ES_RX_FIELDS, defaultsFor, withFieldDefaults, buildRegenParams, buildRegenDownlinkParams, buildRegenIslParams, buildRegenLaserParams, eirpToPowerW } from './regenParams.js'
 import { hopSideOf, regenHopGeometry, regenHopDelay, regenDigestParams } from './regenModeScope.js'   // 上/下行单跳时延口径 · 报告输入清单按模块取字段
 import { stableStringify } from '../shared/configDirty.js'
+import { snapshotBudgetRow } from '../shared/lbConfigRow.js'
 import { pf, numStrict } from '../shared/num.js'   // 全角容错 parseFloat：手填圆轨道高度/倾角（经 sat 面板，不过 StationGrid 归一）也能吃全角数字
 import { s8LinkParams } from '../shared/s8Params.js'   // ITU-R P.618-14 §8 统计口径参数组装 + 适用性门控
 import { migrateLegacyEs } from '../shared/esMigrate.js'
@@ -34,6 +35,8 @@ import ConfigTreeMenu from '../components/ConfigTreeMenu.vue'
 import { useConfigTree } from '../shared/useConfigTree.js'
 import { useLbFilePanels } from '../shared/useLbFilePanels.js'
 import { useConfigAutosave } from '../shared/useConfigAutosave.js'
+import { useLbLibraryAutosave } from '../shared/useLbLibraryAutosave.js'
+import { useLbApi } from '../shared/lbStorage.js'
 import { useConfigVersions } from '../shared/useConfigVersions.js'
 import LbVersionsDialog from '../components/LbVersionsDialog.vue'
 import LbSection from '../components/LbSection.vue'
@@ -78,7 +81,8 @@ import { validateRows } from '../shared/lbValidate.js'   // D6：计算前数值
 import { useNotice } from '../shared/useNotice.js'
 import { reportError, reportPartial } from '../shared/reportError.js'
 
-const api = typeof window !== 'undefined' ? window.api : null
+const LIB_NS = 'regen'
+const api = useLbApi(typeof window !== 'undefined' ? window.api : null, LIB_NS)
 // 通知条（shared/useNotice.js）：toast＝普通回执，toastFile＝导出回执（附「打开 · 在文件夹中显示」），toastError＝常驻错误；
 // 调用即把本窗登记为 reportError 的出口。必须先于下面的 useConfigTree（它要拿 toast）——const 不像函数声明那样提升。
 const N = useNotice()
@@ -92,7 +96,7 @@ const { toast, toastFile, toastError } = N
 const cfgTree = useConfigTree({
   ns: 'regen', orbitType: 'REGEN', api, storageKey: 'regen/expandedFolders',
   toast, blankState, serializeState, applyState, setBaseline, guardedLeave, askConfirm, defaultCfgName,
-  autosave: true, onNameAuto: (id) => { if (id === activeId.value) autosave.flush() }
+  autosave: true, prepareCopy: () => autosave.flush(), onNameAuto: (id) => { if (id === activeId.value) autosave.flush() }
 })
 const {
   configs, activeId, focusId, expandedFolders, editing, cfgClip, ctxMenu,
@@ -103,12 +107,14 @@ const {
   copyItem, cutItem, pasteConfig, ctxItem, ctxIsFolder, openCtx, closeCtx, ctxDo, onCfgKey
 } = cfgTree
 const autosave = useConfigAutosave({
-  ns: 'regen', api, activeId, itemById: cfgTree.itemById, serialize: serializeState, fingerprint: fingerprintOf,
+  ns: LIB_NS, api, activeId, itemById: cfgTree.itemById, serialize: serializeState, fingerprint: fingerprintOf,
+  prepare: prepareGeoSave,
   autoName: defaultCfgName, uniqueName: uniqueCfgName, summarize: (st) => ({ label: cfgLabelOf(st) }), toast
 })
-const { error: saveError } = autosave
+const librarySave = useLbLibraryAutosave({ api, ns: LIB_NS, serialize: serializeLibrary, autosave, toast })
+const { saveError, flush: flushLibSave, flushAll } = librarySave
 let stopAutosaveListen = null
-onBeforeUnmount(() => { if (stopAutosaveListen) stopAutosaveListen(); autosave.dispose() })
+onBeforeUnmount(() => { if (stopAutosaveListen) stopAutosaveListen(); autosave.dispose(); librarySave.dispose() })
 const { verDlg, openVersions, restoreVersion, duplicateVersion } = useConfigVersions({
   ns: 'regen', api, tree: cfgTree, autosave, applyState, summarize: (st) => ({ label: cfgLabelOf(st) }), fingerprint: fingerprintOf, toast
 })
@@ -358,7 +364,6 @@ function removeEsConfig(cfg) { removeLibEntry(esConfigs, cfg, 'es') }
 // ============ 全局资源库（v1.4 工作台重构）============
 // 地球站/卫星/载波三库脱离场景配置，全局持久化到 userData/library.json（命名空间 'regen'，三体制各自独立）。
 // 场景（命名配置）只存四种模式的链路行（站址/链路量 + 各列引用的库条目 id）+ 计算策略；改库条目影响所有引用它的场景。
-const LIB_NS = 'regen'
 
 // —— 库条目删除守卫：被四种模式的链路行 / 已保存场景引用时先提示引用数 ——
 function refCount(kind, id) {
@@ -410,7 +415,6 @@ function normNgsoSat(ns, legacyFolder) {
 
 // —— 库的载入 / 自动保存（userData/library.json，防抖整写；seq 计数器随库持久化防删后撞号）——
 let _libLoaded = false
-let _libT = null
 function serializeLibrary() {
   return JSON.parse(JSON.stringify({
     es: esConfigs.map((c) => ({ id: c.id, name: c.name, nameAuto: !!c.nameAuto, form: c.form })),
@@ -419,21 +423,7 @@ function serializeLibrary() {
     seq: { es: _esSeq, bb: _bbSeq, sat: _satSeq }
   }))
 }
-const libSaveFailed = (e) => reportError('资源库保存失败', e)   // 写盘失败常驻通知条（不随 4 s 回执消失）
-function scheduleLibSave() {
-  if (!_libLoaded || !api) return
-  clearTimeout(_libT)
-  _libT = setTimeout(() => { api.store.saveLibrary(LIB_NS, serializeLibrary()).catch(libSaveFailed) }, 500)
-}
-// 冲刷挂起的那次防抖写盘。两处必须用：① 关窗——库改动不入场景指纹（见 fingerprintOf），guardedLeave
-// 拦不住它，改完 0.5 秒内关窗就丢；② 导入并库后——configs.json 里的新配置引用的正是这批条目，
-// 反了顺序则中途关窗后引用解析不到，会静默回退到库里第一份配置。
-async function flushLibSave() {
-  if (!_libLoaded || !api) return
-  await nextTick()   // 让 watch 里的 syncAutoNames 先跑完，落盘的名字与屏幕上的一致
-  clearTimeout(_libT); _libT = null
-  try { await api.store.saveLibrary(LIB_NS, serializeLibrary()) } catch (e) { libSaveFailed(e) }
-}
+function scheduleLibSave() { if (_libLoaded) librarySave.touch() }
 // 干扰(地球站→卫星) 归属调整的一次性迁移：干扰八项从地球站库迁回「卫星群」（与 GSO/NGSO 一致）。
 // 就着旧库 es[0].form 里被移走的「孤儿键」搬运到各卫星条目，保留用户自定义值（须在按新字段集补默认值之前跑；
 // 已迁移过的库因目标键非空而幂等跳过）。
@@ -1496,7 +1486,7 @@ function applyIslRangeFill({ rangeKm, scope }) {
 // slantSig 只活在本次会话（不入场景）：载入场景时各行是新 _id、签名尚未记过 ⇒ 只登记不改写，
 // 绝不覆盖存档里的值。上下两张表一起刷，切子链路模式不用再来一遍。
 const slantSig = {}   // { 行_id: { 斜距列名: '纬度|海拔|仰角|轨道高度' } }
-function refreshSlant() {
+function refreshSlant(prime = false) {
   if (!geoManual.value) return
   for (const [rows, side] of [[txStations, MANUAL_TX], [rxStations, MANUAL_RX]]) {
     for (const r of rows) {
@@ -1505,6 +1495,7 @@ function refreshSlant() {
       const sig = `${r[side.latKey]}|${r[side.staAltKey]}|${r[side.eKey]}|${h || ''}`
       const changed = rec[side.dKey] !== undefined && rec[side.dKey] !== sig
       rec[side.dKey] = sig
+      if (prime) continue
       const empty = String(r[side.dKey] == null ? '' : r[side.dKey]).trim() === ''
       if (!(changed || empty) || !(h > 0)) continue
       const d = rowSlant(r, side, h)
@@ -1517,6 +1508,12 @@ function refreshSlant() {
 }
 let _slantT = null
 function scheduleSlant() { clearTimeout(_slantT); _slantT = setTimeout(refreshSlant, 300) }
+onBeforeUnmount(() => clearTimeout(_slantT))
+async function prepareGeoSave() {
+  await waitForStationGeo([...txStations, ...rxStations])
+  clearTimeout(_slantT)
+  if (satConfigs.length) refreshSlant()
+}
 // 只盯推荐值的【输入】（几何模式 / 各行所选卫星与其轨道高度 / 各行站址与仰角）——盯回填值本身会自激
 watch(() => [geoMode.value, satScope.value, satId.value,
   [[txStations, MANUAL_TX], [rxStations, MANUAL_RX]].map(([rows, s]) => rows.map((r) =>
@@ -2195,7 +2192,7 @@ async function onWinDrop(e) {
   if (ext !== 'lbcfg' && ext !== 'json') { toast('不支持的文件类型：' + (ext ? '.' + ext : (f.name || ''))); return }
   let text = ''
   try { text = await f.text() } catch (err) { reportError('读取拖入的文件', err); return }
-  await openShareDlg()
+  if (!(await openShareDlg())) return
   await nextTick()
   if (shareRef.value) shareRef.value.importText(text, f.name)
 }
@@ -2400,11 +2397,6 @@ async function importChains(chains, newConfig) {
 // localStorage 只记「上次打开的是哪一份」（{ activeId }）；v1.5.0 及以前这里存的是整份场景，载入时迁移一次（见 onMounted）。
 const STATE_KEY = 'regen/last'
 
-// _ 前缀键（行内部 id / 表格「＋增加」按全字段建行带出的计算列空键）一律剥离，不入场景
-// ★ row.sla 是嵌套对象：从响应式行上浅拷出来的是 Vue 的 Proxy，结构化克隆过不了 ——
-// saveConfig 走 IPC 当场抛「保存失败」。applyRowSla 内部 normRowSla 现造纯对象，顺手落平。
-// row.cap（容量汇总的列入 / 载波数）同理：applyRowCap 现造纯对象
-const stripRow = (r) => { const o = {}; for (const k of Object.keys(r)) if (['_geoAuto', '_siteAltitude', '_rxSiteAltitude', '_grdOrigin'].includes(k) || !k.startsWith('_')) o[k] = r[k]; if (o.sla) applyRowSla(o, o.sla); if (o.cap) applyRowCap(o, o.cap); return o }
 function serializeState() {
   // v3 场景 = 装了哪些模块（有序）+ 各模块的链路行（站址/链路量 + 各列引用的库条目 id）+ 模式/时窗等计算策略。
   // 三库是全局资产（userData/library.json），不再随场景存副本。没装的模块那张表就是空的。
@@ -2412,16 +2404,16 @@ function serializeState() {
     orbitType: 'REGEN', v: 3, altitudeUnit: 'km',
     linkMode: linkMode.value,
     modules: [...modules.value],
-    tx: txStations.map(stripRow),
-    rx: rxStations.map(stripRow),
-    isl: islLinks.map(stripRow),
-    laser: laserLinks.map(stripRow),
+    tx: txStations.map(snapshotBudgetRow),
+    rx: rxStations.map(snapshotBudgetRow),
+    isl: islLinks.map(snapshotBudgetRow),
+    laser: laserLinks.map(snapshotBudgetRow),
     satScope: satScope.value,   // 卫星参数归属：'link' 链路级（各行 satelliteId）/ 'config' 配置级（satId）
     satId: satId.value,
     geoMode: geoMode.value,
     geoHorizonHours: geoHorizonHours.value,
     ...geoT0State(geoT0Mode.value, geoT0ISO.value),   // 搜索起点：缺省（时间轴）不写，老场景载入再存逐字不变
-    // SLA：采用值/勾选随行走（row.sla 由 stripRow 的「非 _ 键全存」自然带上），参数是场景级一份
+    // SLA：采用值/勾选随行走，参数是场景级一份
     slaParams: { ...slaParams },
     capParams: normCapParams(capParams)   // 容量汇总：逐组（模块 × 卫星）的可用带宽与单价
   }
@@ -2561,10 +2553,8 @@ function applyState(st) {
     laserRows = laserRows && laserRows.map(remapLaser)
   }
 
-  // row.sla 逐行深拷（applyRowSla 现造新对象、空的删键）：st 常常就是配置列表里那份 state，
-  // 直接引用会让两处共用同一个 sla 对象，改采用值就地改掉了已保存的那份。
-  // 合并默认：旧配置（G/T 尚在卫星侧时保存）的发信站行缺 G_Ts 一类字段，按默认补齐
-  const mkRow = (fields, r) => { const o = { ...defaultsFor(fields), ...r, _id: 's' + (_sid++) }; applyRowSla(o, r.sla); applyRowCap(o, r.cap); return o }
+  // 旧配置的发信站行可能缺少 G_Ts 等字段，按默认补齐。
+  const mkRow = (fields, r) => ({ ...defaultsFor(fields), ...snapshotBudgetRow(r), _id: 's' + (_sid++) })
   // 激光行只保留当前字段键（清除旧速率/调制/BER 等已删字段的惰性残留）
   const mkLaser = (r) => { const o = { ...defaultsFor(LASER_FIELDS), _id: 's' + (_sid++) }; for (const f of LASER_FIELDS) if (r[f.key] !== undefined) o[f.key] = r[f.key]; applyRowSla(o, r.sla); return o }
   // 装了的模块至少一条行（旧配置缺那张表 → 一条默认行，不留空表；上 / 下行默认行同 addModule 按默认站址写 R0.01% / 海拔）；
@@ -2635,11 +2625,15 @@ function fingerprintOf(s) {
   return stableStringify({ tx: s.tx, rx: s.rx, isl: s.isl, laser: s.laser, satScope: s.satScope || 'link', satId: s.satId || '', geoMode: s.geoMode || 'auto', geoHorizonHours: s.geoHorizonHours, geoT0: geoT0State(s.geoT0Mode, s.geoT0ISO), linkMode: s.linkMode, modules: s.modules, slaParams: s.slaParams, capParams: normCapParams(s.capParams) })
 }
 // 一份配置刚载入工作区：以当前内容为已落盘基线（useConfigTree 在载入 / 新建后调）
-function setBaseline() { autosave.attach() }
+function setBaseline() {
+  // 载入时先登记几何输入，否则首次防抖前改仰角就会把旧斜距当成手填值。
+  if (activeId.value) refreshSlant(true)
+  autosave.attach()
+}
 function isDirty() { return autosave.isDirty() }
 // 离开当前配置（切换 / 新建 / 副本）前：把没落盘的改动写进去；写不进去（盘满 / 文件被占用 / 未激活）才问一句
 async function guardedLeave() {
-  if (await autosave.flush()) return true
+  if (await flushAll()) return true
   return await askConfirm(`「${activeName()}」的改动未能写入磁盘（${saveError.value}）。仍要离开？`)
 }
 const deviceId = ref('')
@@ -2648,7 +2642,11 @@ const shareConfigured = ref(false)
 // 本窗口只提供「体制适配层」：本机有哪些配置与库、场景引用了哪些条目、并库后怎么改写引用。
 const shareOpen = ref(false)
 // 先把没落盘的改动写进去：分享框列的是配置列表里的存档，当前这份要与屏幕一致（结果才能随它带走）
-async function openShareDlg() { await autosave.flush(); shareOpen.value = true }
+async function openShareDlg() {
+  if (!(await flushAll())) return false
+  shareOpen.value = true
+  return true
+}
 const packBase = (c) => ({ id: c.id, name: c.name, nameAuto: !!c.nameAuto, form: c.form })
 // 卫星的 sanitize（shared/lbShare.js 的 shareNgsoSat，与 NGSO 共用）：ngsoSat.folder 是【本机】卫星树取星的节点 id
 // （见 RegenSatPanel 的 tree 下拉），原样发过去只会指到对端另一颗星上，故打包时清空；取星来源随之由 'tree' 改标 'search'
@@ -2721,8 +2719,8 @@ const shareCtx = {
   saveConfig: (payload) => api.store.saveConfig('regen', payload),
   flushLib: flushLibSave,
   onImported: async ({ last, plan, idMap }) => {
-    if (last) await autosave.flush()   // 换到导入的那份之前，当前配置的改动先落盘
     await loadConfigs()
+    if (last && !(await autosave.flush())) return   // 新配置已入库，原配置写失败时保留工作区
     if (last) {
       activeId.value = last.id
       applyState(last.state)
@@ -2913,9 +2911,8 @@ onMounted(async () => {
   // 默认站址的降雨率 / 海拔先于配置载入：装上 / 补出的上下行默认行要按它写 R0.01% / 海拔
   defSite.value = await loadDefaultSiteGeo(api)
   // 全局库先于配置载入（场景行引用靠库解析）；库为空 = 首次运行/升级首启 → 保持默认三库、随后落盘
-  try { const lib = api && await api.store.getLibrary(LIB_NS); if (lib) applyLibrary(lib) } catch (e) { reportError('读取资源库失败', e) }   // 保持默认库，但得让人知道
+  await librarySave.load(applyLibrary)
   _libLoaded = true
-  scheduleLibSave()   // 首启把默认库落盘；已有库则等值覆写无害
   await loadConfigs()
   // 打开上次那份配置；它没了就开树上第一份，一份都没有就新建一份空白配置（工作区恒对应一份配置）。
   // 迁移：v1.5.0 及以前「上次会话」存的是整份场景（含没点保存的改动）——对应的配置还在，就把那份改动接上，
@@ -2929,14 +2926,13 @@ onMounted(async () => {
   try { deviceId.value = (api && await api.app.deviceId()) || '' } catch (e) { deviceId.value = '' }
   try { shareConfigured.value = !!(api && await api.share.configured()) } catch (e) { shareConfigured.value = false }
   groundPreview.refresh()   // 站表实时列首填（默认站址取值已就位：站址留空的行也按它算）
-  // 关窗：把场景与资源库挂起的写盘冲掉即放行（观感上秒关）；只有场景写不进磁盘时才问一句
+  // 等场景与资源库都写完，再放行关窗。
   api?.regen?.onCloseRequested?.(async () => {
-    const ok = await autosave.flush()
-    await flushLibSave()
+    const ok = await flushAll()
     if (!ok && !(await askConfirm(`「${activeName()}」的改动未能写入磁盘（${saveError.value}）。仍要关闭窗口？`))) return
     api.regen.confirmClose()
   })
-  stopAutosaveListen = autosave.listen()   // 窗口失焦 / 页面隐藏时立即写盘
+  stopAutosaveListen = autosave.listen(window, document, flushAll)   // 窗口失焦 / 页面隐藏时立即写盘
   window.addEventListener('keydown', onGlobalKey)   // Ctrl+Enter = 计算（按体制分发）
   window.addEventListener('focus', reloadSatTree)   // 单例窗口：切回本窗口即按卫星树重解已选星（3D 页改了根数 / 历元即跟上；同 NGSO / 端到端）
   window.addEventListener('focus', mergeLibFromDisk)   // 同上：并入别的窗口复制来的库条目
@@ -3030,7 +3026,7 @@ onMounted(async () => {
               <button class="lbr-big" :class="{ on: showLibrary }" :aria-pressed="(showLibrary) ? 'true' : 'false'" :title="`${showLibrary ? '隐藏' : '左侧栏显示'}「资源库」：地球站 ${esConfigs.length} · 卫星 ${satConfigs.length} · 载波 ${basebandConfigs.length}（全局资产，场景按 id 引用）`" @click="toggleSide('library')"><Icon name="folder-open" :size="16" />资源库</button>
               <!-- 配置自动保存（无「保存」按钮）：这里是它的后悔药；写盘失败时旁边多出一枚告警，单击即重试 -->
               <button class="lbr-big" :disabled="!api || !activeId" title="历史版本：自动留存于打开时、编辑中每 10 分钟、还原前" @click="openVersions(activeId)"><Icon name="history" :size="16" />历史版本</button>
-              <button v-if="saveError" class="lbr-big lbx-savefail" :title="'配置未能写入磁盘：' + saveError + '。单击重试'" @click="autosave.flush()"><Icon name="alert-triangle" :size="16" />未写入</button>
+              <button v-if="saveError" class="lbr-big lbx-savefail" :title="'配置未能写入磁盘：' + saveError + '。单击重试'" @click="flushAll()"><Icon name="alert-triangle" :size="16" />未写入</button>
               <button class="lbr-big" :disabled="!api" title="分享 / 导入：配置（可多选）+ 资源库条目（可多选）——分享码 / 文件 / 发给用户ID" @click="openShareDlg"><Icon name="external-link" :size="16" />分享</button>
               <button class="lbr-big" :class="{ spin: refreshing }" :disabled="!api" title="刷新最新设置（卫星/天线树 / 城市库 / 载波信号选项 等）" @click="refreshLatest">
                 <Icon name="refresh-cw" :size="16" />
@@ -3333,7 +3329,7 @@ onMounted(async () => {
     />
 
     <!-- 历史版本（自动保存的后悔药）：还原 / 用那一版另建副本 -->
-    <LbVersionsDialog v-model:open="verDlg.open" ns="regen" :cfg-id="verDlg.id" :cfg-name="verDlg.name" @restore="restoreVersion" @duplicate="duplicateVersion" />
+    <LbVersionsDialog :store="api?.store" v-model:open="verDlg.open" ns="regen" :cfg-id="verDlg.id" :cfg-name="verDlg.name" @restore="restoreVersion" @duplicate="duplicateVersion" />
 
     <!-- 导出报告：封面元信息 + 输出格式 + 是否含图（三窗共用组件）-->
     <LbCustomColsDialog :open="ccDlgOpen" :cols="customColsBy[linkMode] || []" :pool="customPool"
